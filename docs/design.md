@@ -2,9 +2,9 @@
 
 CartOS 为 ESP32、macOS 和 Linux 提供统一的应用运行环境。开发者将 CartOS 链接进 ESP32 产品固件，或将它与桌面入口一起构建成本机可执行程序。两者复用同一套纯 C11 内核和应用 ABI，并按需选择原生服务。
 
-本文约定内核、系统 APP、服务与产品宿主的职责，并用墨水屏阅读器和后台音频说明切换、资源回收与故障恢复。当前处于 Phase 0 设计阶段。文中的目录、命令和验收指标均为实施目标。
+本文约定内核、系统服务、APP 私有库与产品宿主的边界，说明如何检查卡带依赖、切换应用并恢复故障。当前处于 Phase 0 设计阶段。文中的目录、命令和验收指标均为实施目标。
 
-> **修订说明（v0.2）**：已吸收 [第一轮宿主接口评审（2026-12-31-review-r1）](2026-12-31-review-r1.md) 的全部 6 项 P1/P2 意见，重点收紧了异步资源所有权转移、启动状态机、单调时钟截止时间与异步加载、来源服务合并键、异步完成槽预留及启动参数深拷贝/Blob 读取契约。
+> **v0.2 接口草案**已吸收 [第一轮宿主接口评审（2026-12-31-review-r1）](2026-12-31-review-r1.md) 的全部 6 项 P1/P2 意见，重点收紧了异步资源所有权转移、启动状态机、单调时钟截止时间与异步加载、来源服务合并键、异步完成槽预留及启动参数深拷贝/Blob 读取契约。
 
 ---
 
@@ -15,10 +15,14 @@ CartOS 为 ESP32、macOS 和 Linux 提供统一的应用运行环境。开发者
 3. [架构分层与产品边界](#3-架构分层与产品边界)
    - [系统 APP 与原生系统 UI](#32-系统-app-与原生系统-ui)
    - [ESP32 固件与板级适配](#33-esp32-固件与板级适配)
+   - [系统服务与 APP 私有库](#34-系统服务与-app-私有库)
+   - [Profile 产品配置](#35-profile-产品配置)
+   - [Manifest 与运行时依赖检查](#36-manifest-与运行时依赖检查)
 4. [通用宿主内核设计（`cart_host`）](#4-通用宿主内核设计cart_host)
 5. [共享资源与宿主生命周期](#5-共享资源与宿主生命周期)
    - [macOS 与 Linux 原生宿主](#54-macos-与-linux-原生宿主)
 6. [首批核心 Service 契约草案（ABI v0.1）](#6-首批核心-service-契约草案abi-v01)
+   - [WeRead 与 libweread 的方案 C](#64-weread-与-libweread-的方案-c)
 7. [执行载体与 Tiny VM 演进设计](#7-执行载体与-tiny-vm-演进设计)
 8. [仓库拓扑、代码边界与分阶段路线图](#8-仓库拓扑代码边界与分阶段路线图)
 9. [待收敛开放问题](#9-待收敛开放问题)
@@ -44,8 +48,8 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 |---|---|---|
 | `PseudoPower/inkbook` | `.ikb` / `.ikc` 二进制电子书容器（`libikb`） | 外部只读核心依赖 |
 | `PseudoPower/ibreader` | 零浮点 CJK 混排、原生 `I1/I4/L8` 软光栅（`< 512 B` 栈预算） | 封装为 L2 模块 `mod_ibreader`（`reader.v1`） |
-| `PseudoPower/libweread` | 微信读书协议、流式清洗、离线缓存与 `WRP/WRQ` 同步（`wr_hal_t`） | 封装为 L2 模块 `mod_weread`（`weread.v1`） |
-| `PseudoPower/weread-app` | 现有微信读书客户端与 `rd_source_weread` | 保留作功能对照基线 |
+| `PseudoPower/libweread` | 微信读书协议、流式清洗、离线缓存与 `WRP/WRQ` 同步（`wr_hal_t`） | WeRead 私有依赖。早期可用 `mod_weread` 过渡，长期将协议与策略编入卡带（§6.4） |
+| `PseudoPower/weread-app` | 现有微信读书客户端与 `rd_source_weread` | 保留书源适配的业务归属，作为迁移和验收基线 |
 | `PseudoPower/eink-firmware` | 现有板级固件（`470` / `397` / `397-lite`） | 保留现有产品基线，后续由固件入口集成 CartOS 并接入 `eink_bsp` |
 
 **首批目标运行平台**：
@@ -71,6 +75,7 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 3. **MCU 多应用共享重引擎与 VM**：固件只存一份 `LVGL`、`ibreader`、`mp3` 与 Tiny VM 解释器；多款应用（如 `weread.cart`、`inkbook.cart`、`music.cart`）以极小字节码放 SD 卡，RAM 按单前台槽位复用，切应用零泄漏。
 4. **确定性防卡机**：主循环由宿主掌握，高频物理/媒体流拦截在 Native 层，事件队列支持合并覆盖，可中断执行器受指令预算与单调时钟截止时间双重约束，慢速镜像加载移出主循环。
 5. **平滑演进**：先用纯 Native Runner + 可控模拟 Runner 验证完整 ABI 与故障恢复骨架（Phase 0），再零业务改动接入极小 RV32IM VM（Phase 1）。
+6. **业务协议随卡带独立更新**。只要现有服务满足要求，微信读书协议变化时只需发布新版 `weread.cart`。
 
 ### 1.5 显式非目标（Non-Goals）
 
@@ -92,11 +97,13 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 | **宿主内部边界** | Host ↔ BSP/HAL、UI 后端、领域引擎、后台服务 | C11 vtable + `cart_register_service()` | **编译期静态链接**（单固件、零开销） | 静态链接，或按需通过 `dlopen` 调 `cartos_module_init()` |
 | **宿主 ↔ 卡带边界** | Host Core ↔ 外置微应用 | 固定 7 个核心原语 + IDL 生成强类型桩 | Phase 1 起运行时加载 `.cart` 字节码 | ABI 和所需服务兼容时复用同一份 `.cart` |
 
+首版卡带不携带按 CPU 架构分发的原生扩展。桌面宿主可以自行装配受信任的原生服务，应用通过同一套 ABI 使用它们。
+
 ### 原则 B：控制面（VM）与数据面（零拷贝直通）彻底分离
 
-VM 绝不站在大块数据流（帧缓冲、位图、章节正文、音频 PCM）的传输路径上：
-- **控制面走 VM**：应用状态机、页面路由、语义事件、几十到几百字节的 UI Patch 与服务调用指令。
-- **数据面留宿主**：渲染引擎产出的位图/帧缓冲留在宿主 RAM/PSRAM，通过带代际校验的整型句柄 `SurfaceHandle` 标识；超 64 B 的只读响应数据留在宿主 `CART_TYPE_BLOB` 句柄中，由卡带经 `blob_read()` 分块读取。
+帧缓冲、位图、整章正文和音频 PCM 在宿主服务之间直接传递。
+- **VM 处理控制逻辑**，包括应用协议、状态机、页面路由、语义事件、UI Patch 与服务调用。
+- **宿主管理大块数据**，用 `SurfaceHandle` 标识位图和帧缓冲。下载内容通过流或文件句柄交给原生服务，较大的只读元数据可用 `CART_TYPE_BLOB` 和 `blob_read()` 分块读取。
 
 ### 原则 C：宿主驱动主循环和执行器
 
@@ -107,12 +114,12 @@ VM 绝不站在大块数据流（帧缓冲、位图、章节正文、音频 PCM�
 
 ### 原则 D：硬件特性折叠为语义提示
 
-- **通用系统外设**（内存池、文件系统、网络/TLS、KV/NVS、时钟、随机数）：采用 C vtable 依赖注入（如 `libweread` 的 `wr_hal_t` 模式），注入对应 L2 模块。
+- **通用系统外设**（内存池、文件系统、网络/TLS、KV/NVS、时钟、随机数）：采用 C vtable 依赖注入，注入对应 L2 模块。
 - **显示与交互专有外设**（如 EPDiy 波形 LUT、局部/全局刷新、`EpdContentPolicy`、OLED 省电、震动马达）：封装在 UI 后端与板级 BSP 之间。内核只传递显示无关的 `cart_refresh_hint_t`（`AUTO / FAST / QUALITY / FULL`），由具体显示后端翻译为对应硬件行为。
 
 ### 原则 E：双模编译（Phase 0 Native → Phase 1 Tiny VM）
 
-卡带源码只依赖 `abi/` 生成的客户端桩和 `sdk/` 的应用组件。两阶段通过 `cart_runner_t` 切换应用的执行方式。
+卡带源码可链接面向 Guest 构建的私有库。应用与私有库都通过 `abi/` 生成的客户端桩和 `sdk/` 访问宿主。两阶段通过 `cart_runner_t` 切换应用的执行方式。
 - **Phase 0**：`native_runner` 在同进程直接执行 C 版卡带验证业务闭环，配合可中断的 `mock_runner` 验证预算耗尽与超时恢复；
 - **Phase 1**：同一份 C 源码切换目标编成 RV32IM `.cart`，宿主切到 `rv32vm_runner`，业务代码与宿主内核零重写。
 
@@ -121,7 +128,7 @@ VM 绝不站在大块数据流（帧缓冲、位图、章节正文、音频 PCM�
 ## 3. 架构分层与产品边界
 
 ```text
-L4  系统 APP 与业务 APP      Launcher、Settings、阅读器、音乐
+L4  APP 与私有库             Launcher、Settings、阅读器、音乐及各自业务逻辑
             │ 应用 ABI（生成的客户端桩）
             ▼
 L3  CartOS Core              事件、服务注册、句柄、异步槽、生命周期与预算
@@ -173,20 +180,83 @@ L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
 
 1. `app_main()` 初始化存储、内存池、显示、输入与音频等板级资源。
 2. 注入系统 HAL、Runner 和非阻塞加载器，配置内置桌面的 `fallback_app_id`，调用 `cart_host_create()`。
-3. 注册 UI、阅读、音频等服务，按产品配置调用 `cart_host_request_switch()` 启动首个应用。
+3. 按 Profile 选择并注册服务，对首个应用和内置恢复桌面检查依赖，通过 `cart_host_request_switch()` 请求启动。
 4. FreeRTOS UI 任务调用 `cart_host_pump(host, 50000, 4000)`，根据 `ui_dirty` 刷新，根据 `fault_halted` 进入原生恢复流程。
 
 **正常返回和故障恢复可以使用不同的桌面。** 整机固件在 Flash 中保留内置 Launcher。Phase 1 支持从 SD 卡加载替代桌面，两者使用不同的应用 ID。
 
 - 开机、按 Home 或普通应用正常退出时，宿主启动产品选定的桌面。
-- 应用加载失败或运行故障时，宿主通过 `fallback_app_id` 直接选择 Flash 内置的 `launcher.cart`，避免再次打开损坏的外部文件。
+- 若目标依赖预检失败，保留仍在运行的前台应用。冷启动失败、卸载后加载失败或运行故障时，宿主通过 `fallback_app_id` 直接选择 Flash 内置的 `launcher.cart`，避免再次打开损坏的外部文件。
 - 内置桌面也无法运行时，宿主停止重试，由原生系统 UI 提供恢复入口。恢复界面不依赖任何卡带或外置存储。
+
+### 3.4 系统服务与 APP 私有库
+
+依据谁定义行为、谁需要独立升级来划分职责。即使一个库暂时静态链接进 ESP32 固件，也可能仍由某个 APP 维护。
+
+| 边界 | 判断标准 | 交付与依赖 |
+|---|---|---|
+| Core | 不含特定设备、显示或业务语义的运行机制 | 独立构建，只提供生命周期、资源、事件、服务注册与调用等机制 |
+| 标准系统服务 | 跨领域的基础能力，由平台维护通用契约 | Standard 配置提供 `ui.tree`、`fs`、`kv`、`timer`。更小的产品可以裁剪 |
+| 可选系统服务 | 按产品选用的网络、媒体、阅读或设备能力 | 产品选择原生模块。不同阅读引擎可实现 `reader.v1`，音乐播放器可省略整个阅读服务 |
+| APP 私有库 | 由应用决定业务规则、数据格式和更新节奏 | 与 APP 一起构建。Phase 0 链接进原生应用目标，Phase 1 起可编入卡带字节码。过渡期使用的原生服务须显式声明 |
+
+**编译依赖和运行时依赖分别管理。** 构建系统解析库、头文件和链接关系。例如，`mod_ibreader` 链接 `ibreader` 和 `libikb`，宿主负责让其内部依赖就绪。只有模块初始化成功且能履行契约，才注册 `reader.v1`。APP 对阅读引擎的依赖只写 `reader.v1`，无需指定库名或引擎版本。私有库经 ABI 调用的服务也要计入 APP 的 Manifest。
+
+### 3.5 Profile 产品配置
+
+Profile 是宿主的构建预设，位于规划中的 `profiles/`。产品选择一个预设，增减模块或替换实现，再生成原生链接目标和启动注册表。以下服务名省略了 `.v1` 后缀。
+
+| Profile | 默认组成 | 示例用途 |
+|---|---|---|
+| Minimal | Core、最小 HAL、加载器与执行器。Phase 0 使用 Native Runner，卡带版使用 VM | 无屏设备、内核测试 |
+| Standard | Minimal 加 `ui.tree`、`fs`、`kv`、`timer` | 通用交互设备 |
+| Reader | Standard 加 `reader`、`image`、`http`、`archive` | 本地阅读与在线书源 |
+| Audio | Standard 加 `audio`、`http` | 音乐播放器 |
+| Desktop | Reader 和 Audio 的并集 | macOS / Linux 完整参考宿主 |
+
+`fs` 限制应用可访问的路径，`kv` 按应用隔离键值存储。`http` 提供流式 HTTP(S) 访问，`archive` 提供通用归档读取与解包。前光等硬件服务由产品按实际能力另行添加。`weread.v1` 不属于任何标准预设。Profile 与 `--launcher`、`--app` 这两种启动模式互相独立。
+
+构建时校验模块的原生依赖和内置应用的要求，尤其要保证内置 Launcher 可在没有 SD 卡时启动。启动后以**实际注册且对目标 APP 可用的服务**为准。即使选择了 Reader 预设，阅读引擎也可能被裁掉或初始化失败。反过来，Audio 产品添加兼容服务后也可以运行阅读应用。
+
+### 3.6 Manifest 与运行时依赖检查
+
+每个应用都携带一份可在执行应用代码前读取的 Manifest。Phase 0 由构建工具生成静态描述符，Phase 1 将同样的字段写入 `.cart` 元数据区。下例用 JSON 展示方案 C 的目标清单，版本与内存值仅作示例。
+
+```json
+{
+  "id": "weread",
+  "name": "微信读书",
+  "version": "1.2.0",
+  "runtime": { "abi": 1, "arch": "rv32im", "memory": 262144 },
+  "requires": {
+    "ui.tree": 1, "reader": 1, "http": 1, "fs": 1,
+    "kv": 1, "timer": 1, "archive": 1
+  },
+  "optional": { "audio": 1, "frontlight": 1 }
+}
+```
+
+- `id` 是用于加载的稳定应用标识，含结尾 NUL 不超过 `CART_APP_ID_MAX` 字节。`version` 是应用发布版本，与应用 ABI 和服务版本分别管理。
+- `runtime.abi` 必须在宿主支持的应用 ABI 列表中。`arch` 标识执行器目标，`rv32im` 指 Guest 指令集，Phase 0 静态应用使用 `native`。`memory` 按字节声明所需前台内存预算，按切换后可复用的槽位容量检查，无需同时为两款应用分配沙箱。
+- `requires` 和 `optional` 按服务名声明协议主版本，二者不得重叠。`"reader": 1` 表示需要 v1 契约。只有 v2 实现时，须显式提供 v1 兼容接口才能满足请求。Manifest 不授予权限，宿主仍按应用身份执行访问策略。
+
+| 时机 | 检查与结果 |
+|---|---|
+| 安装或扫描 | 检查清单格式、ABI、执行器、内存与服务。Launcher 可展示缺失项并禁用不兼容的入口，缓存结果仅用于展示 |
+| 启动前 | 无论从 Launcher、`launch_app`、`--app` 还是热重载进入，都按目标镜像与最新注册表复查。必需项不满足时拒绝本次启动，保留仍在运行的应用 |
+| 运行时 | `svc_bind` 使用与预检相同的版本和访问规则，返回本次运行的服务 ID。缺少可选服务只关闭相应功能。已绑定的服务仍可能返回运行错误，例如网络断开时可转用本地缓存 |
+
+若运行时无法绑定必需服务，应用应停止依赖该服务的操作并报告错误。对 WeRead 来说，缺少 `http.v1` 会阻止启动，暂时离线则允许打开本地书架。
+
+预检由宿主的应用管理与加载组件执行。内核提供服务查询和切换机制，无需理解 Profile 名称或 WeRead 业务。诊断至少包括应用 ID、失败项、要求值、实际值和原因，区分缺失、版本不兼容、访问被拒和内存不足。可选项单列，避免把降级误报成启动失败。
+
+规划的 `cartos inspect weread.cart` 展示清单，`cartos services` 列出目标宿主已注册的服务和版本，`cartos check weread.cart` 与启动预检共用检查规则。例如 Audio 默认配置可报告缺少 `reader.v1` 和 `archive.v1`。未提供 `frontlight.v1` 仅影响前光控件。
 
 ---
 
 ## 4. 通用宿主内核设计（`cart_host`）
 
-完整 C11 接口骨架见 [`runtime/include/cart_host.h`](../runtime/include/cart_host.h)。以下逐一给出内核状态机、时序约束与防竞态不变量。
+当前 C11 接口草案见 [`runtime/include/cart_host.h`](../runtime/include/cart_host.h)。下文的预检、结果通知及退出策略是待实现的宿主契约。
 
 ### 4.1 显式卡带生命周期状态机（解决启动顺序与队列占满问题）
 
@@ -197,25 +267,27 @@ L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
 2. 即使通用 FIFO 队列容量仅为 1 且已被保留系统通知占满，新卡带依然能 100% 收到 `CART_EV_APP_START`；
 3. 切卡带卸载旧应用时无条件清除旧执行器的续跑切片状态。
 
+**预检先于暂停。** 宿主对候选应用执行非阻塞预检（PREFLIGHT），同时继续驱动现有前台应用。预检是切换请求的一个步骤，不能用它替换旧应用的运行状态。只有预检通过，宿主才能提交 `pending_switch`。
+
 ```text
-               request_switch / fallback
-  ┌──────────────────────────────────────────────────────┐
-  ▼                                                      │
-[IDLE] ──(有 pending_switch)──> [LOADING] ──(LOAD_READY)─┼─> [STARTING]
-  ▲                               │ (LOAD_ERROR)         │       │ (BUDGET_HIT)
-  │                               ▼                      │       ▼
-  │                         回落 fallback                │  [STARTING_SLICE]
-  │                       (fallback 失败 -> HALTED)      │       │ (WAITING)
-  │                                                      │       ▼
-  └── [PAUSING / PAUSING_SLICE] <──(检测到 pending_switch)─── [RUNNING]
-                                                                 │▲ (BUDGET_HIT / WAITING)
-                                                                 ▼│
-                                                           [RUNNING_SLICE]
+IDLE 或 RUNNING  ── 请求启动 ──▶ PREFLIGHT
+  ├─ 不通过且原应用仍在运行 ──▶ 保留原应用，报告不兼容原因
+  ├─ 不通过且无前台 ──────────▶ 整机尝试内置桌面，单应用报告错误退出
+  └─ 通过 ──▶ pending_switch
+                 ├─ 有前台 ──▶ PAUSING / PAUSING_SLICE ──▶ 清理旧应用
+                 └─ 无前台 ──▶ 跳过暂停和清理
+                                   │
+                                   ▼
+            LOADING ──▶ STARTING / STARTING_SLICE ──▶ RUNNING / RUNNING_SLICE
 ```
+
+故障回落也要检查内置应用的依赖。内置桌面再次失败时直接进入 `HALTED`，不递归尝试。单应用模式没有桌面回落路径。
 
 #### 非阻塞 `cart_host_pump(host, insn_budget, max_time_us)` 执行规则
 
-每拍起始记录 `start_us = now_us()`，计算单拍截止时间 `deadline_us = (max_time_us > 0) ? (start_us + max_time_us) : 0`：
+每拍起始记录 `start_us = now_us()`，计算单拍截止时间 `deadline_us = (max_time_us > 0) ? (start_us + max_time_us) : 0`。
+
+在状态分流前，宿主推进候选请求。若还在等待清单或磁盘 I/O，后台工作完成后唤醒主循环。原应用仍可消费事件和完成当前切片。原应用已退出、发生故障或宿主关闭时，取消其未提交的请求，忽略迟到的预检结果。
 
 1. **状态分流（单一优先级链）**：
    - **`CART_APP_HALTED`**：兜底应用加载失败或连续故障时停止自动重试，返回 `{ fault_halted = true }`。产品宿主展示原生恢复界面，BSP 仅提供所需的显示与输入操作。
@@ -229,14 +301,14 @@ L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
      - 若返回 `BUDGET_HIT`，转入 `STARTING_SLICE` 并检查事件超时；下一拍传 `ev = NULL` 续跑；
      - 仅当返回 `WAITING` 时才转入 `CART_APP_RUNNING`。
    - **`CART_APP_RUNNING_SLICE`**：
-     - 先检查是否有 `pending_switch`？为保证行为确定性，若用户/系统发起了新切换，可直接中止旧切片进入 `PAUSING`（或完成本事件）；否则传 `ev = NULL` 续跑上次被预算打断的事件。
+     - 传 `ev = NULL` 续跑被预算打断的事件。即使预检已通过，也等本事件返回 `WAITING` 后再进入切换。超时或故障按恢复策略处理。
    - **`CART_APP_RUNNING`**：
-     - 首先检查是否有 `pending_switch`：若有，转入 `PAUSING`；
+     - 若存在已通过预检的 `pending_switch`，在安全点转入 `PAUSING`。
      - 其次优先派发 **预留异步槽中 `READY` 的完成事件**（或与普通 FIFO 队列公平轮询，但即使 FIFO 满载也保证已受理异步完成必定送达）；
      - 否则从通用 FIFO 队列弹出队首事件并执行 `runner.step(..., &ev, insn_budget, deadline_us)`。
 2. **退出与故障按宿主策略处理。** 在启动或运行中，若 Runner 返回 `CART_STEP_EXITED`、`CART_STEP_FAULT` 或宿主判定事件超时时，内核结束本次运行，清理旧应用资源并保留结束原因。已退出或故障的应用不再接收 `PAUSE`。整机模式按宿主配置恢复，单应用模式将结束原因交给进程入口。
 3. **`needs_more` 精确判定**：
-   - 仅当存在**立即可推进的工作**时置 `true`：`pending_switch` 存在、处于 `PAUSING*` / `STARTING*` / `RUNNING_SLICE`、异步完成表有 `READY` 槽，或 FIFO 事件队列非空。处于 `CART_APP_LOADING` 等待后台 I/O 时 `needs_more = false`、`waiting_load = true`。
+   - 预检有结果、切换已提交、切片可续跑或有可派发事件时置 `true`。仅等待预检 I/O 不触发空转，也不能阻止旧应用处理就绪事件。处于 `CART_APP_LOADING` 等待镜像 I/O 时返回 `needs_more = false`、`waiting_load = true`。
 
 ### 4.2 双预算时间约束与端到端回落时限（SLA）
 
@@ -295,12 +367,12 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 
 | 原语 | 职责与契约 |
 |---|---|
-| `svc_bind(name, min_ver) -> svc_id` | 启动时按接口名与主版本探测宿主能力，支持缺模块优雅降级 |
+| `svc_bind(name, min_ver) -> svc_id` | 按服务名、兼容主版本与授权绑定。v0.2 形参 `min_ver` 按请求的主版本解释，不能只做数值大于等于比较 |
 | `svc_call(svc_id, op, req, resp)` | 同步轻调用（提交 UI Patch、查询本地状态、读取元数据） |
 | `svc_start(svc_id, op, req) -> req_id` | 预留异步槽并投递后台任务；满槽同步返回 `CART_ERR_BUSY` |
 | `handle_drop(h)` | 主动归还宿主大对象句柄（如翻页后释放旧页 Surface 或已读完的 Blob） |
 | `blob_read(blob, offset, dst, *io_len, *total)` | 分块安全读取宿主 `CART_TYPE_BLOB` 句柄（支持远超 64 B 的目录/响应载荷） |
-| `launch_app(app_id, args, args_len)` | 请求切换前台卡带（接受前深拷贝参数，延迟安全执行） |
+| `launch_app(app_id, args, args_len)` | 请求启动候选卡带。返回 `CART_OK` 表示已受理，预检通过后才切换前台 |
 | `log_msg(level, msg)` | 诊断日志（受宿主限流） |
 
 #### 延迟启动参数所有权与长度边界（v0.2 明确约定）
@@ -316,12 +388,12 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 
 在资源受限 MCU（以 ESP32-S31 `470` 为例）上，CartOS 通过「单前台槽位 + 后台常驻服务」实现极致共享：
 
-- **Flash 共享**：`cart_host`、`RV32IM 解释器 (~10–15 KB)`、`LVGL + ui_lvgl`、`mod_audio`、以及板卡所需领域引擎（如 `ibreader + libikb`、`libweread`）在固件中**仅保留一份**；SD 卡新增任意 `.cart` 应用几乎不增 Flash 占用。
+- **Flash 共享**：`cart_host`、`RV32IM 解释器 (~10–15 KB)`、`LVGL + ui_lvgl`、`mod_audio`、以及板卡所需领域引擎（如 `ibreader + libikb`）在固件中**仅保留一份**；私有库随卡带存放。只有选择过渡模块的固件才链接原生 `libweread`。
 - **RAM 零叠加**：同一时刻仅运行 1 个前台卡带，复用同一块固定沙箱内存：
 
 | 内存区域（ESP32-S31 `470` 参考估算） | 归属与生命周期 | 预估占用 | 说明 |
 |---|---|---|---|
-| **VM 前台卡带沙箱（PSRAM）** | 单槽复用，切卡带 `memset(0)` | `128 – 256 KB` | 仅放状态机、局部栈与小数据；大对象严禁入沙箱 |
+| **VM 前台卡带沙箱（PSRAM）** | 单槽复用，切卡带 `memset(0)` | `128 – 256 KiB` | 仅放状态机、局部栈与小数据；大对象严禁入沙箱 |
 | **Host Core（句柄表 + 异步表 + 事件队列）** | 宿主常驻（Internal RAM / PSRAM） | `< 20 KB` | 256 句柄槽 + 16~32 异步槽 + 64 槽事件队列（每槽 92 B） |
 | **活跃引擎池（如 `ibreader`）** | `CART_SCOPE_APP`，切离自动释放 | 按当前任务动态分配 | 例：680×1212 `I4` 单页 `~402 KB`；`I1` 约 `~101 KB` |
 | **UI 控件树与帧缓冲** | 宿主常驻，切卡带仅清根画布 | 依板卡分辨率而定 | 统一管理局部脏区与显示驱动策略 |
@@ -333,12 +405,20 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 卡带调用 launch_app("weread", args, args_len)
    或宿主调用 cart_host_request_switch(host, "weread", args, args_len)
    │
-   └─> 1. 立即校验长度 (app_id < 32, args_len <= 64)；超限返回 CART_ERR_OVERFLOW
-       2. 若已有非故障切换待处理，返回 CART_ERR_BUSY
-       3. 深拷贝 app_id 与 args 到宿主 pending_switch 缓冲，返回 CART_OK
-          （当前 step 正常返回，绝不在 syscall 栈内自毁沙箱）
+   └─> 1. 立即校验长度 (app_id < 32, args_len <= 64)，超限返回 CART_ERR_OVERFLOW
+       2. 已有候选请求或已提交的普通切换时，返回 CART_ERR_BUSY
+       3. 深拷贝 app_id 与 args 到候选请求，返回 CART_OK，当前 step 正常返回
+
+   [PREFLIGHT: 保留当前前台，按 §3.6 检查目标]
+   1. 读取静态描述符或异步读取目标镜像的 Manifest。
+   2. 检查 ABI、执行架构、内存和目标应用有权使用的服务。
+      - 不通过时释放候选资源，报告失败。原应用仍在时不发送 PAUSE，
+        不变更 app_gen，不清理 UI、句柄、异步请求或事件队列。
+   3. 确认检查过的镜像和服务仍有效，将候选请求提交为 pending_switch。
+      若候选文件或服务集合有变化，先重新检查再提交。
 
 后续 cart_host_pump() 按状态机分拍安全推进：
+
    [Phase A: PAUSING]
    1. 若存在运行中的旧卡带，进入 CART_APP_PAUSING：
       - 合成 CART_EV_APP_PAUSE，在 pause_budget_insns 与 pause_wall_timeout_ms
@@ -366,6 +446,10 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
    7. 进入 CART_APP_RUNNING，开始正常派发保留的系统通知、新异步完成与后续交互事件。
 ```
 
+**受理和启动成功是两个时间点。** 异步预检失败时，宿主向仍在运行的请求方报告失败项，Launcher 据此展示具体原因。宿主直接发起的请求由入口处理诊断。单应用模式失败时以非零状态退出。预检不保证后续读取一定成功，例如 SD 卡在提交后被拔出，此时按加载失败处理。
+
+v0.2 的 `cart_app_loader_t` 只定义了镜像加载与释放。实现时需要补齐非阻塞元数据读取、预检结果回传和镜像一致性检查。宿主可持有同一文件引用或检查镜像版本，避免加载与清单不匹配的内容。
+
 ### 5.3 典型场景走查（以首个参考产品为例）
 
 #### 场景 A：微信读书（`weread.cart`）与原生 InkBook（`inkbook.cart`）共享 `ibreader`
@@ -374,8 +458,7 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 - **推荐组合（零跨 VM 开销、统一体验）**：
   1. 宿主固件共享一份 `mod_ibreader`（`reader.v1`）与 `ui_lvgl`（`ui.tree.v1`）；
   2. 在 `sdk/` 抽出一份纯 Guest 静态组件库 `libreader_ui_guest`（封装正文页、翻页手势、`BookSettingsSheet`、目录抽屉、进度跳转）；
-  3. `inkbook.cart` = 本地书架/文件浏览 + `libreader_ui_guest`（约 30 KB）；
-     `weread.cart` = 扫码登录/云端书架/按章下载/冲突确认 + `libreader_ui_guest`（约 50 KB）；
+  3. `inkbook.cart` 携带本地书架、文件浏览和共享 UI 组件。`weread.cart` 在方案 C 下还携带协议、同步策略与书源适配的私有逻辑。两者都通过 `reader.v1` 排版，卡带体积分别实测。
   4. `launcher.cart` 聚合“最近阅读”，点击后通过 `launch_app("weread", {book_id})` 或 `launch_app("inkbook", {path})` 直达正文页。
 
 #### 场景 B：MP3 后台播放跨卡带存活
@@ -388,7 +471,7 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 
 宿主按目标系统与 CPU 编译为本机可执行程序。桌面入口使用 POSIX 文件与时钟接口、SDL2 窗口和输入适配，注册选定的 L2 模块，在本机事件循环中驱动 `cart_host_pump()`。此路径不需要 ESP-IDF、ESP32 固件镜像或芯片模拟器。开发时可以模拟设备的分辨率与输入，也可以直接发布为桌面产品。
 
-**宿主的编译目标与应用的执行方式相互独立。** Phase 0 的 `native_runner` 运行编入程序的 C 应用，可按 ID 启动，例如 `cartos-host --app inkbook_reader`。Phase 1 的宿主仍是原生程序，由 `rv32vm_runner` 解释 `.cart`。只要应用 ABI 和所需服务兼容，在各平台上使用同一份卡带文件即可。
+**宿主的编译目标与应用的执行方式相互独立。** Phase 0 的 `native_runner` 运行编入程序的 C 应用，可按 ID 启动，例如 `cartos-host --app inkbook_reader`。Phase 1 的宿主仍是原生程序，由 `rv32vm_runner` 解释 `.cart`。目标平台通过 §3.6 的兼容性检查后，即可运行同一份卡带文件。
 
 以下命令约定同一程序的两种启动方式，尚待实现。
 
@@ -398,7 +481,8 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 | 首次启动 | 启动配置的 Launcher，展示应用目录 | 由宿主将指定路径映射到应用 ID，直接启动该应用。无需安装或加载 Launcher |
 | 应用切换 | 同一进程内先卸载旧应用，再启动新应用。系统服务继续运行 | 仅运行指定应用。请求切换到其他应用时返回 `CART_ERR_DENIED` |
 | 正常退出 | 普通应用退出或用户按 Home 时重新启动选定桌面，宿主继续运行 | 应用退出后清理服务并以成功状态结束进程 |
-| 加载失败或应用故障 | 回到内置桌面。内置桌面也失败时停止重试，由宿主显示恢复界面 | 报告失败原因，清理后以非零状态退出，不尝试回到桌面 |
+| 依赖预检失败 | 保留正在运行的应用并显示原因。冷启动无前台时尝试内置桌面 | 报告不兼容项并以非零状态退出 |
+| 卸载后加载失败或应用故障 | 回到内置桌面。内置桌面也失败时停止重试，由宿主显示恢复界面 | 报告失败原因，清理后以非零状态退出，不尝试回到桌面 |
 | 关闭宿主窗口 | 结束整个宿主进程，不触发回桌面 | 等同于用户退出应用，正常结束进程 |
 
 两种模式在结束进程前都要停止接收新工作，卸载前台应用，停止后台服务并等待相关 Worker 退出，再销毁宿主和平台资源。`CART_SCOPE_SYSTEM` 只跨越同一宿主内的应用切换，不能跨进程退出存活。
@@ -432,7 +516,7 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 - **操作**：`PLAY(path_or_url)`、`PAUSE()`、`RESUME()`、`STOP()`、`SEEK(ms)`、`SET_VOLUME(0..100)`、`GET_STATE()`。
 - **事件通知（`CART_EV_SERVICE`，`source_svc_id = audio_svc_id`，`target_app_gen = CART_APP_GEN_SYSTEM`）**：状态变更（`PLAYING/PAUSED/ENDED/ERROR`，`coalesce_key = 0`）与播放进度（`AUDIO_PROGRESS`，非零 `coalesce_key` 仅在 `audio_svc_id` 命名空间内覆盖合并，最高 1 Hz 推送）。
 
-### 6.3 `reader` (v1) — 首个领域引擎服务（封装 `ibreader`）
+### 6.3 `reader` (v1) — 可选阅读服务（参考实现为 `ibreader`）
 
 - **作用域**：文档会话 `DocHandle` 与页面 `SurfaceHandle` 均为 `CART_SCOPE_APP`。
 - **异步操作（`call_async`）**：`OPEN_BOOK(source_desc)`、`LOAD_CHAPTER(doc, ch_idx)`、`RENDER_PAGE(doc, loc, render_opts)`、`PREFETCH_NEXT(doc)`、`GET_TOC_RANGE(doc, offset, count)`（大目录返回 `CART_TYPE_BLOB` 供 `blob_read()` 读取）。
@@ -443,10 +527,26 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
   3. 宿主主循环核对 `app_gen` 后原子创建 `CART_SCOPE_APP` 句柄并在 `CART_EV_ASYNC_DONE.handle` 交付卡带（若已切卡带则自动调用 `surface_dtor` 恰好一次，绝不记到新卡带名下）；
   4. 卡带发 `SET_PROP(canvas, PROP_SURFACE, ev.handle)` 零拷贝上屏，翻页后 `handle_drop(old_surface)` 归还旧页显存。
 
-### 6.4 `weread` (v1) 与通用系统服务的演进
+### 6.4 WeRead 与 libweread 的方案 C
 
-- **Phase 0 ~ Phase 1**：将已通过离线与断电验收的 `libweread` 直接封装为 `mod_weread`（`weread.v1`），保证加解密性能与零重复开发。
-- **Phase 2（通用应用生态）**：补齐宿主 `net.v1`（流式 HTTP/TLS）、`fs.v1`（沙箱路径访问）、`kv.v1`（按卡带隔离的键值存储）与 `sensor.v1` 后，OPDS/RSS 书源、桌面仪表盘、时钟工具等均可直接用纯 `.cart` 字节码编写，无需改固件。
+**长期目标是协议更新只替换 `weread.cart`，无需升级固件。** 例如，接口路径或响应字段变化时，只更新卡带中的请求与解析逻辑。若新协议确实需要设备尚未提供的原生能力或不兼容的 ABI，才需要评估宿主升级。
+
+| 职责 | 过渡版 | 方案 C 目标 |
+|---|---|---|
+| 微信读书协议、登录与续期、书架和目录、同步冲突、缓存策略 | 宿主选择 `mod_weread` 并链接现有 `libweread`，卡带声明必需的 `weread.v1` | 由 WeRead 维护，随 `weread.cart` 编译和发布。卡带无需绑定 `weread.v1` |
+| 文件、网络和大数据处理 | 由原生库与相应平台适配层执行 | 通过 `http.v1`、`fs.v1`、`kv.v1`、`archive.v1` 等通用服务处理。服务不硬编码微信读书的 URL、字段名、账户或章节规则 |
+| 阅读体验与渲染 | WeRead 维护书源适配，宿主提供阅读引擎 | 卡带映射书目、章节和进度，`reader.v1` 以通用内容源句柄完成排版、光栅化和页面缓存 |
+
+过渡版卡带只要还调用 `mod_weread` 就必须在清单中保留 `"weread": 1`。该模块中的协议逻辑变化时，ESP32 仍需更新固件。迁移后的新卡带按 §3.6 声明通用服务，旧卡带仍按各自清单检查兼容性。
+
+#### 从下载一章到显示一页
+
+1. 提取 `libweread` 中可移植的协议与业务代码，沿用 `wr_hal_t` 的职责分离方式，将 I/O 改成通过 SDK 发起的异步操作。Guest 不调用原生库函数指针，也不把宿主结构体直接放进 ABI。
+2. 卡带决定请求参数、版本、缓存键和重试策略。HTTP 服务将响应流式写入宿主临时文件或缓冲区，归档服务按请求处理数据。卡带传递句柄并分块读必要元数据，避免把整章、图片或帧缓冲复制进 VM。
+3. 把 `rd_source_weread` 中的书源映射和补章决策留给 APP。宿主的通用内容源适配器接受文件或 Blob 句柄，阅读引擎负责排版并返回页面 Surface。切换时依照 §4.3 回收未交付结果。
+4. 对照当前原生实现验证登录、在线书架、离线阅读和进度同步，测量 VM 峰值内存和每次事件的执行预算。现有下载路径可能暂存最高 4 MiB 的单章响应，不能假设原库能直接装入 128–256 KiB 的沙箱。
+
+迁移是否完成，以[方案 C 的验收标准](#方案-c-的验收标准)中固定固件、只替换卡带的测试为准。
 
 ---
 
@@ -480,12 +580,12 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 ### 8.1 仓库演进策略
 
 1. **孵化期（Phase 0 ~ Phase 1）：`PseudoPower/cartos` 单仓推进**
-   - 将 `core/`、`runtime/`、`abi/`、`sdk/`、`modules/`、`ports/`、`hosts/` 和 `apps/` 放在同一仓库内协同迭代。当前接口草案位于 `runtime/include/cart_host.h`。
+   - 将 `core/`、`runtime/`、`abi/`、`sdk/`、`modules/`、`profiles/`、`ports/`、`hosts/` 和 `apps/` 放在同一仓库内协同迭代。当前接口草案位于 `runtime/include/cart_host.h`。
    - `inkbook`、`ibreader`、`libweread` 保持外部只读依赖，严禁拷贝源码进本仓。
 2. **编译依赖边界**（通过构建目标与 CI 验证）
    - `core/` 仅依赖标准 C11 与公开接口。单独构建内核时不链接具体 Runner、Loader、UI、平台 SDK 或业务库。
    - `modules/` 使用注入的平台接口。具体系统和硬件依赖留在 `ports/`，产品装配与策略留在 `hosts/` 或产品固件中。
-   - `apps/` 包括 Launcher 和 Settings，只依赖 `abi/` 与 `sdk/` 的客户端部分。禁止直接引用内核、执行器、原生模块、LVGL、平台或驱动的私有头文件。
+   - `apps/` 下的系统 APP 和业务 APP 可以链接面向 Guest 的私有库。它们及其传递依赖都只能通过 `abi/` 和 `sdk/` 客户端访问宿主。不得直接链接宿主原生库，也不得引用内核、执行器、原生模块、LVGL、平台或驱动的私有头文件。
 3. **拆仓触发条件**
    - **独立 VM 仓（如 `PseudoPower/cartvm`）**：进入 Phase 1 实现极小 RV32IM 解释器时独立建仓，作为通用沙箱组件引入 `runtime/runners/rv32vm/`。
    - **独立应用仓（如 `PseudoPower/cartos-apps`）**：待 `abi/` 冻结至 `v1.0` 且真机稳定运行 SD 卡 `.cart` 后，通过 `git subtree split` 将 `apps/` 拆出并面向社区卡带开发开放。
@@ -496,7 +596,8 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 
 **交付内容**：
 - 在 `core/` 实现内核、代际句柄表、异步完成预留表、事件队列和生命周期状态机。在 `runtime/` 提供 `native_runner`、可中断 `mock_runner` 和静态应用加载器。配套离线单元测试（含 ASan/UBSan）。
-- 定义 `abi/` 首版契约（`ui_tree.v1`、`audio.v1`、`reader.v1`）及二进制编解码辅助库。
+- 定义 `abi/` 首版契约（`ui.tree.v1`、`audio.v1`、`reader.v1`）及二进制编解码辅助库。
+- 定义 Profile 预设和静态应用 Manifest，建立扫描、启动和绑定共用的依赖检查规则。未实现的服务用测试替身覆盖兼容性场景，产品只能注册已就绪的实现。
 - 实现 `modules/ui_lvgl`、`modules/mod_audio`、`modules/mod_ibreader` 和 `ports/posix_sdl`。补齐宿主退出与故障策略，在 macOS 和 Linux 构建支持两种运行模式的原生入口。
 - 编写最小闭环 Demo 卡带：`launcher` + `inkbook_reader` + `music`。
 - 接入首个真机板卡 `ports/esp32_470`，跑通同一套 Native 闭环。
@@ -508,6 +609,8 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 - [ ] **R1-P2-1（多服务合并隔离与跨线程代际过滤）**：按序投递音频 10、传感器 20、音频 30（键均为 1），消费后保留音频 30 与传感器 20；键为 0 时保留全部 3 条；旧 `target_app_gen` 的应用通知投递被拒并返回 `CART_ERR_STALE`。
 - [ ] **R1-P2-2（满队列下异步完成必达且槽位可复用）**：`svc_start` 受理请求后用普通事件填满通用 FIFO，再触发 `cart_complete_async`。断言完成调用成功，排空后终态恰好收到 1 次，重复完成被拒，且异步槽释放可复用；异步槽满时 `svc_start` 同步返回 `CART_ERR_BUSY`。
 - [ ] **R1-P2-3（启动参数深拷贝、超长拒绝与 Blob 分块读）**：分别传入 64 B 和 65 B 参数并在返回后立刻覆写原缓冲；64 B 场景下新卡带读到完整原值，65 B 场景下 `cart_host_request_switch` 同步返回 `CART_ERR_OVERFLOW` 且不改变切换状态；另验证 1 KB `CART_TYPE_BLOB` 通过 `blob_read()` 分块读取与自动回收。
+- [ ] 让应用在扫描时通过，再分别模拟启动时服务缺失、主版本不兼容、访问被拒、内存不足或执行器不匹配。验证诊断准确，旧应用未收到 `PAUSE`，代际、句柄及在途请求均保留。
+- [ ] 使用不同实现提供同一 `reader.v1`，预检和 `svc_bind` 都通过。只提供 v2 时两者都拒绝 v1 请求。缺少可选前光只隐藏对应控件。
 - [ ] 在没有 ESP-IDF、BSP、SDL2、LVGL、VM 和业务库的环境中独立构建 `libcartos.a`，用模拟执行器与加载器完成无头生命周期测试。
 - [ ] 在 macOS 和 Linux 上用 `--launcher` 验证桌面 → 阅读器 → 桌面的卸载与重启，关闭窗口后进程结束。
 - [ ] 在不包含 Launcher 的原生宿主中用 `--app` 启动指定应用，验证跨应用切换被拒绝，正常退出或关闭窗口时返回成功，加载失败或模拟故障时返回非零状态。
@@ -517,12 +620,14 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 
 **交付内容**：
 - 独立起仓实现极小 RV32IM 解释器（访存越界检查、指令 Gas + `deadline_us` 双预算、`ecall` 路由与 `yield` 挂起），接入 `runtime/runners/rv32vm/`。
-- 建立 RV32IM `.cart` 构建链（C11 -> `.cart` 镜像，含文件头魔数/ABI 版本/堆上限/CRC32），将 Phase 0 的 `launcher`、`inkbook_reader`、`music` **零业务改动**编为 `.cart`（其中 `launcher.cart` 可内嵌 Flash XIP 以保障零 I/O 回落）。
-- 接入 `modules/mod_weread` 与 `apps/weread`，验证 `weread.cart` 与 `inkbook.cart` 共享 `ibreader` 与 `libreader_ui_guest`。
+- 建立 RV32IM `.cart` 构建链（C11 -> `.cart` 镜像，含镜像头、Manifest、段信息和 CRC32），将 Phase 0 的 `launcher`、`inkbook_reader`、`music` **零业务改动**编为 `.cart`（其中 `launcher.cart` 可内嵌 Flash XIP 以保障零 I/O 回落）。
+- 用可选的 `modules/mod_weread` 运行过渡版 `apps/weread`，清单显式要求 `weread.v1`。验证 `weread.cart` 与 `inkbook.cart` 共享阅读服务。
+- 将 Manifest 打包进镜像，接入非阻塞预检和诊断工具。
 - 提供 PC 端增量编译 + 热推 `.cart` 工具与无头 UI 录制回放测试。
 
 **验收标准**：
 - [ ] 在 ABI 和所需服务兼容的 macOS、Linux 原生宿主及 ESP32-S31（`470`）、ESP32-S3（`397`）固件上运行同一份 `.cart`。桌面端验证从 Launcher 和 `--app` 文件路径启动同一应用。
+- [ ] 同一宿主配置与注册状态下，扫描、启动预检及 `cartos check` 对同一镜像给出一致结果。启动过渡版 WeRead 前移除 `weread.v1`，Launcher 应报告缺失项，`--app` 应返回非零状态。
 - [ ] 模拟外部桌面损坏或 SD 卡不可用，验证固件直接回到 Flash 内置 Launcher。再模拟内置桌面加载失败，验证宿主进入原生恢复界面且无重试循环。
 - [ ] 在整机模式下，故意注入越界写与 `while (1) {}` 的恶意 `.cart`，在真实调度周期下均于 `< 500 ms` 端到端墙钟内隔离强杀并完成 `launcher.cart` 恢复，不触发整机重启。
 - [ ] `weread.cart` 后台同步/下载章节期间，前台呼出排版设置弹窗与翻页零阻塞。
@@ -530,9 +635,15 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 #### Phase 2：通用嵌入式生态扩展与拆仓冻结
 
 **交付内容**：
-- 冻结 ABI `v1.0`；补齐通用服务 `net.v1` / `fs.v1` / `kv.v1` / `sensor.v1`，支持纯字节码扩展应用。
+- 补齐 `http.v1`、`fs.v1`、`kv.v1`、`timer.v1`、`archive.v1` 与通用阅读内容源接口，按 §6.4 迁移 `libweread` 的私有逻辑。保留 `sensor.v1` 等可选扩展，验证后冻结 ABI `v1.0`。
 - 拓展第二个非墨水屏参考端口（如 OLED/LCD 或树莓派终端）以及 Linux 侧可选 `.so` 模块加载器。
 - 将 `apps/` 拆分为独立 `cartos-apps` 仓库并发布卡带 SDK 文档。
+
+#### 方案 C 的验收标准
+
+- [ ] 构建不含 `mod_weread` 或原生 `libweread` 的 Reader 固件。检查链接产物与注册表，确认宿主没有 `weread.v1`。卡带的必需服务全部由通用模块提供。
+- [ ] 固定同一份 ESP32 固件，使用模拟服务改变协议路径或字段。先确认旧卡带无法适配，再只替换 `weread.cart`，验证登录、书架、下载、离线重开和进度同步恢复。前后固件镜像校验值必须一致。
+- [ ] 使用大于沙箱容量的章节验证流式传递。记录 VM 峰值内存、宿主缓冲和单拍耗时，确保不超出清单及宿主预算。
 
 ---
 
@@ -543,4 +654,4 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 1. **`CART_EV_APP_PAUSE` 持久化写入策略**：`pause_wall_timeout_ms` 初定 `30 ms`、`pause_budget_insns` 初定 `20,000` 条指令；`kv.v1` 在切卡带路径应先写入宿主内存缓冲并由后台低优先级任务异步刷盘（NVS / SD），避免同步 Flash 擦写击穿 30 ms 上限。
 2. **二进制 IDL 代码生成器选型**：`abi/*.api` 倾向手写极简 Python 代码生成器（参考 `Free-Ink/dessen`，零外部工具依赖、生成纯 C11 结构体与打包函数），待在 Phase 0 首份 `ui_tree.api` 落地时定稿。
 3. **字体资源归属**：UI 字体与阅读正文字体均占用大量 Flash/PSRAM，建议由宿主维护统一的 `CART_SCOPE_SYSTEM` 字体管理器，按字体 ID 供 UI 后端与领域引擎共享，避免双份加载。
-4. **`.cart` 镜像格式与校验**：Phase 1 加载卡带时，文件头需包含魔数（`CART`）、ABI 最低版本、代码/只读数据/最大堆声明与 CRC32 校验，防止损坏镜像进入执行器。
+4. **`.cart` 镜像编码与校验**仍需确定文件头（魔数 `CART`）、Manifest 与各段的偏移、长度、编码和 CRC32 覆盖范围。打包器与加载器应核对内存声明和实际段布局，拒绝相互矛盾的镜像。

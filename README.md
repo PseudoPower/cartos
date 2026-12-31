@@ -16,7 +16,27 @@ CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、m
 | 产品宿主 | ESP32 固件或桌面原生程序。选择适配器、服务、首个应用和恢复策略，驱动主循环，承载全局系统 UI |
 | 板级支持包（BSP） | 在设备上提供屏幕、触摸、按键、供电等硬件操作。固件决定何时休眠、如何升级和恢复 |
 
-**桌面是可替换的 Launcher APP。** 打开阅读器时，宿主卸载 Launcher 并回收它的资源。音频播放、全局音量键、低电量提示等由宿主与系统服务继续处理。整机模式下，普通应用退出后返回桌面。外部桌面失效时可回到内置 Launcher，内置版本也失败时由宿主显示原生恢复界面。
+**桌面是可替换的 Launcher APP。** 阅读器通过依赖检查后，宿主才卸载 Launcher 并回收它的资源。音频播放、全局音量键、低电量提示等由宿主与系统服务继续处理。整机模式下，普通应用退出后返回桌面。外部桌面失效时可回到内置 Launcher，内置版本也失败时由宿主显示原生恢复界面。
+
+## 系统服务与 APP 私有库
+
+| 代码放在哪里 | 由谁交付 | 例子 |
+|---|---|---|
+| 标准系统服务 | 平台定义接口，宿主按产品配置提供 | 控件树、文件、键值存储、定时器 |
+| 可选原生服务 | 产品选择实现，多个应用共享 | `ibreader` 提供 `reader.v1`，音频引擎提供 `audio.v1` |
+| APP 私有库 | 应用维护，随卡带构建和更新 | WeRead 的协议、书架、登录、同步与冲突处理逻辑 |
+
+**WeRead 的长期目标是协议更新只替换 `weread.cart`，无需升级固件。** [方案 C](docs/design.md#64-weread-与-libweread-的方案-c) 将 `libweread` 的协议和业务逻辑编入卡带，宿主通过通用服务完成 HTTP、流式存储、解包和排版。只要现有 ABI 和服务能满足新协议，这些服务和固件都保持不变。早期可选的 `mod_weread` 仍把协议编入宿主，仅用于过渡。
+
+## Profile、Manifest 与运行时依赖
+
+**Profile 决定产品默认编入哪些服务，Manifest 声明应用需要哪些能力。** 参考配置包括 Minimal、Standard、Reader、Audio 和 Desktop。产品可以裁剪模块，应用兼容性以宿主实际注册并允许该应用使用的服务为准。
+
+1. 扫描或安装时，宿主读取 Manifest，检查应用 ABI、执行架构、内存预算和必需服务的版本。
+2. 每次启动前重新检查。例如，设备没有 `ibreader`，但另一个引擎提供兼容的 `reader.v1`，WeRead 仍可启动。若没有任何实现，Launcher 提示缺少 `reader.v1`，当前应用继续运行。
+3. 运行时通过 `svc_bind()` 绑定服务。缺少可选的前光服务只会隐藏前光控制。设备暂时离线时，已缓存的书仍可阅读。
+
+详见[产品配置](docs/design.md#35-profile-产品配置)、[Manifest 示例与检查规则](docs/design.md#36-manifest-与运行时依赖检查)。
 
 ## 同一个平台，两种交付方式
 
@@ -38,15 +58,15 @@ CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、m
 
 ## 首个参考产品与 PseudoPower 生态
 
-墨水屏阅读器是首个参考产品。产品固件负责集成 CartOS，内核不依赖具体固件仓库。阅读相关库由对应服务按需引入。
+墨水屏阅读器是首个参考产品。产品固件负责集成 CartOS，内核不依赖具体固件仓库。阅读引擎和应用私有库分别由宿主与应用引入。
 
 | 仓库 | 在参考产品中的角色 |
 |---|---|
 | [`PseudoPower/eink-firmware`](https://github.com/PseudoPower/eink-firmware) | 现有产品基线与 BSP 参考，未来由其产品入口装配 CartOS，保留板级初始化、分区、OTA 与电源策略 |
 | [`PseudoPower/inkbook`](https://github.com/PseudoPower/inkbook) | 以只读依赖提供 `.ikb` / `.ikc` 容器与 `libikb` |
 | [`PseudoPower/ibreader`](https://github.com/PseudoPower/ibreader) | 通过 `mod_ibreader` 提供排版与软光栅服务（`reader.v1`） |
-| [`PseudoPower/libweread`](https://github.com/PseudoPower/libweread) | 通过 `mod_weread` 提供微信读书协议、缓存与同步（`weread.v1`） |
-| [`PseudoPower/weread-app`](https://github.com/PseudoPower/weread-app) | 现有客户端与书源实现，作为功能对照 |
+| [`PseudoPower/libweread`](https://github.com/PseudoPower/libweread) | WeRead 的私有依赖。过渡期由 `mod_weread` 封装，长期由卡带携带协议与同步逻辑 |
+| [`PseudoPower/weread-app`](https://github.com/PseudoPower/weread-app) | 维护微信读书客户端和书源适配，作为卡带迁移的功能对照 |
 
 ## 规划目录
 
@@ -57,7 +77,8 @@ cartos/
 ├── runtime/        # 当前接口草案 include/cart_host.h，规划包含执行器与加载器
 ├── abi/            # 应用契约、IDL 与生成代码
 ├── sdk/            # 应用开发工具与共享客户端组件
-├── modules/        # UI、阅读、音频等可选原生服务
+├── modules/        # 标准服务、可选原生服务与过渡模块
+├── profiles/       # 产品的默认服务组合与构建配置
 ├── ports/          # ESP32 板级适配、POSIX / SDL2 平台适配
 ├── hosts/          # ESP32 参考入口与 macOS / Linux 原生程序入口
 └── apps/           # Launcher、Settings、阅读器、音乐等参考应用
