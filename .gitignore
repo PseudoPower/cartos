@@ -1,0 +1,34 @@
+# Build directories
+build/
+build-*/
+.build/
+out/
+dist/
+cmake-build-*/
+
+# ESP-IDF
+managed_components/
+dependencies.lock
+sdkconfig
+sdkconfig.old
+
+# C / C++ / Object files
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.elf
+*.bin
+*.map
+
+# IDE & OS
+.DS_Store
+.vscode/
+.idea/
+.cache/
+compile_commands.json
+*.swp
+*~
