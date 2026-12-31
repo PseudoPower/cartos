@@ -1,9 +1,9 @@
 # CartOS 架构与详细设计（v0.2 Draft）
 
-> **定位**：面向 ESP32 与嵌入式 Linux 的**卡带式微内核宿主 OS（Cartridge-style Microkernel Host OS）**——提供与硬件、显示介质、业务领域完全解耦的 C11 宿主内核（`cart_host`）、共享原生能力总线、零拷贝数据面与声明式原生控件树 ABI，使应用以轻量沙箱卡带（`.cart` 字节码）形态在资源受限设备上免刷机运行、共享重引擎且绝不崩主机。
->
-> 本文档定义 CartOS 的通用分层架构、核心内核机制（`cart_host`）、多应用资源共享与生命周期、首批服务契约草案（以墨水屏阅读器 + 后台音频作为首个参考产品配置）、Tiny VM 演进路线及分阶段验收标准。
->
+CartOS 为 ESP32、macOS 和 Linux 提供统一的应用运行环境。开发者将 CartOS 链接进 ESP32 产品固件，或将它与桌面入口一起构建成本机可执行程序。两者复用同一套纯 C11 内核和应用 ABI，并按需选择原生服务。
+
+本文约定内核、系统 APP、服务与产品宿主的职责，并用墨水屏阅读器和后台音频说明切换、资源回收与故障恢复。当前处于 Phase 0 设计阶段。文中的目录、命令和验收指标均为实施目标。
+
 > **修订说明（v0.2）**：已吸收 [第一轮宿主接口评审（2026-12-31-review-r1）](2026-12-31-review-r1.md) 的全部 6 项 P1/P2 意见，重点收紧了异步资源所有权转移、启动状态机、单调时钟截止时间与异步加载、来源服务合并键、异步完成槽预留及启动参数深拷贝/Blob 读取契约。
 
 ---
@@ -12,9 +12,12 @@
 
 1. [定位、目标与首个参考产品画像](#1-定位目标与首个参考产品画像)
 2. [核心架构原则](#2-核心架构原则)
-3. [四层「卡带式微内核宿主」总览](#3-四层卡带式微内核宿主总览)
+3. [架构分层与产品边界](#3-架构分层与产品边界)
+   - [系统 APP 与原生系统 UI](#32-系统-app-与原生系统-ui)
+   - [ESP32 固件与板级适配](#33-esp32-固件与板级适配)
 4. [通用宿主内核设计（`cart_host`）](#4-通用宿主内核设计cart_host)
-5. [多卡带共享引擎与生命周期（ESP32 与 Linux 同构）](#5-多卡带共享引擎与生命周期esp32-与-linux-同构)
+5. [共享资源与宿主生命周期](#5-共享资源与宿主生命周期)
+   - [macOS 与 Linux 原生宿主](#54-macos-与-linux-原生宿主)
 6. [首批核心 Service 契约草案（ABI v0.1）](#6-首批核心-service-契约草案abi-v01)
 7. [执行载体与 Tiny VM 演进设计](#7-执行载体与-tiny-vm-演进设计)
 8. [仓库拓扑、代码边界与分阶段路线图](#8-仓库拓扑代码边界与分阶段路线图)
@@ -26,14 +29,12 @@
 
 ### 1.1 什么是 CartOS
 
-传统 MCU 嵌入式系统通常直接把驱动、UI 界面和所有应用逻辑静态焊死在同一份固件里；而桌面/Linux 的“每个应用自带全套依赖进程”在 ESP32 这类 Flash 和 RAM 紧凑的 MCU 上又完全行不通。
+- **CartOS Core（`cart_host`）** 是可独立编译的纯 C11 微内核。它负责应用生命周期、事件调度、能力总线、句柄与异步资源管理、执行预算和故障状态转换。
+- **CartOS 平台** 在内核之外提供应用 ABI、SDK、加载器、可插拔执行器及原生服务。宿主可以只选所需模块，例如无屏音频设备可以省去 UI 和阅读服务。
+- **产品宿主（Host）** 是组装这些组件并驱动主循环的程序。ESP32 上由产品固件承担，macOS 和 Linux 上由原生进程承担。它选择可用能力、初始应用和退出策略。
+- **卡带（Guest）** 通过 ABI 调用宿主。Launcher、Settings 和普通业务应用都遵守这条边界。Phase 0 将受信任的 C 应用编入宿主，Phase 1 由 VM 加载可独立分发的 `.cart` 字节码。
 
-**CartOS 采用「主机 + 卡带（Console + Cartridge）」隐喻**，运行在 ESP-IDF（FreeRTOS）或 Linux/POSIX 之上：
-
-- **主机底座（Host Firmware）**：固件里只编译一份稳定、高性能的共享原生能力——`cart_host` 内核、UI 控件后端（如 LVGL）、领域引擎（如排版渲染引擎 `ibreader`、音频解码引擎、传感器/网络服务）以及极小沙箱 VM 解释器。
-- **卡带应用（`.cart` 微应用）**：业务编排与界面状态机被编译成几十 KB 的跨架构字节码文件存放在 SD 卡 / Flash 文件系统中，像游戏卡带一样按需插拔加载、退出即一键清空资源，**不重编译固件、不泄漏内存、崩溃只退回桌面不重启整机**。
-
-CartOS 内核本身**不绑定任何显示介质或业务领域**：今天它可以驱动 4.7" 墨水屏阅读器，明天可以驱动 OLED/LCD 掌机、桌面信息屏、便携音乐播放器或树莓派工业/智能终端。
+同一套内核可用于阅读器、掌机、音频播放器或嵌入式 Linux 终端。产品可以启动桌面，也可以直接启动指定应用。
 
 ### 1.2 首个官方参考硬件与生态底座
 
@@ -45,7 +46,7 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 | `PseudoPower/ibreader` | 零浮点 CJK 混排、原生 `I1/I4/L8` 软光栅（`< 512 B` 栈预算） | 封装为 L2 模块 `mod_ibreader`（`reader.v1`） |
 | `PseudoPower/libweread` | 微信读书协议、流式清洗、离线缓存与 `WRP/WRQ` 同步（`wr_hal_t`） | 封装为 L2 模块 `mod_weread`（`weread.v1`） |
 | `PseudoPower/weread-app` | 现有微信读书客户端与 `rd_source_weread` | 保留作功能对照基线 |
-| `PseudoPower/eink-firmware` | 现有板级固件（`470` / `397` / `397-lite`） | 保留作线上稳定版本与 BSP 参考 |
+| `PseudoPower/eink-firmware` | 现有板级固件（`470` / `397` / `397-lite`） | 保留现有产品基线，后续由固件入口集成 CartOS 并接入 `eink_bsp` |
 
 **首批目标运行平台**：
 
@@ -54,7 +55,7 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 | **Metalio E-Ink4-Plus (`470`)** | ESP32-S31（RISC-V） / ESP-IDF 6.1 | 16 MB Flash（单 OTA 槽约 4.375 MiB）、Octal PSRAM @ 200 MHz、4.7" 并口屏 ED047TC2（物理 1216×684 / 竖屏逻辑 680×1212）、EPDiy + TPS65185、FT6336U 触控、冷暖前光、TCA9555 实体键、震动马达、I2S 音频、SDMMC 4-bit |
 | **Metalio E-Ink 4 (`397` / `397-lite`)** | ESP32-S3（Xtensa） / ESP-IDF 5.x | 3.97" SPI 墨水屏、资源较 `470` 更紧凑 |
 | **未来通用嵌入式板卡** | ESP32-S3/S31/P4 / ARM Linux | SPI/RGB LCD、OLED、旋钮/实体键、传感器、音频设备（复用同一 `cart_host` 内核，仅换 L1 BSP 与 L2 模块） |
-| **桌面开发模拟器** | macOS / Linux | LVGL SDL2 窗口（可配置任意分辨率与像素格式）+ 无头自动化录制回放测试 |
+| **原生桌面宿主** | macOS / Linux | POSIX 平台适配与 LVGL / SDL2 窗口。支持整机与单应用两种运行模式，也可用于无头回放测试 |
 
 ### 1.3 为什么不继续走“原生 ELF 插件”路线
 
@@ -76,7 +77,7 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 - **不替代底层 RTOS / Linux 内核**：不自行实现进程调度、TCP/IP 协议栈或底层驱动框架，直接站在 ESP-IDF / POSIX 之上。
 - **不在 MCU 上实现原生 `.so` 动态链接器**：ESP32 上原生驱动、UI 后端、领域引擎全部编译期静态链接 + 启动时注册。
 - **不在 VM 中跑重计算**：排版、软光栅、图片解码、压缩/加解密、音频解码、TLS 握手全部留在宿主 Native 侧。
-- **不做多窗口或并发多前台 VM**：同一时刻只运行 1 个前台卡带，避免多 VM 内存叠加与跨沙箱 IPC 复杂度。
+- **每个宿主实例只运行一个前台应用**。桌面系统可以并行启动多个独立进程，各自持有内核实例与服务。
 
 ---
 
@@ -89,7 +90,7 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 | 边界类型 | 跨越的层级 | 粘合机制 | ESP32 交付形态 | Linux / macOS 交付形态 |
 |---|---|---|---|---|
 | **宿主内部边界** | Host ↔ BSP/HAL、UI 后端、领域引擎、后台服务 | C11 vtable + `cart_register_service()` | **编译期静态链接**（单固件、零开销） | 静态链接，或按需通过 `dlopen` 调 `cartos_module_init()` |
-| **宿主 ↔ 卡带边界** | Host Core ↔ 外置微应用 | 固定 7 个核心原语 + IDL 生成强类型桩 | **运行时动态加载 `.cart` 字节码** | **完全同一份 `.cart` 字节码** |
+| **宿主 ↔ 卡带边界** | Host Core ↔ 外置微应用 | 固定 7 个核心原语 + IDL 生成强类型桩 | Phase 1 起运行时加载 `.cart` 字节码 | ABI 和所需服务兼容时复用同一份 `.cart` |
 
 ### 原则 B：控制面（VM）与数据面（零拷贝直通）彻底分离
 
@@ -97,7 +98,7 @@ VM 绝不站在大块数据流（帧缓冲、位图、章节正文、音频 PCM�
 - **控制面走 VM**：应用状态机、页面路由、语义事件、几十到几百字节的 UI Patch 与服务调用指令。
 - **数据面留宿主**：渲染引擎产出的位图/帧缓冲留在宿主 RAM/PSRAM，通过带代际校验的整型句柄 `SurfaceHandle` 标识；超 64 B 的只读响应数据留在宿主 `CART_TYPE_BLOB` 句柄中，由卡带经 `blob_read()` 分块读取。
 
-### 原则 C：宿主握主循环、管引擎、管硬件；VM 只是被动引擎
+### 原则 C：宿主驱动主循环和执行器
 
 所有 L2 引擎（`ui_lvgl`、`mod_ibreader`、`mod_audio`、未来传感器/BLE/游戏引擎）均注册在 **Host Capability Bus** 上，与 `cart_runner_t` 平级，而非隶属于某个 VM 实例：
 - 宿主可绕过卡带直接响应系统级事件（物理音量键控音频、低电量弹窗、锁屏休眠）；
@@ -111,68 +112,75 @@ VM 绝不站在大块数据流（帧缓冲、位图、章节正文、音频 PCM�
 
 ### 原则 E：双模编译（Phase 0 Native → Phase 1 Tiny VM）
 
-卡带源码从第一天起严禁 `#include` 任何宿主/LVGL/引擎私有头文件，只能调用 `abi/` 生成的客户端桩函数。借助 `cart_runner_t` 抽象：
+卡带源码只依赖 `abi/` 生成的客户端桩和 `sdk/` 的应用组件。两阶段通过 `cart_runner_t` 切换应用的执行方式。
 - **Phase 0**：`native_runner` 在同进程直接执行 C 版卡带验证业务闭环，配合可中断的 `mock_runner` 验证预算耗尽与超时恢复；
 - **Phase 1**：同一份 C 源码切换目标编成 RV32IM `.cart`，宿主切到 `rv32vm_runner`，业务代码与宿主内核零重写。
 
 ---
 
-## 3. 四层「卡带式微内核宿主」总览
+## 3. 架构分层与产品边界
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ L4  卡带应用层（Phase 0: Native App / Phase 1: RV32IM .cart on SD/Flash）    │
-│     - launcher / inkbook_reader / weread / music / 未来 dashboard, tools     │
-│     - 共享 Guest 静态库：apps/sdk（声明式 UI 构建器 + 领域共享组件库）        │
-│     - 仅通过 abi/ 生成接口与宿主交互，零硬件/LVGL/引擎内部依赖                  │
-└────────────────────────────────────▲────────────────────────────────────────┘
-                                     │ 固定核心原语（svc_bind / svc_call / svc_start /
-                                     │ handle_drop / blob_read / launch_app / log / yield）
-┌────────────────────────────────────▼────────────────────────────────────────┐
-│ L3  CartOS 通用宿主内核（runtime/cart_host：显示无关、领域无关的“主板”）       │
-│     - Service Registry  : 按 (name, version) 路由到 L2 原生能力模块            │
-│     - Handle Table      : gen16|slot16 代际校验 + APP/SYSTEM 两级生命周期      │
-│     - Async Slot Table  : 预留异步完成槽 + 资源所有权移交 + 原子句柄绑定        │
-│     - Event Queue       : 线程安全 + 四元组 Coalescing + target_app_gen 过滤   │
-│     - Lifecycle FSM     : PAUSING -> LOADING -> STARTING -> RUNNING           │
-│     - Runner Adapter    : 可插拔执行器（支持指令预算 + 单调时钟 deadline_us）  │
-└───────────▲────────────────────────▲────────────────────────▲───────────────┘
-            │ cart_register_service()│ （MCU 静态注册 / Linux 可选 dlopen）
-┌───────────┴──────────┐ ┌───────────┴──────────┐ ┌───────────┴───────────────┐
-│ L2a  UI 后端模块      │ │ L2b  领域渲染/计算引擎│ │ L2c  系统与后台共享服务    │
-│  modules/ui_lvgl     │ │  modules/mod_ibreader│ │  modules/mod_audio (MP3)  │
-│  实现 "ui.tree" v1   │ │  实现 "reader" v1    │ │  modules/mod_weread       │
-│  - Retained 控件树   │ │  - 包装 ibreader     │ │  未来: net/fs/kv/sensor   │
-│  - 虚拟化 ListView   │ │  - 产出 Surface 移交 │ │  - 后台 Worker 异步执行    │
-│  - 映射 refresh_hint │ │  - 未来: pdf/comic   │ │  - SYSTEM 服务跨卡带存活   │
-└───────────▲──────────┘ └───────────▲──────────┘ └───────────▲───────────────┘
-            │ 依赖注入平台 HAL vtable │                         │
-┌───────────┴────────────────────────┴────────────────────────┴───────────────┐
-│ L1  平台与板级适配层（ports/）                                                │
-│     - ports/esp32_470 : ESP32-S31 BSP（EPDiy、FT6336U、TCA9555、SDMMC、I2S）  │
-│     - ports/posix_sdl : macOS/Linux POSIX HAL + LVGL SDL2 仿真               │
-│     - 未来：ports/esp32_397、OLED/LCD 板卡、树莓派 Linux 终端                 │
-└─────────────────────────────────────────────────────────────────────────────┘
+L4  系统 APP 与业务 APP      Launcher、Settings、阅读器、音乐
+            │ 应用 ABI（生成的客户端桩）
+            ▼
+L3  CartOS Core              事件、服务注册、句柄、异步槽、生命周期与预算
+            ├── Runner / Loader 接口 ───▶ 宿主注入的执行器与加载器
+            │ 服务调用
+            ▼
+L2  可选原生服务              UI、排版、音频、应用管理等
+            │ 平台接口
+            ▼
+L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
 ```
 
-### 3.1 装配根（Composition Root）示例
+图中箭头表示调用关系。产品入口创建内核实例、注入平台接口并注册服务。L3 只依赖抽象接口，具体执行器、服务和板级代码由产品在构建或启动时选择。
 
-不同硬件产品只需编写极薄的 `main()` 装配根，选择所需的 L1 BSP 与 L2 能力插槽：
+### 3.1 纯内核与宿主装配
 
-- **ESP32-S31 (`470`) 墨水屏固件入口**：
-  1. 初始化板级外设（PSRAM 池、SDMMC、Wi-Fi/SNTP、NVS、EPDiy + FT6336U + 马达 + 实体键、I2S 音频）；
-  2. 创建 `cart_host_t`（配置 Runner、非阻塞 `cart_app_loader_t`——其中 `fallback_app_id = "launcher"` 优先内置于 Flash XIP 实现毫秒级零 I/O 回落）；
-  3. 静态注册 L2 服务：`mod_ui_lvgl_register`、`mod_ibreader_register`、`mod_audio_register`、`mod_weread_register`；
-  4. 调用 `cart_host_request_switch(host, "launcher", NULL, 0)`；
-  5. 在 LVGL 主任务循环中周期调用 `cart_host_pump(host, 50000, 4000)`，若 `ui_dirty` 则触发 UI 刷新。
+| 组件 | 职责 | 如何接入 |
+|---|---|---|
+| `core/` | 管理状态机、代际句柄、事件队列、异步槽、预算和服务注册表 | 编译为独立的 `libcartos.a`。通过 `cart_sys_hal_t` 取得内存、单调时钟、锁和可选唤醒函数 |
+| `runtime/` | 解析应用 ID、加载镜像并运行应用 | 宿主提供 `cart_app_loader_t` 与 `cart_runner_t`。静态应用表、文件路径和 RV32IM 指令解释均在内核外 |
+| `modules/` | 承载 UI 控件树、排版、音频、网络等能力，按需维护跨应用状态 | 通过 `cart_register_service()` 注册。服务直接取得所需平台接口，帧缓冲和音频流留在宿主 |
+| `ports/` | 把具体 OS、窗口、文件和外设操作适配为内核或模块所需的接口 | ESP32 端对接 ESP-IDF 与 BSP，桌面端对接 POSIX 与 SDL2 |
+| 产品入口 | 创建和销毁宿主，选择模块、首个应用、恢复策略，驱动 `cart_host_pump()` | 由 `hosts/` 中的参考程序或外部产品固件实现 |
 
-- **未来 OLED 桌面终端 / 传感器设备入口**：
-  - 保留完全相同的 `cart_host` 内核，只需把 L2 插槽换成 `mod_ui_lvgl(oled_bsp)` + `mod_sensor` + `mod_audio`，即可加载对应 `.cart` 卡带应用。
+独立测试内核时，无头程序只需提供最小系统 HAL 和模拟的执行器、加载器。测试无需 ESP-IDF、BSP、SDL2、LVGL、业务引擎或真实 VM。内核可以传递 `Surface` 句柄和刷新提示，像素绘制、刷新时机与设备波形由 UI 服务和平台适配器处理。
 
-- **macOS / Linux 模拟器入口**：
-  1. 初始化 POSIX HAL 与 LVGL SDL2 窗口；
-  2. 注册完全相同的 L2 模块（或通过 `--module ./libmod_foo.so` 动态加载）；
-  3. 支持整机多卡带模式（`--launcher`）或单应用独立进程模式（`--app weread`）。
+### 3.2 系统 APP 与原生系统 UI
+
+**桌面由可替换的 Launcher APP 实现。** Launcher 和 Settings 都是系统 APP。二者与普通卡带共用前台槽、事件模型、应用 ABI 和资源回收规则。宿主按产品策略授予必要能力。预装到 Flash 或命名为 `launcher` 本身不授予额外权限。
+
+| 使用场景 | 前台 APP | 跨应用保留的宿主职责 |
+|---|---|---|
+| 桌面 | Launcher 展示应用图标、布局、壁纸和最近阅读，通过 `launch_app` 请求切换 | 应用管理服务维护可用应用目录，处理安装和移除。加载器把应用 ID 解析为镜像 |
+| 设置 | Settings 展示网络、音量、前光和休眠选项 | 系统服务校验请求、保存偏好，调用平台接口执行操作 |
+| 全局交互 | 当前应用处理页面内的点击、翻页等语义事件 | 宿主处理 Home、全局音量键、低电量提示、快捷面板与锁屏。原生系统 UI 无需占用第二个前台槽 |
+| 故障 | 故障应用无法再负责绘制或导航 | 内核清理应用资源并报告状态，宿主选择回到桌面、显示恢复界面或结束进程 |
+
+在整机模式下，从桌面打开阅读器会卸载 Launcher 并回收其 `CART_SCOPE_APP` 资源。返回桌面时重新启动 Launcher，由它从服务读取需要恢复的状态。播放任务归音频服务所有，切换不打断播放。产品也可以跳过桌面，直接启动唯一的应用。
+
+### 3.3 ESP32 固件与板级适配
+
+`eink-firmware` 是现有产品基线。目标依赖方向为 **产品固件 → CartOS** 和 **产品固件 → `eink_bsp`**。CartOS 的通用代码不反向引用 `eink-firmware/main/`、板型宏或驱动头文件。仓库内的 ESP32 参考入口用于验证集成方式，量产镜像仍由产品固件构建和发布。
+
+- **BSP 提供硬件操作**，包括引脚与供电、屏幕、触摸、按键、前光、存储和芯片睡眠。BSP 无需识别应用、菜单或恢复页面。
+- **产品固件决定设备行为**，负责启动、分区、OTA、任务编排、资源预算和电源策略。例如，固件依据空闲时间决定何时休眠，BSP 执行芯片睡眠操作。
+- **CartOS 提供应用运行环境**。以调节前光为例，Settings 调用服务，服务处理亮度值并调用平台接口，板级驱动输出 PWM。内核只负责路由调用。
+
+以 ESP32-S31 `470` 为例，规划的固件启动顺序如下。
+
+1. `app_main()` 初始化存储、内存池、显示、输入与音频等板级资源。
+2. 注入系统 HAL、Runner 和非阻塞加载器，配置内置桌面的 `fallback_app_id`，调用 `cart_host_create()`。
+3. 注册 UI、阅读、音频等服务，按产品配置调用 `cart_host_request_switch()` 启动首个应用。
+4. FreeRTOS UI 任务调用 `cart_host_pump(host, 50000, 4000)`，根据 `ui_dirty` 刷新，根据 `fault_halted` 进入原生恢复流程。
+
+**正常返回和故障恢复可以使用不同的桌面。** 整机固件在 Flash 中保留内置 Launcher。Phase 1 支持从 SD 卡加载替代桌面，两者使用不同的应用 ID。
+
+- 开机、按 Home 或普通应用正常退出时，宿主启动产品选定的桌面。
+- 应用加载失败或运行故障时，宿主通过 `fallback_app_id` 直接选择 Flash 内置的 `launcher.cart`，避免再次打开损坏的外部文件。
+- 内置桌面也无法运行时，宿主停止重试，由原生系统 UI 提供恢复入口。恢复界面不依赖任何卡带或外置存储。
 
 ---
 
@@ -181,6 +189,8 @@ VM 绝不站在大块数据流（帧缓冲、位图、章节正文、音频 PCM�
 完整 C11 接口骨架见 [`runtime/include/cart_host.h`](../runtime/include/cart_host.h)。以下逐一给出内核状态机、时序约束与防竞态不变量。
 
 ### 4.1 显式卡带生命周期状态机（解决启动顺序与队列占满问题）
+
+以下状态图以整机模式为例。`fallback_app_id` 由宿主配置，内核不硬编码桌面名称。单应用模式共用加载、启动、运行和清理流程，退出与故障按 [5.4 节](#54-macos-与-linux-原生宿主)结束进程。
 
 `CART_EV_APP_START` 与 `CART_EV_APP_PAUSE` **不再压入普通 FIFO 事件队列**，而是由宿主内核的显式状态机直接合成与驱动，确保：
 1. 新卡带**永远先完整处理 `CART_EV_APP_START`（直到返回 `CART_STEP_WAITING`）**，随后才开始消费保留的系统事件或已就绪异步结果；
@@ -208,12 +218,12 @@ VM 绝不站在大块数据流（帧缓冲、位图、章节正文、音频 PCM�
 每拍起始记录 `start_us = now_us()`，计算单拍截止时间 `deadline_us = (max_time_us > 0) ? (start_us + max_time_us) : 0`：
 
 1. **状态分流（单一优先级链）**：
-   - **`CART_APP_HALTED`**：兜底 Launcher 自身加载失败或连续故障，不空转，返回 `{ fault_halted = true }` 交由板级 BSP 展示原生恢复界面。
+   - **`CART_APP_HALTED`**：兜底应用加载失败或连续故障时停止自动重试，返回 `{ fault_halted = true }`。产品宿主展示原生恢复界面，BSP 仅提供所需的显示与输入操作。
    - **`CART_APP_PAUSING` / `CART_APP_PAUSING_SLICE`**：驱动旧卡带处理合成的 `CART_EV_APP_PAUSE`（传入 `min(insn_budget, remaining_pause_insns)` 与 `min(deadline_us, pause_deadline_us)`）。一旦返回 `WAITING` / `EXITED` / `FAULT`，或耗尽 `pause_budget_insns` / `pause_wall_timeout_ms`，立即执行卸载清理（5.2 节）并转入 `CART_APP_LOADING`。
    - **`CART_APP_LOADING`**：非阻塞调用 `loader.poll_load()`：
      - `CART_LOAD_PENDING`：立即返回 `{ waiting_load = true, needs_more = false }`，绝不阻塞主循环或空转 CPU；后台 I/O Worker 完成后通过 `sys.wake_host_fn()` 唤醒宿主。
-     - `CART_LOAD_READY`：调用 `runner.load(image, len)`，若成功则递增 `app_gen++` 并转入 `CART_APP_STARTING`（同步置 `needs_more = true`）；若失败则 `release_load` 并切入兜底回落逻辑。
-     - `CART_LOAD_ERROR`：释放加载态并切入兜底回落逻辑（若正在加载的本身就是 `fallback_app_id`，则转入 `CART_APP_HALTED`）。
+     - `CART_LOAD_READY`：调用 `runner.load(image, len)`，若成功则递增 `app_gen++` 并转入 `CART_APP_STARTING`（同步置 `needs_more = true`）；若失败则 `release_load` 并按当前模式处理加载失败。
+     - `CART_LOAD_ERROR`：释放加载态。整机模式尝试加载兜底应用，若失败的就是兜底应用则转入 `CART_APP_HALTED`。单应用模式报告加载错误。
    - **`CART_APP_STARTING` / `CART_APP_STARTING_SLICE`**：
      - 首次进入 `STARTING` 时，宿主直接从自有 `active_launch_args` 缓冲合成 `CART_EV_APP_START`（绝不占 FIFO 队列），记下 `event_start_us = now_us()` 并调用 `runner.step(..., &start_ev, insn_budget, deadline_us)`；
      - 若返回 `BUDGET_HIT`，转入 `STARTING_SLICE` 并检查事件超时；下一拍传 `ev = NULL` 续跑；
@@ -224,12 +234,13 @@ VM 绝不站在大块数据流（帧缓冲、位图、章节正文、音频 PCM�
      - 首先检查是否有 `pending_switch`：若有，转入 `PAUSING`；
      - 其次优先派发 **预留异步槽中 `READY` 的完成事件**（或与普通 FIFO 队列公平轮询，但即使 FIFO 满载也保证已受理异步完成必定送达）；
      - 否则从通用 FIFO 队列弹出队首事件并执行 `runner.step(..., &ev, insn_budget, deadline_us)`。
-2. **`needs_more` 精确判定**：
+2. **退出与故障按宿主策略处理。** 在启动或运行中，若 Runner 返回 `CART_STEP_EXITED`、`CART_STEP_FAULT` 或宿主判定事件超时时，内核结束本次运行，清理旧应用资源并保留结束原因。已退出或故障的应用不再接收 `PAUSE`。整机模式按宿主配置恢复，单应用模式将结束原因交给进程入口。
+3. **`needs_more` 精确判定**：
    - 仅当存在**立即可推进的工作**时置 `true`：`pending_switch` 存在、处于 `PAUSING*` / `STARTING*` / `RUNNING_SLICE`、异步完成表有 `READY` 槽，或 FIFO 事件队列非空。处于 `CART_APP_LOADING` 等待后台 I/O 时 `needs_more = false`、`waiting_load = true`。
 
 ### 4.2 双预算时间约束与端到端回落时限（SLA）
 
-为了同时保证**单拍不卡 UI** 和 **故障在可控墙钟时间内回落桌面**，内核显式区分三个时间尺度：
+单拍与单事件预算适用于两种运行模式。整机模式还规定从事件开始到内置桌面恢复的端到端时限。
 
 | 参数 | 含义 | 推荐默认值 | 约束对象 |
 |---|---|---|---|
@@ -238,7 +249,7 @@ VM 绝不站在大块数据流（帧缓冲、位图、章节正文、音频 PCM�
 | `event_exec_timeout_ms` | **可选累计执行时间上限**（CPU 时间） | `100 ms`（`0` 禁用） | 与 `event_wall_timeout_ms` 取先触发者，防止高帧率轮询下持续吃满 CPU |
 | `pause_wall_timeout_ms` / `pause_budget_insns` | 切卡带前 `CART_EV_APP_PAUSE` 的墙钟与指令双上限 | `30 ms` / `20000` 条 | 防止旧卡带在保存状态阶段拖慢切应用或故障恢复 |
 
-- **端到端故障回落 SLA 拆分（目标 `< 500 ms`）**：
+- **整机模式端到端故障回落 SLA 拆分（目标 `< 500 ms`）**：
   - 故障触发最坏耗时：`event_wall_timeout_ms (300 ms)` + 单次宿主调度间隔（`≤ 16 ms`）；
   - 卸载清理与句柄回收：`< 5 ms`；
   - 加载 `fallback_app_id`（`"launcher"` 推荐常驻 Flash XIP / RAM 缓存，避免慢 SD 卡 I/O 抖动）并完成首帧 `START`：`< 50 ms`；
@@ -299,7 +310,7 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 
 ---
 
-## 5. 多卡带共享引擎与生命周期（ESP32 与 Linux 同构）
+## 5. 共享资源与宿主生命周期
 
 ### 5.1 ESP32 共享模型与资源预算
 
@@ -319,7 +330,8 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 ### 5.2 延迟安全切卡带完整时序
 
 ```text
-卡带或宿主调用 cart_host_request_switch("weread", args, args_len)
+卡带调用 launch_app("weread", args, args_len)
+   或宿主调用 cart_host_request_switch(host, "weread", args, args_len)
    │
    └─> 1. 立即校验长度 (app_id < 32, args_len <= 64)；超限返回 CART_ERR_OVERFLOW
        2. 若已有非故障切换待处理，返回 CART_ERR_BUSY
@@ -339,15 +351,14 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
          在宿主锁外调用 dtor 恰好一次（在途旧 Worker 后续回调会因找不到槽位而自行释放）。
       c. 遍历 Handle Table，强制析构全部 CART_SCOPE_APP 句柄（兜底零泄漏）。
       d. 调用 runner.unload() 清空并重置前台沙箱内存；清除所有旧切片续跑状态。
-      e. 清理 FIFO 事件队列中所有 target_app_gen != CART_APP_GEN_SYSTEM 的旧事件
-         （仅保留系统级通知）。
-      f. 将 pending_switch 的 app_id / args 移交为 active_launch，递增 app_gen++。
+      e. 停止接收旧代际通知，清理 FIFO 中的旧应用事件。加载期间只保留系统通知。
+      f. 将 pending_switch 的 app_id / args 移交为 active_launch。
 
    [Phase B: LOADING（非阻塞）]
    3. 调用 loader.begin_load(app_id, load_id)，进入 CART_APP_LOADING。
    4. 每拍通过 loader.poll_load() 探测就绪；未就绪立即让出主循环不卡 UI。
-   5. 就绪后调用 runner.load(image, len)，成功则转入 CART_APP_STARTING。
-      - 加载或校验失败时释放旧载入并自动回落 fallback_app_id（"launcher"）。
+   5. 就绪后调用 runner.load(image, len)，成功后递增一次 app_gen，转入 CART_APP_STARTING。
+      - 加载或校验失败时释放加载资源，按 §4.1 和 §5.4 的模式规则处理。
 
    [Phase C: STARTING -> RUNNING]
    6. 在 CART_APP_STARTING / STARTING_SLICE 驱动合成的 CART_EV_APP_START（携深拷贝的
@@ -362,7 +373,7 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 - **为何不做双 VM 跨沙箱 IPC**：在 MCU 上并发驻留两个 VM 会倍增沙箱内存并引入复杂 IPC 协议。
 - **推荐组合（零跨 VM 开销、统一体验）**：
   1. 宿主固件共享一份 `mod_ibreader`（`reader.v1`）与 `ui_lvgl`（`ui.tree.v1`）；
-  2. 在 `apps/sdk/` 抽出一份纯 Guest 静态组件库 `libreader_ui_guest`（封装正文页、翻页手势、`BookSettingsSheet`、目录抽屉、进度跳转）；
+  2. 在 `sdk/` 抽出一份纯 Guest 静态组件库 `libreader_ui_guest`（封装正文页、翻页手势、`BookSettingsSheet`、目录抽屉、进度跳转）；
   3. `inkbook.cart` = 本地书架/文件浏览 + `libreader_ui_guest`（约 30 KB）；
      `weread.cart` = 扫码登录/云端书架/按章下载/冲突确认 + `libreader_ui_guest`（约 50 KB）；
   4. `launcher.cart` 聚合“最近阅读”，点击后通过 `launch_app("weread", {book_id})` 或 `launch_app("inkbook", {path})` 直达正文页。
@@ -373,11 +384,28 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 2. 用户退回 `launcher.cart` 并切进 `weread.cart` 看书——`music.cart` 弹出且沙箱清零，但 `mod_audio` 持续播放不断音；
 3. 若切换瞬间 `mod_audio` 投递了一条系统级切歌通知（`target_app_gen = CART_APP_GEN_SYSTEM`），该通知在队列中保留，并在 `weread.cart` 完成 `CART_EV_APP_START` 初始化后再顺序交付。
 
-### 5.4 Linux 与桌面同构交付
+### 5.4 macOS 与 Linux 原生宿主
 
-Linux 侧复用完全相同的 Host 与模块代码，支持两种运行模式：
-- **整机设备模式**：`cartos-host --launcher`（与 ESP32 行为 1:1 一致，共享单套引擎切换多个 `.cart` 卡带）；
-- **单应用进程模式**：`cartos-host --app /path/to/weread.cart`（作为普通桌面/Linux 单应用进程启动，对外隐藏 Launcher）。
+宿主按目标系统与 CPU 编译为本机可执行程序。桌面入口使用 POSIX 文件与时钟接口、SDL2 窗口和输入适配，注册选定的 L2 模块，在本机事件循环中驱动 `cart_host_pump()`。此路径不需要 ESP-IDF、ESP32 固件镜像或芯片模拟器。开发时可以模拟设备的分辨率与输入，也可以直接发布为桌面产品。
+
+**宿主的编译目标与应用的执行方式相互独立。** Phase 0 的 `native_runner` 运行编入程序的 C 应用，可按 ID 启动，例如 `cartos-host --app inkbook_reader`。Phase 1 的宿主仍是原生程序，由 `rv32vm_runner` 解释 `.cart`。只要应用 ABI 和所需服务兼容，在各平台上使用同一份卡带文件即可。
+
+以下命令约定同一程序的两种启动方式，尚待实现。
+
+| 行为 | 整机模式 | 单应用模式 |
+|---|---|---|
+| 命令 | `cartos-host --launcher` | `cartos-host --app /path/to/weread.cart` |
+| 首次启动 | 启动配置的 Launcher，展示应用目录 | 由宿主将指定路径映射到应用 ID，直接启动该应用。无需安装或加载 Launcher |
+| 应用切换 | 同一进程内先卸载旧应用，再启动新应用。系统服务继续运行 | 仅运行指定应用。请求切换到其他应用时返回 `CART_ERR_DENIED` |
+| 正常退出 | 普通应用退出或用户按 Home 时重新启动选定桌面，宿主继续运行 | 应用退出后清理服务并以成功状态结束进程 |
+| 加载失败或应用故障 | 回到内置桌面。内置桌面也失败时停止重试，由宿主显示恢复界面 | 报告失败原因，清理后以非零状态退出，不尝试回到桌面 |
+| 关闭宿主窗口 | 结束整个宿主进程，不触发回桌面 | 等同于用户退出应用，正常结束进程 |
+
+两种模式在结束进程前都要停止接收新工作，卸载前台应用，停止后台服务并等待相关 Worker 退出，再销毁宿主和平台资源。`CART_SCOPE_SYSTEM` 只跨越同一宿主内的应用切换，不能跨进程退出存活。
+
+**单应用模式可直接打包发行。** 例如，macOS 的 `WeRead.app` 将原生宿主放入 `Contents/MacOS/`，将 `weread.cart`、字体等资源放入 `Contents/Resources/`，双击时按单应用模式启动。Linux 可将同一份卡带与本机编译的 `cartos-host` 一起分发。
+
+**宿主退出策略还需要接口支持。** 当前 [`cart_host.h`](../runtime/include/cart_host.h) v0.2 草案只为回落目标提供了 `fallback_app_id`，`cart_pump_result_t` 中的 `fault_halted` 表示兜底失败。实现前需要让宿主能够区分正常返回、故障回落和结束进程，并获得终止原因。不能用 `fault_halted` 表示正常退出。头文件注释中提到的恢复 UI 也应由产品宿主负责。上述策略属于宿主接口，卡带侧继续使用同一 ABI。
 
 ---
 
@@ -429,20 +457,20 @@ Linux 侧复用完全相同的 Host 与模块代码，支持两种运行模式�
 | 维度 | RV32IM 软解释器（推荐） | 轻量脚本（Berry / Lua 5.4） | 原生 ELF 插件 |
 |---|---|---|---|
 | **固件 Flash 开销** | **极小（~10–15 KB）** | 中等（~70–120 KB） | 中等（符号表 + 重定位） |
-| **跨架构兼容（S3/S31/ARM/x86）** | **单一 `.cart` 全平台通跑** | 通跑 | **不兼容** |
+| **跨架构兼容（S3/S31/ARM/x86）** | 兼容宿主复用同一份 `.cart` | 通跑 | **不兼容** |
 | **内存隔离与 GC 抖动** | **定长线性沙箱、零 GC** | 存在 GC 停顿与绑定成本 | 无内存保护，易崩主机 |
 | **指令级 + 时钟双预算** | **天然精确计数与截止检查** | 需额外 hook 改造 | 几乎无法安全中断 |
 | **开发语言** | C11 / Rust / Zig（强类型） | Lua / Berry | C / C++ |
 
 > **关键说明：即便 ESP32-S31 本身就是 RISC-V，仍坚持使用软解释器执行 `.cart`**。原因有三：
 > 1. 保证严格沙箱边界（访存检查 + Gas/时钟双预算），彻底隔绝插件越界与死循环；
-> 2. 保证 ESP32-S3（Xtensa）、ESP32-S31（RISC-V）、树莓派（ARM）、macOS（Apple Silicon）二进制 100% 一致；
+> 2. 让 ESP32-S3、ESP32-S31、树莓派和 macOS 复用同一份卡带字节码，各平台分别构建原生宿主；
 > 3. 控制面每次点击/状态迁移仅执行数千条指令，在 240 MHz MCU 上解释耗时 `< 0.2 ms`，对交互完全无感。
 
 ### 7.2 开发体验与长期扩展性
 
 - **近脚本级热重载**：单个 C11 卡带编成 RV32IM `.cart` 通常 `< 0.5 s`；开发期通过 PC 监听源码变更自动增量编译，并经 USB/Wi-Fi 热推到设备触发 `cart_host_request_switch` 重载当前卡带。
-- **无头确定性录制回放**：卡带与宿主只经 `cart_event_t` 与二进制 UI Patch 通信，模拟器可在无窗口模式下录制输入序列并断言每步 UI 状态与服务调用，实现毫秒级 CI 回归。
+- **无头确定性录制回放**：卡带与宿主只经 `cart_event_t` 与二进制 UI Patch 通信，原生宿主可在无窗口模式下录制输入序列并断言每步 UI 状态与服务调用，实现毫秒级 CI 回归。
 - **可插拔 Runner**：内核只认 `cart_runner_t`；若未来希望支持脚本卡带，只需新增一个 `berry_runner` / `lua_runner` 适配相同的 `cart_guest_ops_t` 即可。
 
 ---
@@ -452,10 +480,12 @@ Linux 侧复用完全相同的 Host 与模块代码，支持两种运行模式�
 ### 8.1 仓库演进策略
 
 1. **孵化期（Phase 0 ~ Phase 1）：`PseudoPower/cartos` 单仓推进**
-   - 在 `abi/` 高频演进期间，将 `abi/`、`runtime/`、`modules/`、`ports/`、`apps/` 放在同一个仓库内协同迭代，单 PR 同步修改 ABI + 宿主 + 模拟器 + 卡带并跑通集成测试。
+   - 将 `core/`、`runtime/`、`abi/`、`sdk/`、`modules/`、`ports/`、`hosts/` 和 `apps/` 放在同一仓库内协同迭代。当前接口草案位于 `runtime/include/cart_host.h`。
    - `inkbook`、`ibreader`、`libweread` 保持外部只读依赖，严禁拷贝源码进本仓。
-2. **铁律隔离边界（保证未来零痛点拆仓）**
-   - `apps/` 下任何代码**禁止** `#include` `runtime/`、`modules/`、`ports/`、`lvgl` 或任何领域引擎私有头文件，仅允许依赖 `abi/` 与 `apps/sdk/`（由 CMake 目标可见性与 CI 规则强制校验）。
+2. **编译依赖边界**（通过构建目标与 CI 验证）
+   - `core/` 仅依赖标准 C11 与公开接口。单独构建内核时不链接具体 Runner、Loader、UI、平台 SDK 或业务库。
+   - `modules/` 使用注入的平台接口。具体系统和硬件依赖留在 `ports/`，产品装配与策略留在 `hosts/` 或产品固件中。
+   - `apps/` 包括 Launcher 和 Settings，只依赖 `abi/` 与 `sdk/` 的客户端部分。禁止直接引用内核、执行器、原生模块、LVGL、平台或驱动的私有头文件。
 3. **拆仓触发条件**
    - **独立 VM 仓（如 `PseudoPower/cartvm`）**：进入 Phase 1 实现极小 RV32IM 解释器时独立建仓，作为通用沙箱组件引入 `runtime/runners/rv32vm/`。
    - **独立应用仓（如 `PseudoPower/cartos-apps`）**：待 `abi/` 冻结至 `v1.0` 且真机稳定运行 SD 卡 `.cart` 后，通过 `git subtree split` 将 `apps/` 拆出并面向社区卡带开发开放。
@@ -465,9 +495,9 @@ Linux 侧复用完全相同的 Host 与模块代码，支持两种运行模式�
 #### Phase 0：微内核宿主 + 最小 ABI 闭环（Native Runner + 可控 Mock Runner）
 
 **交付内容**：
-- 实现 `runtime/` 核心（`cart_host.c`、代际句柄表、异步完成预留表、四元组 Coalescing 事件队列、生命周期状态机、`native_runner`、可中断 `mock_runner`）及全离线单元测试（含 ASan/UBSan）。
+- 在 `core/` 实现内核、代际句柄表、异步完成预留表、事件队列和生命周期状态机。在 `runtime/` 提供 `native_runner`、可中断 `mock_runner` 和静态应用加载器。配套离线单元测试（含 ASan/UBSan）。
 - 定义 `abi/` 首版契约（`ui_tree.v1`、`audio.v1`、`reader.v1`）及二进制编解码辅助库。
-- 实现 `modules/ui_lvgl`、`modules/mod_audio`、`modules/mod_ibreader` 与 `ports/posix_sdl` 模拟器。
+- 实现 `modules/ui_lvgl`、`modules/mod_audio`、`modules/mod_ibreader` 和 `ports/posix_sdl`。补齐宿主退出与故障策略，在 macOS 和 Linux 构建支持两种运行模式的原生入口。
 - 编写最小闭环 Demo 卡带：`launcher` + `inkbook_reader` + `music`。
 - 接入首个真机板卡 `ports/esp32_470`，跑通同一套 Native 闭环。
 
@@ -478,6 +508,9 @@ Linux 侧复用完全相同的 Host 与模块代码，支持两种运行模式�
 - [ ] **R1-P2-1（多服务合并隔离与跨线程代际过滤）**：按序投递音频 10、传感器 20、音频 30（键均为 1），消费后保留音频 30 与传感器 20；键为 0 时保留全部 3 条；旧 `target_app_gen` 的应用通知投递被拒并返回 `CART_ERR_STALE`。
 - [ ] **R1-P2-2（满队列下异步完成必达且槽位可复用）**：`svc_start` 受理请求后用普通事件填满通用 FIFO，再触发 `cart_complete_async`。断言完成调用成功，排空后终态恰好收到 1 次，重复完成被拒，且异步槽释放可复用；异步槽满时 `svc_start` 同步返回 `CART_ERR_BUSY`。
 - [ ] **R1-P2-3（启动参数深拷贝、超长拒绝与 Blob 分块读）**：分别传入 64 B 和 65 B 参数并在返回后立刻覆写原缓冲；64 B 场景下新卡带读到完整原值，65 B 场景下 `cart_host_request_switch` 同步返回 `CART_ERR_OVERFLOW` 且不改变切换状态；另验证 1 KB `CART_TYPE_BLOB` 通过 `blob_read()` 分块读取与自动回收。
+- [ ] 在没有 ESP-IDF、BSP、SDL2、LVGL、VM 和业务库的环境中独立构建 `libcartos.a`，用模拟执行器与加载器完成无头生命周期测试。
+- [ ] 在 macOS 和 Linux 上用 `--launcher` 验证桌面 → 阅读器 → 桌面的卸载与重启，关闭窗口后进程结束。
+- [ ] 在不包含 Launcher 的原生宿主中用 `--app` 启动指定应用，验证跨应用切换被拒绝，正常退出或关闭窗口时返回成功，加载失败或模拟故障时返回非零状态。
 - [ ] **架构与真机边界**：`apps/` 零宿主/LVGL/引擎私有依赖；连续切换卡带 100 次后 ESP32 PSRAM 与内部 RAM 无净增长；切入阅读器后后台音频持续播放不卡顿。
 
 #### Phase 1：接入极小 RV32IM VM（真机免刷机多卡带）
@@ -489,8 +522,9 @@ Linux 侧复用完全相同的 Host 与模块代码，支持两种运行模式�
 - 提供 PC 端增量编译 + 热推 `.cart` 工具与无头 UI 录制回放测试。
 
 **验收标准**：
-- [ ] 同一份 `.cart` 字节码未经重编译，在 macOS 模拟器、ESP32-S31（`470`）与 ESP32-S3（`397`）三端一致运行。
-- [ ] 故意注入越界写与 `while (1) {}` 的恶意 `.cart`，在真实调度周期下均于 `< 500 ms` 端到端墙钟内隔离强杀并完成 `launcher.cart` 恢复，不触发整机重启。
+- [ ] 在 ABI 和所需服务兼容的 macOS、Linux 原生宿主及 ESP32-S31（`470`）、ESP32-S3（`397`）固件上运行同一份 `.cart`。桌面端验证从 Launcher 和 `--app` 文件路径启动同一应用。
+- [ ] 模拟外部桌面损坏或 SD 卡不可用，验证固件直接回到 Flash 内置 Launcher。再模拟内置桌面加载失败，验证宿主进入原生恢复界面且无重试循环。
+- [ ] 在整机模式下，故意注入越界写与 `while (1) {}` 的恶意 `.cart`，在真实调度周期下均于 `< 500 ms` 端到端墙钟内隔离强杀并完成 `launcher.cart` 恢复，不触发整机重启。
 - [ ] `weread.cart` 后台同步/下载章节期间，前台呼出排版设置弹窗与翻页零阻塞。
 
 #### Phase 2：通用嵌入式生态扩展与拆仓冻结
