@@ -10,6 +10,7 @@
 #define ALIGNOF _Alignof
 #endif
 
+CHECK(sizeof(cart_handle_t) == 4, "handle ID size");
 CHECK(sizeof(cart_event_t) == 92, "FIFO slot size");
 CHECK(ALIGNOF(cart_event_t) == 4, "event alignment");
 CHECK(offsetof(cart_event_t, payload) == 28, "event payload offset");
@@ -35,41 +36,25 @@ CHECK(_Generic(((cart_service_t *)0)->call_sync, sync_fn: 1, default: 0), "sync 
 CHECK(_Generic(((cart_service_t *)0)->call_async, async_fn: 1, default: 0), "async account");
 CHECK(_Generic(&cart_host_check_manifest, check_fn: 1, default: 0), "target ID, visitor and grant");
 CHECK(_Generic((cart_preflight_visit_fn)0, visit_fn: 1, default: 0), "optional flag");
-#endif
 
 #if UINTPTR_MAX == UINT32_MAX
-#include "cart_mem_internal.h"
-/* Design §5.1 estimates, not the measured size of an implemented host.
- * Replace these models with private slot types when M1 provides them. */
-typedef struct {
-    void *ptr;
-    cart_handle_dtor_fn dtor;
-    void *ctx;
-    uint16_t gen, type, next_free;
-    uint8_t scope, flags;
-} planned_handle_t;
-
-typedef struct {
-    uint32_t app_gen, req_id;
-    uint16_t source;
-    uint8_t state, len;
-    cart_err_t status;
-    cart_async_resource_t resource;
-    uint8_t payload[CART_EVENT_INLINE_MAX];
-} planned_async_t;
-
-CHECK(sizeof(planned_handle_t) == 20, "planned RV32 handle");
+#include "cart_types_internal.h"
+/* Real M1 private slot and host sizes on ILP32 targets. */
+CHECK(sizeof(cart_handle_entry_t) == 20, "real RV32 handle slot");
 CHECK(sizeof(cart_async_resource_t) == 16, "RV32 transferred resource");
-CHECK(sizeof(planned_async_t) == 96, "planned RV32 completion");
-#define PLANNED_BYTES(handles, events, jobs) \
-    ((handles) * sizeof(planned_handle_t) + (events) * sizeof(cart_event_t) + \
-     (jobs) * sizeof(planned_async_t) + CART_SERVICE_CAP * sizeof(const cart_service_t *) + \
-     sizeof(cart_manifest_t) + sizeof(cart_mem_ledger_t) + 2048u)
-CHECK(PLANNED_BYTES(256, 64, 16) <= 20u * 1024u, "ILP32 Core budget");
+CHECK(sizeof(cart_async_slot_t) == 96, "real RV32 async completion slot");
+#define REAL_CORE_BYTES(handles, events, jobs) \
+    (sizeof(struct cart_host) + (handles) * sizeof(cart_handle_entry_t) + \
+     (events) * sizeof(cart_event_t) + (jobs) * sizeof(cart_async_slot_t))
+CHECK(REAL_CORE_BYTES(256u, 64u, 16u) <= 20u * 1024u, "real ILP32 Core budget <= 20 KiB");
 #ifdef __riscv
 CHECK(sizeof(cart_mem_entry_t) == 24, "RV32 reservation slot");
 CHECK(sizeof(cart_mem_ledger_t) == 1616, "RV32 embedded memory ledger");
-CHECK(PLANNED_BYTES(256, 64, 16) == 17224, "default Core model");
-CHECK(PLANNED_BYTES(64, 16, 8) == 8200, "small Core model");
+CHECK(REAL_CORE_BYTES(64u, 16u, 8u) <= 10u * 1024u, "real small RV32 Core budget <= 10 KiB");
+#endif
+#endif
+
+#ifndef CARTOS_CONTRACTS_OBJ_ONLY
+int main(void) { return 0; }
 #endif
 #endif

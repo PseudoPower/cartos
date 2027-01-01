@@ -2,13 +2,8 @@
 #define CARTOS_RULES_H
 
 /* Private, allocation-free rules for the host main loop. */
-#include "cart_host.h"
+#include "cart_types_internal.h"
 #include <string.h>
-
-typedef struct {
-    uint32_t id; /* 0 means empty */
-    const uint8_t *buf; /* borrowed only after body READY */
-} cart_load_ref_t;
 
 /* Move into an empty slot. A pending target never aliases the active load. */
 static inline bool cart_move_load(cart_load_ref_t *dst, cart_load_ref_t *src)
@@ -26,14 +21,6 @@ static inline void cart_drop_load(const cart_app_loader_t *loader, cart_load_ref
     *ref = (cart_load_ref_t){0};
     loader->release_load(loader->ctx, old.id, old.buf);
 }
-
-/* Absolute wall limit and cumulative step time for ONE event, across pumps.
- * For PAUSE use its own wall limit and set exec_limit_us to zero. */
-typedef struct {
-    uint64_t wall_deadline_us;
-    uint64_t exec_limit_us;
-    uint64_t exec_used_us;
-} cart_event_clock_t;
 
 static inline uint64_t cart_add_us(uint64_t start, uint64_t delta)
 {
@@ -108,10 +95,6 @@ static inline bool cart_take_launch_failure(cart_event_t *slot, uint32_t gen,
     *slot = (cart_event_t){0};
     return deliver;
 }
-
-/* Only for a regular dispatch opportunity. Update last on actual dispatch,
- * never on a continuation, idle pump or lifecycle event. */
-typedef enum { CART_PICK_NONE, CART_PICK_FIFO, CART_PICK_READY } cart_pick_t;
 
 static inline cart_pick_t cart_pick_regular(cart_pick_t last, bool fifo, bool ready)
 {

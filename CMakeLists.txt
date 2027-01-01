@@ -1,0 +1,71 @@
+cmake_minimum_required(VERSION 3.16)
+project(cartos C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+option(CARTOS_BUILD_CORE_ONLY "Build only zero-dependency CartOS Core and M1 tests" ON)
+option(CARTOS_CHECK_FRAMES "Enable -Wframe-larger-than=512 on Core and tests" OFF)
+set(CARTOS_SANITIZER "" CACHE STRING "Sanitizer preset: empty/none, address-undefined, thread")
+
+set(CARTOS_SAN_FLAGS "")
+if(CARTOS_SANITIZER STREQUAL "address-undefined")
+    set(CARTOS_SAN_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer)
+elseif(CARTOS_SANITIZER STREQUAL "thread")
+    set(CARTOS_SAN_FLAGS -fsanitize=thread -fno-omit-frame-pointer)
+elseif(NOT CARTOS_SANITIZER STREQUAL "" AND NOT CARTOS_SANITIZER STREQUAL "none")
+    message(FATAL_ERROR "Unsupported CARTOS_SANITIZER='${CARTOS_SANITIZER}'. Use '', 'none', 'address-undefined', or 'thread'.")
+endif()
+
+function(cartos_apply_strict_warnings target_name)
+    target_compile_options(${target_name} PRIVATE
+        -Wall -Wextra -Werror -Wpedantic -Wshadow -Wconversion
+    )
+    if(CARTOS_CHECK_FRAMES)
+        target_compile_options(${target_name} PRIVATE -Wframe-larger-than=512)
+    endif()
+    if(CARTOS_SAN_FLAGS)
+        target_compile_options(${target_name} PRIVATE ${CARTOS_SAN_FLAGS})
+        target_link_options(${target_name} PRIVATE ${CARTOS_SAN_FLAGS})
+    endif()
+endfunction()
+
+add_subdirectory(core)
+
+enable_testing()
+find_package(Threads REQUIRED)
+
+add_library(cartos_mock_runtime STATIC
+    runtime/mock/mock_runner.c
+    runtime/mock/mock_loader.c
+)
+target_include_directories(cartos_mock_runtime PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/mock
+)
+target_link_libraries(cartos_mock_runtime PUBLIC cartos_core)
+cartos_apply_strict_warnings(cartos_mock_runtime)
+
+add_executable(test_contracts tests/test_contracts.c)
+target_include_directories(test_contracts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src)
+target_link_libraries(test_contracts PRIVATE cartos_core)
+cartos_apply_strict_warnings(test_contracts)
+add_test(NAME test_contracts COMMAND test_contracts)
+
+add_executable(test_rules tests/test_rules.c)
+target_include_directories(test_rules PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src)
+target_link_libraries(test_rules PRIVATE cartos_core)
+cartos_apply_strict_warnings(test_rules)
+add_test(NAME test_rules COMMAND test_rules)
+
+add_executable(test_memory tests/test_memory.c)
+target_include_directories(test_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src)
+target_link_libraries(test_memory PRIVATE cartos_core Threads::Threads)
+cartos_apply_strict_warnings(test_memory)
+add_test(NAME test_memory COMMAND test_memory)
+
+add_executable(test_core tests/test_core.c)
+target_include_directories(test_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/src)
+target_link_libraries(test_core PRIVATE cartos_mock_runtime Threads::Threads)
+cartos_apply_strict_warnings(test_core)
+add_test(NAME test_core COMMAND test_core)
