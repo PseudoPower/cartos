@@ -37,15 +37,18 @@ static inline void cart_text_add(cart_text_t *t, const char *s)
     t->buf[t->len] = '\0';
 }
 
+/* All digits or none: a number cut short would be a different one. */
 static inline void cart_text_u32(cart_text_t *t, uint32_t v)
 {
-    char digits[11] = {0}; /* all of it, or GCC warns about what is never read */
-    size_t at = sizeof(digits) - 1u;
-    do {
-        digits[--at] = (char)('0' + (int)(v % 10u));
-        v /= 10u;
-    } while (v != 0u);
-    cart_text_add(t, digits + at);
+    size_t n = 1u;
+    for (uint32_t rest = v; rest >= 10u; rest /= 10u) ++n;
+    if (t->full || n > t->cap - 1u - t->len) {
+        t->full = true;
+        return;
+    }
+    t->len += n;
+    t->buf[t->len] = '\0';
+    for (size_t at = t->len; n != 0u; --n, v /= 10u) t->buf[--at] = (char)('0' + (int)(v % 10u));
 }
 
 /* 3:07, 61:30 */

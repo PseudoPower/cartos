@@ -97,7 +97,7 @@ jobs:
           path: deps
           key: deps-${{ runner.os }}-${{ hashFiles('cmake/CartosDeps.cmake') }}
       - run: cmake -S . -B build-desktop -DFETCHCONTENT_BASE_DIR="$PWD/deps" ${{ matrix.flags }}
-      - run: cmake --build build-desktop -j4 2>&1 | tee ci.log
+      - run: cmake --build build-desktop -j4 -- -k 2>&1 | tee ci.log
       - run: ctest --test-dir build-desktop -j4 --no-tests=error --output-on-failure 2>&1 | tee ci.log
       - name: Annotate failures
         if: failure()

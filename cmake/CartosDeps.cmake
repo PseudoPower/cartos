@@ -31,6 +31,7 @@ endif()
 # what lv_conf.h switches off compiles to nothing.
 file(GLOB_RECURSE lvgl_sources ${lvgl_src}/src/*.c)
 add_library(lvgl STATIC ${lvgl_sources})
+set_target_properties(lvgl PROPERTIES C_EXTENSIONS ON) # strnlen() on Linux
 target_include_directories(lvgl SYSTEM PUBLIC ${lvgl_src} ${CMAKE_CURRENT_SOURCE_DIR}/modules/ui_lvgl/conf)
 target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
 target_compile_options(lvgl PRIVATE -w ${CARTOS_SAN_FLAGS})
