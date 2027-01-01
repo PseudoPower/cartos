@@ -160,14 +160,15 @@ static cart_err_t request_switch_internal(cart_host_t *host,
                                           const uint8_t *args,
                                           size_t args_len,
                                           bool from_guest,
-                                          bool is_fallback);
+                                          bool is_fallback,
+                                          bool *inspect_rejected);
 
 static cart_err_t guest_launch_app(cart_host_t *host,
                                    const char *app_id,
                                    const uint8_t *args,
                                    size_t args_len)
 {
-    return request_switch_internal(host, app_id, args, args_len, true, false);
+    return request_switch_internal(host, app_id, args, args_len, true, false, NULL);
 }
 
 static void guest_log_msg(cart_host_t *host, int level, const char *msg, size_t len)
@@ -208,10 +209,10 @@ static void start_recovery_or_stop(cart_host_t *host,
         is_fb = true;
     }
 
-    cart_err_t err = request_switch_internal(host, next_id, NULL, 0u, false, is_fb);
+    cart_err_t err = request_switch_internal(host, next_id, NULL, 0u, false, is_fb, NULL);
     if (err != CART_OK) {
         if (!is_fb) {
-            err = request_switch_internal(host, host->fallback_id, NULL, 0u, false, true);
+            err = request_switch_internal(host, host->fallback_id, NULL, 0u, false, true, NULL);
         }
         if (err != CART_OK) {
             host->stop_reason = CART_STOP_FALLBACK_FAILED;
@@ -851,8 +852,10 @@ static cart_err_t request_switch_internal(cart_host_t *host,
                                           const uint8_t *args,
                                           size_t args_len,
                                           bool from_guest,
-                                          bool is_fallback)
+                                          bool is_fallback,
+                                          bool *inspect_rejected)
 {
+    if (inspect_rejected) *inspect_rejected = false;
     if (!host) return CART_ERR_INVALID;
     if (host->shutting_down || host->stop_reason != CART_STOP_NONE) return CART_ERR_STALE;
 
@@ -881,6 +884,7 @@ static cart_err_t request_switch_internal(cart_host_t *host,
             .io_err = berr
         };
         (void)copy_id_checked(host->last_preflight_diag.app_id, app_id);
+        if (inspect_rejected) *inspect_rejected = true;
         return berr;
     }
 
@@ -910,7 +914,7 @@ cart_err_t cart_host_request_switch(cart_host_t *host,
                                     const uint8_t *args,
                                     size_t args_len)
 {
-    return request_switch_internal(host, app_id, args, args_len, false, false);
+    return request_switch_internal(host, app_id, args, args_len, false, false, NULL);
 }
 
 cart_err_t cart_host_start(cart_host_t *host,
@@ -925,15 +929,15 @@ cart_err_t cart_host_start(cart_host_t *host,
         return CART_ERR_BUSY;
     }
 
-    const cart_err_t err = request_switch_internal(host, app_id, args, args_len, false, false);
+    bool inspect_rejected = false;
+    const cart_err_t err =
+        request_switch_internal(host, app_id, args, args_len, false, false, &inspect_rejected);
     if (err == CART_OK) return CART_OK;
 
-    /* Only an inspect rejection is an unaccepted first request. Validation
-     * errors never called begin_inspect and stay with the caller. */
-    if (host->last_preflight_diag.reason != CART_PF_LOAD_ERROR ||
-        host->last_preflight_diag.io_err != err) {
-        return err;
-    }
+    /* Only this call's inspect rejection is an unaccepted first request.
+     * Validation errors never called begin_inspect. Historical diagnostics
+     * stay available for queries and do not decide fallback or stop. */
+    if (!inspect_rejected) return err;
 
     if (host->cfg.mode == CART_HOST_MODE_SINGLE_APP) {
         host->stop_reason = CART_STOP_PREFLIGHT_FAILED;
@@ -950,7 +954,7 @@ cart_err_t cart_host_start(cart_host_t *host,
     }
 
     const cart_err_t fb =
-        request_switch_internal(host, host->fallback_id, NULL, 0u, false, true);
+        request_switch_internal(host, host->fallback_id, NULL, 0u, false, true, NULL);
     if (fb != CART_OK) {
         host->stop_reason = CART_STOP_FALLBACK_FAILED;
         host->state = CART_STATE_STOPPED;

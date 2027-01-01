@@ -2022,6 +2022,33 @@ static void test_t09_two_stage_loader(void)
     assert(g_loader.release_count == 1u); /* only the accepted fallback load_id */
     assert(strcmp(g_loader.releases[0].app_id, "fallback") == 0);
     env_destroy(&g_env);
+
+    /* R4-2: a stale inspect diagnostic must not turn a later argument error
+     * into fallback. After the arguments are fixed, start still succeeds. */
+    env_init(&g_env);
+    mock_runner_init(&g_runner, NULL, NULL);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_app_entry_t *bad = mock_loader_add_app(&g_loader, "bad", g_img_a, sizeof(g_img_a), true);
+    bad->begin_inspect_err = CART_ERR_INVALID;
+    mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_request_switch(host, "bad", NULL, 0u) == CART_ERR_INVALID);
+    const uint32_t inspects = g_loader.begin_inspect_calls;
+    const cart_pump_result_t idle = cart_host_pump(host, 50000u, 4000u);
+    assert(idle.stop_reason == CART_STOP_NONE);
+    assert(cart_host_start(host, "home", NULL, 1u) == CART_ERR_INVALID);
+    assert(g_loader.begin_inspect_calls == inspects);
+    const cart_pump_result_t after_bad = cart_host_pump(host, 50000u, 4000u);
+    assert(after_bad.stop_reason == CART_STOP_NONE && g_runner.loaded_image == NULL);
+    assert(cart_host_start(host, "home", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    assert(g_runner.loaded_image == g_img_home);
+    cart_host_shutdown(host);
+    assert(cart_host_destroy(host) == CART_OK);
+    env_destroy(&g_env);
 }
 
 /* =========================================================================
@@ -2381,11 +2408,36 @@ static void test_t12_single_app_mode(void)
     assert(cart_host_destroy(host) == CART_OK);
     assert(g_loader.release_count == 0u);
     env_destroy(&g_env);
-}
 
-/* =========================================================================
- * T13: PAUSE Budget (8000/8000/4000), max_time_us == 0 Wall Cap & Outcomes
- * ========================================================================= */
+    /* R4-2: a stale inspect diagnostic must not turn a later argument error
+     * into CART_STOP_PREFLIGHT_FAILED. After the arguments are fixed, start succeeds. */
+    env_init(&g_env);
+    mock_runner_init(&g_runner, NULL, NULL);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_app_entry_t *bad = mock_loader_add_app(&g_loader, "bad", g_img_a, sizeof(g_img_a), true);
+    bad->begin_inspect_err = CART_ERR_INVALID;
+    mock_loader_add_app(&g_loader, "appA", g_img_a, sizeof(g_img_a), true);
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.mode = CART_HOST_MODE_SINGLE_APP;
+    g_cfg.home_app_id = NULL;
+    g_cfg.fallback_app_id = NULL;
+    host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_request_switch(host, "bad", NULL, 0u) == CART_ERR_INVALID);
+    const uint32_t inspects = g_loader.begin_inspect_calls;
+    const cart_pump_result_t idle = cart_host_pump(host, 50000u, 4000u);
+    assert(idle.stop_reason == CART_STOP_NONE);
+    assert(cart_host_start(host, "appA", NULL, 1u) == CART_ERR_INVALID);
+    assert(g_loader.begin_inspect_calls == inspects);
+    const cart_pump_result_t after_bad = cart_host_pump(host, 50000u, 4000u);
+    assert(after_bad.stop_reason == CART_STOP_NONE);
+    assert(cart_host_start(host, "appA", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    assert(g_runner.loaded_image == g_img_a);
+    cart_host_shutdown(host);
+    assert(cart_host_destroy(host) == CART_OK);
+    env_destroy(&g_env);
+}
 typedef struct {
     test_env_t        *env;
     cart_step_status_t pause_ret;
