@@ -108,6 +108,8 @@ cartos/
 
 ## 3. M2（Phase 0b-1）：ABI v0.1、`native_runner`、Profile 与依赖门禁
 
+> 实施步骤、待定决策与验收细节见 [M2 实施计划](m2-plan.md)。
+
 ### 3.1 交付清单
 
 1. **ABI v0.1 契约与紧凑二进制编解码（`abi/`）**：
