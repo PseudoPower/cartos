@@ -23,6 +23,7 @@ static void *image_resize(void *p, size_t old, size_t n)
 #define STBI_NO_STDIO
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG
+#define STBI_NO_GIF /* or GCC misses a function that is only declared */
 #define STBI_NO_FAILURE_STRINGS
 #define STBI_ASSERT(x)      ((void)0)
 #define STBI_MAX_DIMENSIONS 8192

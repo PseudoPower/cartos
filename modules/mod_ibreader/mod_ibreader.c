@@ -445,7 +445,7 @@ static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
                           const uint8_t *req, size_t len, job_t *j)
 {
     cart_handle_t h = CART_HANDLE_INVALID;
-    cart_reader_render_t q;
+    cart_reader_render_t q = {0};
     switch (j->op) {
     case CART_READER_OP_OPEN: {
         cart_reader_source_t src;
