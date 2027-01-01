@@ -50,6 +50,11 @@ if(NOT CARTOS_BUILD_HEADLESS)
     target_link_libraries(lvgl PUBLIC cartos_core)
     cartos_apply_strict_warnings(cartos_ui_lvgl)
 
+    add_library(cartos_pixel_font STATIC ui_lvgl/font/cart_pixel_12.c)
+    target_include_directories(cartos_pixel_font PUBLIC ui_lvgl/font)
+    target_link_libraries(cartos_pixel_font PUBLIC lvgl)
+    cartos_apply_strict_warnings(cartos_pixel_font)
+
     # Of ibreader's applications only the bitmap font, for what the shared one lacks.
     add_library(cartos_ibreader_builtin STATIC ${CARTOS_IBREADER_SRC}/apps/reader/font_builtin.c)
     target_include_directories(cartos_ibreader_builtin SYSTEM PUBLIC ${CARTOS_IBREADER_SRC}/apps/reader)

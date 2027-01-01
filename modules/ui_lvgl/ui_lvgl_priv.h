@@ -32,6 +32,6 @@ typedef struct {
     uint16_t     px;
 } uil_font_t;
 
-void uil_font_init(uil_font_t *f, cart_font_t *font, uint16_t px);
+void uil_font_init(uil_font_t *f, cart_font_t *font, uint16_t px, const lv_font_t *fallback);
 
 #endif /* CARTOS_UI_LVGL_PRIV_H */

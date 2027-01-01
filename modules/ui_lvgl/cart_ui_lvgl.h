@@ -8,7 +8,10 @@
  * memory estimate. Only when all of it is acceptable does it touch a widget.
  * Each application is charged CART_UI_LVGL_APP_BYTES, once, with its first
  * batch. What it may build is limited by estimates that the tests hold against
- * what LVGL really takes. */
+ * what LVGL really takes.
+ *
+ * With CART_UI_CAP_KEYS in the panel's capabilities one control has the focus,
+ * shown in reverse, and keys move and press it. */
 #include "cart_font.h"
 #include "cart_panel.h"
 #include "cart_ui_v1.h"
@@ -24,7 +27,9 @@ typedef struct cart_ui_lvgl cart_ui_lvgl_t;
 typedef struct {
     cart_sys_hal_t sys;   /* memory and clock */
     cart_panel_t   panel;
-    cart_font_t   *font;  /* shared, NULL for the built-in 16 px fallback alone */
+    cart_font_t   *font;  /* shared, NULL for the fallback alone */
+    const lv_font_t *fallback; /* for what font lacks, NULL = LVGL's 16 px one */
+    uint32_t       app_bytes;  /* charged per application, 0 = CART_UI_LVGL_APP_BYTES */
 } cart_ui_lvgl_cfg_t;
 
 cart_err_t     cart_ui_lvgl_create(const cart_ui_lvgl_cfg_t *cfg, cart_ui_lvgl_t **out);
@@ -39,8 +44,14 @@ uint32_t cart_ui_lvgl_tick(cart_ui_lvgl_t *ui);
 /* One finger or the mouse. Call for every press, move and release. */
 void cart_ui_lvgl_pointer(cart_ui_lvgl_t *ui, int32_t x, int32_t y, bool pressed);
 /* Turns the list or canvas in front, dir -1 or 1. False if there is none: the
- * host then posts the key to the application. */
+ * host then posts the key to the application. With CART_UI_CAP_KEYS lists are
+ * left to cart_ui_lvgl_key(), so an application can use these keys itself. */
 bool cart_ui_lvgl_turn(cart_ui_lvgl_t *ui, int dir);
+
+/* CART_KEY_UP, DOWN, LEFT, RIGHT and SELECT go to the focus: a list moves by one
+ * item up and down and by a page to the sides. False if they are not for it: no
+ * CART_UI_CAP_KEYS, a canvas in front or nothing to press. */
+bool cart_ui_lvgl_key(cart_ui_lvgl_t *ui, uint32_t key);
 
 /* The host's own screen over everything, for when no application can run.
  * NULL title removes it. */
@@ -56,6 +67,8 @@ typedef struct {
     size_t   app_estimate; /* never below app_bytes */
     size_t   base_bytes;   /* everything else LVGL holds */
 } cart_ui_lvgl_stats_t;
+/* Whether the control with the focus shows a text that contains needle. */
+bool cart_ui_lvgl_focused(const cart_ui_lvgl_t *ui, const char *needle);
 void cart_ui_lvgl_stats(const cart_ui_lvgl_t *ui, cart_ui_lvgl_stats_t *out);
 
 #endif /* CARTOS_UI_LVGL_H */

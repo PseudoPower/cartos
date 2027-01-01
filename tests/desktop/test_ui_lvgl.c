@@ -1,6 +1,7 @@
 /* T16 on real LVGL: pixels, page lifetime, atomic batches, memory estimates,
  * touch and lists. */
 #include "apps/app_echo.h"
+#include "cart_pixel_font.h"
 #include "cart_profile.h"
 #include "cart_soft_panel.h"
 #include "cart_ui_lvgl.h"
@@ -31,16 +32,17 @@ static uint16_t          ui_id, reader_id;
 static uint8_t           buf[CART_UI_BATCH_MAX];
 static cart_wr_t         w;
 
-static void boot(cart_pixel_fmt_t fmt)
+static void boot_panel(uint16_t width, uint16_t height, cart_pixel_fmt_t fmt, uint32_t caps, const lv_font_t *font)
 {
     hl_init(&env, &reg, "home", "home");
     hl_create(&env);
     hl_probe_init(&probe);
     hl_register(&env, &probe.svc, NULL);
-    assert(cart_soft_panel_init(&panel, W, H, fmt) == CART_OK);
+    assert(cart_soft_panel_init(&panel, width, height, fmt) == CART_OK);
     const cart_ui_lvgl_cfg_t cfg = {
         .sys = env.cfg.sys,
-        .panel = cart_soft_panel_interface(&panel, 220u, CART_UI_CAP_GRAY | CART_UI_CAP_TOUCH)
+        .panel = cart_soft_panel_interface(&panel, 220u, CART_UI_CAP_GRAY | caps),
+        .fallback = font
     };
     assert(cart_ui_lvgl_create(&cfg, &ui) == CART_OK);
     cart_ui_lvgl_t *second = NULL;
@@ -51,6 +53,12 @@ static void boot(cart_pixel_fmt_t fmt)
     stub_reader_init(&reader, &env, 1u);
     hl_register(&env, &reader.svc, &reader_id);
     hl_start(&env, "home");
+}
+
+static void boot(cart_pixel_fmt_t fmt) { boot_panel(W, H, fmt, CART_UI_CAP_TOUCH, NULL); }
+static void boot_small(void)
+{
+    boot_panel(240u, 135u, CART_PIX_L8, (uint32_t)CART_UI_CAP_KEYS | (uint32_t)CART_UI_CAP_TOUCH, &cart_pixel_12);
 }
 
 static uint32_t freed(void) { return atomic_load(&reader.pages_freed); }
@@ -360,12 +368,13 @@ static void test_quota(void)
 
 /* Every kind, with everything set and much text, costs no more than estimated.
  * send() compares after each batch. */
-static void test_estimates(void)
+static void test_estimates(bool small)
 {
     static char lots[CART_UI_TEXT_MAX];
     memset(lots, 'm', sizeof(lots));
     for (uint32_t kind = CART_UI_TOP_BAR; kind <= CART_UI_LIST_VIEW; ++kind) {
-        boot(CART_PIX_L8);
+        if (small) boot_small();
+        else boot(CART_PIX_L8);
         begin();
         cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
         cart_ui_put_create(&w, 2u, CART_UI_COLUMN, 1u);
@@ -672,6 +681,185 @@ static void test_order(void)
     finish();
 }
 
+static void key(uint32_t k) { assert(cart_ui_lvgl_key(ui, k)); }
+static bool on(const char *s) { return cart_ui_lvgl_focused(ui, s); }
+
+static void small_rows(uint32_t first, uint32_t count)
+{
+    begin();
+    rows(first, count);
+    assert(send() == CART_OK);
+}
+
+/* Screen 1 > Row 3 > A 4, B 5 (disabled), C 6; List 2 of 12 items */
+static void test_keys(void)
+{
+    boot_small();
+    seen = 0u;
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 3u, CART_UI_ROW, 1u);
+    static const char *const names[] = {"AA", "BB", "CC"};
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        cart_ui_put_create(&w, 4u + i, CART_UI_ROW_BTN, 3u);
+        text(4u + i, CART_UI_PROP_TEXT, names[i]);
+    }
+    cart_ui_put_value(&w, 5u, CART_UI_PROP_ENABLED, 0u);
+    assert(send() == CART_OK);
+    assert(on("AA")); /* all there is, until the list comes */
+    begin();
+    cart_ui_put_create(&w, 2u, CART_UI_LIST_VIEW, 1u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_ITEM_COUNT, 12u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_PAGE_SIZE, 5u);
+    assert(send() == CART_OK);
+    cart_ui_event_t e = next();
+    assert(e.start == 0u && e.count == 5u && !on("AA"));
+    key(CART_KEY_DOWN); /* ahead of the rows */
+    small_rows(0u, 5u);
+    assert(on("item-1.") && !cart_ui_lvgl_find(ui, "1 / 3", NULL, NULL));
+    (void)cart_ui_lvgl_tick(ui);
+
+    /* In reverse, and only there. */
+    int32_t x = 0, y = 0;
+    assert(cart_ui_lvgl_find(ui, "item-1.", &x, &y));
+    assert(cart_soft_panel_grey(&panel, 238u, (uint32_t)y) == 0u);
+    assert(cart_soft_panel_grey(&panel, 238u, (uint32_t)y + 16u) == 255u);
+
+    /* By item over the end of the page, and by page. */
+    for (uint32_t i = 0u; i < 4u; ++i) key(CART_KEY_DOWN);
+    e = next();
+    assert(e.start == 5u && e.count == 5u && !on("item"));
+    key(CART_KEY_SELECT); /* nothing there yet */
+    none();
+    small_rows(5u, 5u);
+    assert(on("item-5."));
+    key(CART_KEY_SELECT);
+    expect(CART_UI_EV_CLICK, 1005u, 0);
+    key(CART_KEY_RIGHT);
+    e = next();
+    assert(e.start == 10u && e.count == 2u);
+    small_rows(10u, 2u);
+    assert(on("item-10."));
+    key(CART_KEY_RIGHT);
+    key(CART_KEY_DOWN);
+    key(CART_KEY_DOWN); /* the end, nothing below */
+    assert(on("item-11."));
+    key(CART_KEY_LEFT);
+    (void)next(); /* the rows are still there */
+    assert(on("item-6."));
+    key(CART_KEY_LEFT);
+    (void)next();
+    key(CART_KEY_UP);
+    assert(on("item-0."));
+
+    /* A row that cannot be pressed can be passed. */
+    begin();
+    cart_ui_put_value(&w, 1001u, CART_UI_PROP_ENABLED, 0u);
+    assert(send() == CART_OK);
+    key(CART_KEY_DOWN);
+    assert(on("item-1."));
+    key(CART_KEY_SELECT);
+    none();
+    key(CART_KEY_UP);
+
+    /* Out of the list, past the disabled button. */
+    key(CART_KEY_UP);
+    assert(on("AA") || on("CC"));
+    key(CART_KEY_LEFT);
+    assert(on("AA"));
+    key(CART_KEY_RIGHT);
+    assert(on("CC"));
+    key(CART_KEY_RIGHT);
+    key(CART_KEY_UP);
+    assert(on("CC"));
+    key(CART_KEY_SELECT);
+    expect(CART_UI_EV_CLICK, 6u, 0);
+    begin(); /* disabled for a moment: the focus stays */
+    cart_ui_put_value(&w, 6u, CART_UI_PROP_ENABLED, 0u);
+    assert(send() == CART_OK && on("CC"));
+    key(CART_KEY_SELECT);
+    none();
+
+    /* A card takes the focus and gives it back. */
+    begin();
+    cart_ui_put_create(&w, 30u, CART_UI_MODAL_CARD, 1u);
+    cart_ui_put_create(&w, 31u, CART_UI_TEXT, 30u);
+    text(31u, CART_UI_PROP_TEXT, "why");
+    cart_ui_put_create(&w, 32u, CART_UI_SWITCH_ROW, 30u);
+    text(32u, CART_UI_PROP_TEXT, "SW");
+    cart_ui_put_create(&w, 33u, CART_UI_PILL_GROUP, 30u);
+    text(33u, CART_UI_PROP_TEXT, "PP");
+    text(33u, CART_UI_PROP_OPTIONS, "1\n2");
+    assert(send() == CART_OK && on("SW"));
+    key(CART_KEY_UP);
+    assert(on("SW"));
+    key(CART_KEY_SELECT);
+    expect(CART_UI_EV_TOGGLE_CHANGED, 32u, 1);
+    key(CART_KEY_DOWN);
+    assert(on("PP"));
+    key(CART_KEY_SELECT);
+    expect(CART_UI_EV_PILL_SELECTED, 33u, 1);
+    key(CART_KEY_SELECT);
+    expect(CART_UI_EV_PILL_SELECTED, 33u, 0);
+    begin();
+    cart_ui_put_remove(&w, 30u);
+    assert(send() == CART_OK && on("CC"));
+
+    /* Gone for good: the list again. A finger takes the focus along. */
+    begin();
+    cart_ui_put_remove(&w, 3u);
+    assert(send() == CART_OK && on("item-0."));
+    (void)hl_settle(&env);
+    seen = hl_probe_count(&probe, CART_EV_UI);
+    tap_text("item-3.");
+    expect(CART_UI_EV_CLICK, 1003u, 0);
+    assert(on("item-3."));
+    begin();
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_ITEM_COUNT, 2u);
+    assert(send() == CART_OK && on("item-1."));
+    finish();
+}
+
+/* Not for the focus: no keys on this device, a canvas, nothing to press, the
+ * host's own notice. */
+static void test_keys_elsewhere(void)
+{
+    boot(CART_PIX_L8);
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_ROW_BTN, 1u);
+    assert(send() == CART_OK && !cart_ui_lvgl_key(ui, CART_KEY_SELECT) && !on(""));
+    finish();
+
+    boot_small();
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    assert(send() == CART_OK && !cart_ui_lvgl_key(ui, CART_KEY_DOWN));
+    begin();
+    cart_ui_put_create(&w, 2u, CART_UI_ROW_BTN, 1u);
+    text(2u, CART_UI_PROP_TEXT, "AA");
+    assert(send() == CART_OK && on("AA"));
+    assert(!cart_ui_lvgl_key(ui, CART_KEY_MENU) && !cart_ui_lvgl_key(ui, CART_KEY_BACK));
+    cart_ui_lvgl_notice(ui, "T", "t");
+    assert(!cart_ui_lvgl_key(ui, CART_KEY_SELECT));
+    cart_ui_lvgl_notice(ui, NULL, NULL);
+    assert(cart_ui_lvgl_key(ui, CART_KEY_DOWN));
+    finish();
+
+    boot_small();
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_CANVAS, 1u);
+    cart_ui_put_create(&w, 3u, CART_UI_ROW_BTN, 1u);
+    assert(send() == CART_OK && !cart_ui_lvgl_key(ui, CART_KEY_DOWN) && cart_ui_lvgl_turn(ui, 1));
+    begin(); /* a menu over it works by keys */
+    cart_ui_put_create(&w, 4u, CART_UI_BOTTOM_SHEET, 1u);
+    cart_ui_put_create(&w, 5u, CART_UI_ROW_BTN, 4u);
+    text(5u, CART_UI_PROP_TEXT, "AA");
+    assert(send() == CART_OK && on("AA") && cart_ui_lvgl_key(ui, CART_KEY_SELECT));
+    finish();
+}
+
 int main(void)
 {
     test_pixels();
@@ -679,9 +867,12 @@ int main(void)
     test_lifetime();
     test_batches_are_atomic();
     test_quota();
-    test_estimates();
+    test_estimates(false);
+    test_estimates(true);
     test_touch();
     test_list();
     test_order();
+    test_keys();
+    test_keys_elsewhere();
     return 0;
 }

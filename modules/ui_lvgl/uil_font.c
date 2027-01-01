@@ -36,9 +36,9 @@ static const void *glyph_bitmap(lv_font_glyph_dsc_t *d, lv_draw_buf_t *buf)
     return buf;
 }
 
-void uil_font_init(uil_font_t *f, cart_font_t *font, uint16_t px)
+void uil_font_init(uil_font_t *f, cart_font_t *font, uint16_t px, const lv_font_t *fallback)
 {
-    *f = (uil_font_t){.lv = *LV_FONT_DEFAULT, .font = font, .px = px};
+    *f = (uil_font_t){.lv = *fallback, .font = font, .px = px};
     if (!font) return;
     cart_font_metrics_t m;
     cart_font_metrics(font, px, &m);
@@ -47,6 +47,6 @@ void uil_font_init(uil_font_t *f, cart_font_t *font, uint16_t px)
     const int32_t height = m.ascent + below;
     f->lv = (lv_font_t){
         .get_glyph_dsc = glyph_dsc, .get_glyph_bitmap = glyph_bitmap,
-        .line_height = m.line_height > height ? m.line_height : height, .base_line = below, .dsc = f, .fallback = LV_FONT_DEFAULT
+        .line_height = m.line_height > height ? m.line_height : height, .base_line = below, .dsc = f, .fallback = fallback
     };
 }

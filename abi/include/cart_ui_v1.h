@@ -340,6 +340,11 @@ static inline cart_err_t cart_ui_batch_check(const uint8_t *buf, size_t len)
 
 /* ---- Metrics & Layout Sizes ------------------------------------------- */
 
+/* On a screen no higher than this, rows are one line: the detail stands at the
+ * right, a list shows no page number, and an application should put what matters
+ * without headings and wide margins. */
+#define CART_UI_COMPACT_HEIGHT 240u
+
 #define CART_UI_METRICS_SIZE   12u
 #define CART_UI_SIZE_REQ_SIZE  4u
 #define CART_UI_SIZE_RESP_SIZE 4u
