@@ -113,6 +113,7 @@ struct cart_host {
     cart_preflight_diag_t last_preflight_diag;
     cart_event_t          launch_fail_slot;
     cart_event_t          cur_event;
+    cart_pick_t           held_pick; /* rotation to apply when the held event is dispatched */
 
     cart_target_t cand;
     cart_target_t pending;
@@ -137,6 +138,7 @@ struct cart_host {
     bool                   single_app_started;
     bool                   ui_dirty;
     bool                   shutting_down; /* protected by sys.lock_fn */
+    bool                   held_regular;  /* taken event waiting for its first dispatch */
 };
 
 #endif /* CARTOS_TYPES_INTERNAL_H */

@@ -1368,6 +1368,8 @@ static cart_step_status_t t06_res_step(mock_runner_t *r, void *ctx, cart_host_t 
     return CART_STEP_WAITING;
 }
 
+static void t06_full_table_dtor_budget(bool pump_cap, int outcome);
+
 /* R3-1: a completion that misses the pump deadline keeps its slot and resource. */
 static void t06_done_across_pump_deadline(uint32_t limit, int outcome) /* 0=deliver, 1=switch, 2=shutdown */
 {
@@ -1519,6 +1521,162 @@ static void test_t06_async_full_fifo_and_fairness(void)
     t06_done_across_pump_deadline(4001u, 0);
     t06_done_across_pump_deadline(4000u, 1);
     t06_done_across_pump_deadline(4000u, 2);
+
+    t06_full_table_dtor_budget(true, 0);
+    t06_full_table_dtor_budget(false, 0);
+    t06_full_table_dtor_budget(true, 1);
+    t06_full_table_dtor_budget(true, 2);
+}
+
+/* R4-1: destructor time after a full handle table must not start a late slice
+ * or consume the app execution budget. outcome: 0=deliver, 1=switch, 2=shutdown. */
+typedef struct {
+    test_env_t   *env;
+    uint16_t      svc_id;
+    uint32_t      req_id;
+    uint32_t      done_count;
+    uint32_t      dtor_calls;
+    uint64_t      dtor_cost_us;
+    uint64_t      entry_us;
+    uint64_t      deadline_us;
+    int32_t       status;
+    cart_handle_t handle;
+} t06_r4_ctx_t;
+
+static void t06_r4_dtor(void *ptr, void *ctx)
+{
+    (void)ptr;
+    t06_r4_ctx_t *c = (t06_r4_ctx_t *)ctx;
+    ++c->dtor_calls;
+    env_advance_us(c->env, c->dtor_cost_us);
+}
+
+static cart_step_status_t t06_r4_step(mock_runner_t *r, void *ctx, cart_host_t *host,
+                                      const cart_guest_ops_t *ops, const cart_event_t *ev,
+                                      uint32_t insn, uint64_t dl)
+{
+    (void)r; (void)insn;
+    t06_r4_ctx_t *c = (t06_r4_ctx_t *)ctx;
+    if (ev && ev->type == CART_EV_UI) {
+        assert(ops->svc_start(host, c->svc_id, 1u, NULL, 0u, &c->req_id) == CART_OK);
+        return CART_STEP_WAITING;
+    }
+    if (ev && ev->type == CART_EV_ASYNC_DONE) {
+        ++c->done_count;
+        c->status = ev->arg1;
+        c->handle = ev->handle;
+        c->entry_us = env_now_us(c->env);
+        c->deadline_us = dl;
+        assert(ev->arg0 == c->req_id);
+        if (dl && c->entry_us >= dl) return CART_STEP_BUDGET_HIT;
+    }
+    return CART_STEP_WAITING;
+}
+
+static cart_pump_result_t pump_r4_ready_deadline(cart_host_t *host, test_env_t *e)
+{
+    static const uint32_t reads[] = {0u, 3998u, 3999u};
+    pthread_mutex_lock(&e->alloc_mu);
+    e->script_base_us = e->now_us;
+    e->script = reads;
+    e->script_left = 3u;
+    pthread_mutex_unlock(&e->alloc_mu);
+    const cart_pump_result_t r = cart_host_pump(host, 50000u, 4000u);
+    assert(e->script_left == 0u);
+    return r;
+}
+
+static void t06_full_table_dtor_budget(bool pump_cap, int outcome)
+{
+    env_init(&g_env);
+    static t06_r4_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.env = &g_env;
+    ctx.dtor_cost_us = pump_cap ? 2u : 1000u;
+    mock_runner_init(&g_runner, t06_r4_step, &ctx);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "appA", g_img_a, sizeof(g_img_a), true);
+    mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    mock_loader_add_app(&g_loader, "appB", g_img_b, sizeof(g_img_b), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+
+    static const cart_service_t svc = {
+        .name = "fast", .version = 1u, .memory = {.max_app_bytes = UINT32_MAX},
+        .call_async = t06_noop_async
+    };
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.handle_table_cap = 1u;
+    g_cfg.async_table_cap = 1u;
+    if (outcome == 0 && pump_cap) {
+        g_cfg.mode = CART_HOST_MODE_SINGLE_APP;
+        g_cfg.home_app_id = NULL;
+        g_cfg.fallback_app_id = NULL;
+    }
+    if (!pump_cap) {
+        g_cfg.event_wall_timeout_ms = 0u;
+        g_cfg.event_exec_timeout_ms = 1u; /* 1,000 us */
+        g_cfg.mode = CART_HOST_MODE_SINGLE_APP;
+        g_cfg.home_app_id = NULL;
+        g_cfg.fallback_app_id = NULL;
+    }
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_register_service(host, &svc, &ctx.svc_id) == CART_OK);
+    const char *boot_id = (g_cfg.mode == CART_HOST_MODE_SINGLE_APP) ? "appA" : "home";
+    assert(cart_host_request_switch(host, boot_id, NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    const uint32_t gen = cart_host_app_gen(host);
+
+    static uint8_t occupy = 1u;
+    static uint8_t surf = 2u;
+    const cart_handle_t filled =
+        cart_handle_create(host, CART_TYPE_SURFACE, CART_SCOPE_APP, &occupy, NULL, NULL);
+    assert(filled != CART_HANDLE_INVALID);
+
+    assert(post_ev(host, CART_EV_UI, 0u, gen, 0u, 0u, 0) == CART_OK);
+    pump_until_running(host, 8u);
+    const cart_async_resource_t res = {CART_TYPE_SURFACE, &surf, t06_r4_dtor, &ctx};
+    assert(cart_complete_async(host, gen, ctx.req_id, CART_OK, NULL, 0u, &res) == CART_OK);
+    mock_runner_clear_log(&g_runner);
+
+    cart_pump_result_t r;
+    if (pump_cap) {
+        r = pump_r4_ready_deadline(host, &g_env);
+    } else {
+        r = cart_host_pump(host, 50000u, 0u);
+    }
+
+    if (pump_cap && outcome == 0) {
+        assert(ctx.done_count == 0u && g_runner.log_count == 0u);
+        assert(ctx.dtor_calls == 1u && r.needs_more);
+        r = cart_host_pump(host, 50000u, 4000u);
+        assert(ctx.done_count == 1u && ctx.status == CART_ERR_NOMEM);
+        assert(ctx.handle == CART_HANDLE_INVALID && ctx.dtor_calls == 1u);
+        assert(g_runner.log_count == 1u && !g_runner.log[0].is_resume);
+        assert(g_runner.log[0].ev.type == CART_EV_ASYNC_DONE);
+        assert(cart_host_app_gen(host) == gen);
+    } else if (!pump_cap) {
+        assert(cart_host_app_gen(host) == gen);
+        assert(ctx.done_count == 1u && ctx.status == CART_ERR_NOMEM);
+        assert(ctx.handle == CART_HANDLE_INVALID && ctx.dtor_calls == 1u);
+        assert(ctx.deadline_us == ctx.entry_us + 1000u);
+        assert(r.stop_reason == CART_STOP_NONE);
+    } else {
+        assert(ctx.done_count == 0u && ctx.dtor_calls == 1u && r.needs_more);
+        if (outcome == 1) {
+            assert(cart_host_request_switch(host, "appB", NULL, 0u) == CART_OK);
+            pump_until_running(host, 16u);
+            assert(g_runner.loaded_image == g_img_b);
+            assert(ctx.done_count == 0u && ctx.dtor_calls == 1u);
+        }
+    }
+
+    cart_host_shutdown(host);
+    if (outcome == 2) assert(ctx.done_count == 0u && ctx.dtor_calls == 1u);
+    const uint32_t dtors = ctx.dtor_calls;
+    assert(cart_host_destroy(host) == CART_OK);
+    assert(ctx.dtor_calls == dtors);
+    env_destroy(&g_env);
 }
 
 /* =========================================================================

@@ -247,6 +247,8 @@ static void unload_active(cart_host_t *host, bool keep_pending, bool is_shutdown
 
     host->launch_fail_slot = (cart_event_t){0};
     host->cur_event = (cart_event_t){0};
+    host->held_regular = false;
+    host->held_pick = CART_PICK_NONE;
     host->event_clock = (cart_event_clock_t){0};
     host->pause_insns_left = 0u;
     host->active_grant_bytes = 0u;
@@ -492,8 +494,8 @@ static void finish_foreground_abnormal(cart_host_t *host, bool clean_exit)
                            clean_exit ? CART_STOP_APP_EXITED : CART_STOP_APP_FAULT);
 }
 
-/* `before` is the clock read that passed the caller's deadline checks. Nothing
- * may refuse the step after that read: a new event has already left its slot. */
+/* `before` is the clock read immediately before this first step or resume.
+ * For a new event it is taken after the slot leave, lock and resource handling. */
 static void run_event_step(cart_host_t *host,
                            const cart_event_t *ev_or_null,
                            bool is_start,
@@ -550,8 +552,24 @@ static bool step_event(cart_host_t *host,
     return true;
 }
 
+static bool dispatch_held_regular(cart_host_t *host, uint32_t insn_budget, uint64_t pump_deadline)
+{
+    const uint64_t before = cart_now_us(host);
+    if (pump_deadline && before >= pump_deadline) return false;
+
+    if (host->held_pick != CART_PICK_NONE) host->last_pick = host->held_pick;
+    host->held_regular = false;
+    host->held_pick = CART_PICK_NONE;
+    run_event_step(host, &host->cur_event, false, insn_budget, pump_deadline, before);
+    return true;
+}
+
 static bool dispatch_regular(cart_host_t *host, uint32_t insn_budget, uint64_t pump_deadline)
 {
+    if (host->held_regular) {
+        return dispatch_held_regular(host, insn_budget, pump_deadline);
+    }
+
     const uint64_t now = cart_now_us(host);
     if (pump_deadline && now >= pump_deadline) return false;
 
@@ -568,7 +586,7 @@ static bool dispatch_regular(cart_host_t *host, uint32_t insn_budget, uint64_t p
         if (pick == CART_PICK_NONE) return false;
     }
 
-    /* Take the event only after the last deadline check. Until then it stays in
+    /* Take the event only after this deadline check. Until then it stays in
      * its own slot, where coalescing, switch, shutdown and BUSY rules apply. */
     const uint64_t before = cart_now_us(host);
     if (pump_deadline && before >= pump_deadline) return false;
@@ -585,8 +603,22 @@ static bool dispatch_regular(cart_host_t *host, uint32_t insn_budget, uint64_t p
     }
     if (!got) return false;
 
+    /* Taking READY may wait on the HAL lock and run a destructor outside it.
+     * Re-read immediately before the first step so that host time is not
+     * charged to the app and an expired pump does not start a slice. */
+    const uint64_t ready_at = cart_now_us(host);
+    if (pump_deadline && ready_at >= pump_deadline) {
+        if (has_fail) {
+            host->launch_fail_slot = host->cur_event;
+        } else {
+            host->held_regular = true;
+            host->held_pick = pick;
+        }
+        return false;
+    }
+
     if (!has_fail) host->last_pick = pick;
-    run_event_step(host, &host->cur_event, false, insn_budget, pump_deadline, before);
+    run_event_step(host, &host->cur_event, false, insn_budget, pump_deadline, ready_at);
     return true;
 }
 
@@ -610,8 +642,8 @@ static void fill_pump_flags(cart_host_t *host, cart_pump_result_t *res)
         host->state == CART_STATE_STARTING || host->state == CART_STATE_STARTING_SLICE ||
         host->state == CART_STATE_RUNNING_SLICE;
 
-    bool has_regular = false;
-    if (host->state == CART_STATE_RUNNING) {
+    bool has_regular = host->held_regular;
+    if (!has_regular && host->state == CART_STATE_RUNNING) {
         cart_lock(host);
         has_regular = cart_event_has_queued_locked(host) || cart_async_has_ready_locked(host);
         cart_unlock(host);
