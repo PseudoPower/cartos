@@ -4,7 +4,7 @@
 #include "cart_text.h"
 #include "cart_ui.h"
 
-#define ROWS 3u
+#define ROWS 4u
 
 typedef struct {
     uint16_t  settings;
@@ -16,10 +16,18 @@ typedef struct {
 
 static uint32_t id_of(uint32_t row)
 {
-    return row == 0u ? CART_SETTING_VOLUME : row == 1u ? CART_SETTING_BRIGHTNESS : CART_SETTING_SCREEN_OFF;
+    switch (row) {
+    case 0u: return CART_SETTING_VOLUME;
+    case 1u: return CART_SETTING_BRIGHTNESS;
+    case 2u: return CART_SETTING_SCREEN_OFF;
+    default: return CART_SETTING_SLEEP;
+    }
 }
 
-static const char *name_of(uint32_t row) { return row == 0u ? "音量" : row == 1u ? "屏幕亮度" : "自动关屏"; }
+static const char *name_of(uint32_t row)
+{
+    return row == 0u ? "音量" : row == 1u ? "屏幕亮度" : row == 2u ? "自动关屏" : "自动休眠";
+}
 
 static cart_err_t ask(const state_t *s, uint16_t op, uint32_t id, int32_t way, uint32_t *out)
 {
@@ -37,7 +45,7 @@ static void show(state_t *s, uint32_t row, uint32_t value)
 {
     cart_text_t t = cart_text(s->line, sizeof(s->line));
     cart_text_add(&t, "< ");
-    if (id_of(row) != CART_SETTING_SCREEN_OFF) {
+    if (row < 2u) {
         cart_text_u32(&t, value);
         cart_text_add(&t, "%");
     } else if (value == 0u) {

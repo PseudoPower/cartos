@@ -1,0 +1,43 @@
+# The battery stands at the right end of the title, whichever application is in front.
+wait 100
+see CartOS
+wait 100
+see 85%
+key 5
+app music
+see 85%
+key down
+key 5
+wait 500
+see 正在播放
+see 85%
+# One per cent is noise.
+battery 84
+see 85%
+battery 80 usb
+see USB 80%
+battery 9
+see 电量低
+see 9%
+wait 3000
+miss 电量低
+battery 8
+miss 电量低
+battery none
+miss %
+# How long until the device sleeps, where there is a battery.
+key 3
+key 3
+app launcher
+key 7
+app settings
+key 5
+key 5
+key 5
+focus 自动休眠
+see < 10 分钟 >
+key right
+see < 30 分钟 >
+key right
+see 从不
+shot set.png

@@ -36,6 +36,8 @@ static int usage(const char *problem, const char *detail)
                 "                    3 to 7 the buttons below, arrows and Enter, Esc back,\n"
                 "                    Tab play or pause, - and = volume\n"
                 "  --headless-replay SCRIPT\n"
+                "  --battery N       pretends to have a battery with N per cent, also \"N usb\",\n"
+                "                    \"N charging\" and \"N full\"\n"
                 "  --disk            with both of these: an application that lends the card to\n"
                 "                    a computer, which the script plays\n", problem ? stderr : stdout);
     return problem ? EXIT_USAGE : EXIT_FINE;
@@ -143,6 +145,9 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
             o->desk.library = v;
         } else if (strcmp(a, "--open") == 0) {
             open_path = v;
+        } else if (strcmp(a, "--battery") == 0) {
+            if (!desk_battery_parse(v, &o->desk.supply)) return usage("not a battery: ", v);
+            o->desk.battery = true;
         } else if (strcmp(a, "--font") == 0) {
             o->desk.font = v;
         } else if (strcmp(a, "--headless-replay") == 0) {

@@ -19,6 +19,7 @@
 void         adv_lcd_init(void);
 cart_panel_t adv_lcd_panel(uint32_t caps);
 void         adv_lcd_light(unsigned percent); /* 0 = dark */
+void         adv_lcd_sleep(bool on); /* keeps the picture */
 void         adv_lcd_print(void); /* with ADV_MIRROR: the picture on stdout, RGB332 in hex */
 
 /* ---- Keyboard: TCA8418 on the bus it shares with the sound chip. ---- */
@@ -36,12 +37,22 @@ typedef struct {
 i2c_master_bus_handle_t adv_i2c_init(void);
 bool adv_keyboard_init(i2c_master_bus_handle_t bus, TaskHandle_t wake); /* notified of presses */
 bool adv_keyboard_next(adv_key_t *out);
+void adv_keyboard_sleep(bool on); /* on: a key wakes the chip. Off: forgets that key. */
 
 /* ---- Sound: ES8311 on I2S. The speaker turns itself off for headphones. ---- */
 bool           adv_audio_init(i2c_master_bus_handle_t bus);
 cart_pcm_api_t adv_audio_pcm(void);
 cart_listen_t  adv_audio_listen(void); /* to what adv_audio_pcm() plays */
+void           adv_audio_sleep(bool on);
 uint32_t       adv_audio_gaps(void); /* times the queue ran dry while something played */
+
+/* ---- Supply. Main task only. ---- */
+void     adv_battery_init(void);
+unsigned adv_battery_mv(void);    /* 0 = no battery, as with the switch on the edge off */
+bool     adv_usb_connected(void); /* to a computer: a charger cannot be told */
+/* Everything stands still, memory stays. Returns after a key, or the time if it is
+ * not 0. The screen has to be dark and the sound paused. */
+void     adv_sleep(unsigned seconds);
 
 /* ---- What survives without power. Main task only. ---- */
 void adv_store_init(void);

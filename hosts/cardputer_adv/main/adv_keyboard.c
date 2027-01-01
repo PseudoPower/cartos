@@ -85,6 +85,26 @@ bool adv_keyboard_init(i2c_master_bus_handle_t bus, TaskHandle_t wake)
     return true;
 }
 
+void adv_keyboard_sleep(bool on)
+{
+    static const gpio_num_t pins[] = {PIN_INT, PIN_G0};
+    for (size_t i = 0; i < 2u; ++i) {
+        if (on) {
+            /* Waking needs a level, which as an interrupt would never end. */
+            ESP_ERROR_CHECK(gpio_intr_disable(pins[i]));
+            ESP_ERROR_CHECK(gpio_wakeup_enable(pins[i], GPIO_INTR_LOW_LEVEL));
+        } else {
+            ESP_ERROR_CHECK(gpio_wakeup_disable(pins[i]));
+            ESP_ERROR_CHECK(gpio_set_intr_type(pins[i], GPIO_INTR_NEGEDGE));
+            ESP_ERROR_CHECK(gpio_intr_enable(pins[i]));
+        }
+    }
+    if (on) return;
+    atomic_store(&g0, true); /* fetched below, so that its release counts as bouncing */
+    adv_key_t k;
+    while (adv_keyboard_next(&k)) {}
+}
+
 bool adv_keyboard_next(adv_key_t *out)
 {
     if (atomic_exchange(&g0, false)) {

@@ -529,6 +529,14 @@ uint8_t mod_audio_volume(mod_audio_t *m)
     return volume;
 }
 
+bool mod_audio_is_playing(mod_audio_t *m)
+{
+    lock(m);
+    const bool on = m->state.status == CART_AUDIO_PLAYING || m->state.status == CART_AUDIO_LOADING;
+    unlock(m);
+    return on;
+}
+
 void mod_audio_set_volume(mod_audio_t *m, cart_host_t *host, uint8_t volume)
 {
     lock(m);

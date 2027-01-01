@@ -190,6 +190,42 @@ static bool authorize(void *ctx, const char *app_id, const char *service, uint16
     return strcmp(service, CART_LIBRARY_SERVICE) != 0 || strcmp(app_id, "music") == 0;
 }
 
+static void read_supply(void *ctx, cart_power_state_t *out) { *out = ((desk_t *)ctx)->supply; }
+
+bool desk_battery_parse(const char *text, cart_power_state_t *out)
+{
+    *out = (cart_power_state_t){CART_POWER_NO_BATTERY, 0u};
+    if (strcmp(text, "none") == 0) return true;
+    char *end = NULL;
+    const unsigned long percent = strtoul(text, &end, 10);
+    if (end == text || percent > 100u) return false;
+    out->percent = (uint32_t)percent;
+    if (*end == '\0') return true;
+    if (*end++ != ' ') return false;
+    const uint32_t tells = (uint32_t)CART_POWER_EXTERNAL | (uint32_t)CART_POWER_TELLS;
+    if (strcmp(end, "usb") == 0) out->flags = CART_POWER_EXTERNAL;
+    else if (strcmp(end, "charging") == 0) out->flags = tells | (uint32_t)CART_POWER_CHARGING;
+    else if (strcmp(end, "full") == 0) out->flags = tells | (uint32_t)CART_POWER_FULL;
+    else return false;
+    return true;
+}
+
+void desk_battery(desk_t *d, cart_power_state_t state) { d->supply = state; }
+
+/* The window neither goes dark nor sleeps. */
+static uint32_t tick_power(desk_t *d)
+{
+    mod_power_due_t due;
+    const uint32_t wait = mod_power_tick(&d->power, d->host, &(mod_power_rules_t){.busy = false}, &due);
+    const cart_power_state_t s = mod_power_state(&d->power);
+    if (s.percent != d->supply_shown.percent || s.flags != d->supply_shown.flags) {
+        d->supply_shown = s;
+        cart_ui_lvgl_battery(d->ui, s.percent, mod_power_note(&s));
+    }
+    if (mod_power_low(&d->power)) cart_ui_lvgl_level(d->ui, "电量低", s.percent);
+    return wait;
+}
+
 static cart_disk_state_t disk_state(void *ctx) { return ((desk_t *)ctx)->disk_state; }
 
 static cart_err_t disk_lend(void *ctx)
@@ -267,7 +303,7 @@ static bool create_modules(desk_t *d)
     const mod_settings_cfg_t settings = {
         .sys = &ui.sys, .ctx = d, .apply = apply_setting,
         .offered = 1u << CART_SETTING_VOLUME | 1u << CART_SETTING_BRIGHTNESS | 1u << CART_SETTING_SCREEN_OFF |
-                   1u << CART_SETTING_VISUAL
+                   1u << CART_SETTING_VISUAL | (c->battery ? 1u << CART_SETTING_SLEEP : 0u)
     };
     err = mod_settings_create(&settings, &d->settings);
     return err == CART_OK || complain("cannot start the settings", err);
@@ -369,6 +405,13 @@ static bool create_host(desk_t *d)
     d->services = 2u;
     if (d->reader) impls[d->services++] = mod_ibreader_service(d->reader);
     if (d->settings) impls[d->services++] = mod_settings_service(d->settings);
+    if (c->battery) {
+        const cart_sys_hal_t replay = sys_of(d, DESK_SYS_HOST); /* its clock, if it is one */
+        d->supply = c->supply;
+        d->supply_shown.percent = CART_POWER_NO_BATTERY;
+        mod_power_init(&d->power, &(mod_power_cfg_t){.sys = &replay, .ctx = d, .read = read_supply});
+        impls[d->services++] = mod_power_service(&d->power);
+    }
     if (c->disk) {
         d->disk_state = CART_DISK_OURS;
         mod_disk_init(&d->disk, &(mod_disk_port_t){d, disk_state, disk_lend, disk_take_back});
@@ -529,6 +572,8 @@ uint32_t desk_step(desk_t *d)
     uint32_t wait = cart_ui_lvgl_tick(d->ui);
     const uint32_t timer = mod_timer_tick(d->timer);
     if (timer < wait) wait = timer;
+    const uint32_t power = d->cfg.battery && d->host ? tick_power(d) : UINT32_MAX;
+    if (power < wait) wait = power;
     const uint32_t disk = d->cfg.disk && d->host ? mod_disk_tick(&d->disk, d->host) : UINT32_MAX;
     if (disk < wait) wait = disk;
     if (!d->cfg.threads) {

@@ -162,7 +162,7 @@ static void test_presets(void)
         &cart_profile_minimal, &cart_profile_standard, &cart_profile_reader,
         &cart_profile_audio, &cart_profile_desktop, &cart_profile_player
     };
-    static const uint8_t counts[] = {0u, 4u, 9u, 7u, 11u, 6u};
+    static const uint8_t counts[] = {0u, 5u, 10u, 8u, 12u, 7u};
     for (size_t i = 0u; i < 6u; ++i) {
         const cart_profile_t *p = all[i];
         assert(p->count == counts[i]);
@@ -170,7 +170,8 @@ static void test_presets(void)
         for (uint32_t s = 0u; s < p->count; ++s) {
             const cart_profile_service_t *v = &p->services[s];
             assert(strlen(v->name) < CART_SVC_NAME_MAX && v->memory.max_app_bytes > 0u);
-            assert(v->required == (p == &cart_profile_player ? strcmp(v->name, "timer") != 0 && strcmp(v->name, "disk") != 0
+            assert(v->required == (p == &cart_profile_player ? strcmp(v->name, "timer") != 0 && strcmp(v->name, "disk") != 0 &&
+                                                                   strcmp(v->name, "power") != 0
                                                              : strcmp(v->name, "ui.tree") == 0));
             assert(!v->memory.allow_background || p->memory.background_pool_bytes > 0u);
             assert(!v->memory.allow_system || p->memory.system_pool_bytes > 0u);
@@ -187,12 +188,12 @@ static void test_assembly_errors(void)
     uint16_t id;
     hl_init(&env, &reg, "launcher", "launcher");
     hl_create(&env);
-    assert(stubs_for(p, impls) == 4u);
+    assert(stubs_for(p, impls) == 5u);
 
     /* ui.tree is services[0]; leaving it out fails and registers nothing. */
     assert(cart_profile_assemble(env.host, p, impls + 1, 2u, storage, 4u, &missing) ==
            CART_ERR_NOT_FOUND);
-    assert(missing == 0x9u);
+    assert(missing == 0x19u);
     assert(cart_bind_service(env.host, "fs", 1u, &id) == CART_ERR_NOT_FOUND);
 
     assert(cart_profile_assemble(env.host, p, impls, 4u, storage, 3u, &missing) == CART_ERR_OVERFLOW);
@@ -208,7 +209,7 @@ static void test_assembly_errors(void)
     /* Optional ones may be absent: reported, never replaced by a shell. */
     impls[0].memory.max_app_bytes = 7u;
     assert(cart_profile_assemble(env.host, p, impls, 1u, storage, 1u, &missing) == CART_OK);
-    assert(missing == 0xEu && storage[0].memory.max_app_bytes == 512u * KIB);
+    assert(missing == 0x1Eu && storage[0].memory.max_app_bytes == 512u * KIB);
     assert(cart_bind_service(env.host, "ui.tree", 1u, &id) == CART_OK);
     assert(cart_bind_service(env.host, "kv", 1u, &id) == CART_ERR_NOT_FOUND);
     hl_finish(&env);

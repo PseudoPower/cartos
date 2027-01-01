@@ -9,13 +9,15 @@ typedef struct {
 
 static const uint16_t tens[] = {0u, 10u, 20u, 30u, 40u, 50u, 60u, 70u, 80u, 90u, 100u};
 static const uint16_t seconds[] = {15u, 30u, 60u, 0u};
+static const uint16_t minutes[] = {300u, 600u, 1800u, 0u};
 static const uint16_t styles[] = {0u, 1u};
 
 static const choice_t choice[CART_SETTING_LAST + 1] = {
     [CART_SETTING_VOLUME] = {tens, 11u, 50u, false},
     [CART_SETTING_BRIGHTNESS] = {&tens[1], 10u, 80u, false},
     [CART_SETTING_SCREEN_OFF] = {seconds, 4u, 30u, false},
-    [CART_SETTING_VISUAL] = {styles, 2u, 0u, true}
+    [CART_SETTING_VISUAL] = {styles, 2u, 0u, true},
+    [CART_SETTING_SLEEP] = {minutes, 4u, 600u, false}
 };
 
 struct mod_settings {

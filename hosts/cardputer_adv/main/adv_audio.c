@@ -54,6 +54,20 @@ static bool set(uint8_t reg, uint8_t value)
     return i2c_master_transmit(codec, (const uint8_t[]){reg, value}, 2u, 50) == ESP_OK;
 }
 
+static bool start_codec(void)
+{
+    /* Clocked by the bit clock times 8, which is 256 times any sample rate. */
+    return set(0x00, 0x80) && set(0x01, 0xB5) && set(0x02, 0x18) && set(0x09, 0x0C) && /* 16 bit */
+           set(0x0D, 0x01) && set(0x12, 0x00) && set(0x13, 0x10) && set(0x32, 0xBF) && set(0x37, 0x08);
+}
+
+void adv_audio_sleep(bool on)
+{
+    /* Silent first, then the converter and the references off. */
+    const bool ok = on ? set(0x32, 0x00) && set(0x12, 0x02) && set(0x0D, 0xFA) : start_codec();
+    if (!ok) ESP_LOGE("audio", "no answer");
+}
+
 bool adv_audio_init(i2c_master_bus_handle_t bus)
 {
     const i2c_device_config_t dev = {.device_address = ADDRESS, .scl_speed_hz = 400000u};
@@ -69,9 +83,7 @@ bool adv_audio_init(i2c_master_bus_handle_t bus)
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx, &std));
     ESP_ERROR_CHECK(i2s_channel_register_event_callback(tx, &(i2s_event_callbacks_t){.on_sent = played}, NULL));
-    /* Clocked by the bit clock times 8, which is 256 times any sample rate. */
-    const bool ok = set(0x00, 0x80) && set(0x01, 0xB5) && set(0x02, 0x18) && set(0x09, 0x0C) && /* 16 bit */
-                    set(0x0D, 0x01) && set(0x12, 0x00) && set(0x13, 0x10) && set(0x32, 0xBF) && set(0x37, 0x08);
+    const bool ok = start_codec();
     if (!ok) ESP_LOGE("audio", "no answer");
     return ok;
 }

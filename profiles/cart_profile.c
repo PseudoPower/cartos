@@ -10,7 +10,8 @@
     {"ui.tree", 1u, true,  {KIB(512), true, false}},          \
     {"fs",      1u, false, {KIB(256), false, false}},         \
     {"kv",      1u, false, {KIB(64),  false, false}},         \
-    {"timer",   1u, false, {KIB(16),  false, false}}
+    {"timer",   1u, false, {KIB(16),  false, false}},         \
+    {"power",   1u, false, {KIB(1),   false, false}}
 
 /* One document and two pages. A computer has room for illustrations as well.
  * System pool: shared fonts and decoded images. */
@@ -45,7 +46,8 @@ static const cart_profile_service_t player_services[] = {
     {"audio",   1u, true,  {KIB(40), false, true}},
     {"library", 1u, true,  {KIB(12), false, false}},
     {"settings", 1u, true, {KIB(1), false, false}},
-    {"disk",    1u, false, {KIB(1), false, false}}
+    {"disk",    1u, false, {KIB(1), false, false}},
+    {"power",   1u, false, {KIB(1), false, false}}
 };
 
 #define LIST(a) .services = (a), .count = (uint8_t)(sizeof(a) / sizeof((a)[0]))

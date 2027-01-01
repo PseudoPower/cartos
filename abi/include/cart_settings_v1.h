@@ -21,7 +21,8 @@ typedef enum {
     CART_SETTING_BRIGHTNESS = 2, /* per cent, never 0 */
     CART_SETTING_SCREEN_OFF = 3, /* seconds without a key, 0 = never */
     CART_SETTING_VISUAL = 4,     /* as in CART_UI_VISUAL, goes round */
-    CART_SETTING_LAST = CART_SETTING_VISUAL
+    CART_SETTING_SLEEP = 5,      /* seconds without a key or music, 0 = never */
+    CART_SETTING_LAST = CART_SETTING_SLEEP
 } cart_setting_t;
 
 #define CART_SETTINGS_GET_SIZE   4u

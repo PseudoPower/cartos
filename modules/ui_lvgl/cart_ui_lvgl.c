@@ -74,6 +74,7 @@ struct cart_ui_lvgl {
     lv_obj_t          *notice;
     lv_obj_t          *level;     /* NULL = not shown */
     uint64_t           level_until;
+    lv_obj_t          *battery;   /* NULL = none */
     uil_visual_t      *visual;    /* NULL without the sound */
     uint64_t           picture_at;
     bool               stale;     /* LVGL has drawn over the picture */
@@ -1658,6 +1659,32 @@ void cart_ui_lvgl_sleep(cart_ui_lvgl_t *ui, bool on)
     ui->stale = true;
 }
 
+/* Where a title ends at the upper edge, and makes the title leave room. */
+static void place_battery(cart_ui_lvgl_t *ui)
+{
+    lv_obj_update_layout(lv_display_get_screen_active(ui->display));
+    if (ui->battery) lv_obj_update_layout(ui->battery);
+    const int32_t width = ui->battery ? lv_obj_get_width(ui->battery) : 0;
+    bool there = false, covered = false;
+    for (uint32_t i = 0u; i < ui->tree.count; ++i) {
+        const node_t *n = &ui->tree.node[i];
+        const bool sheet = is_sheet(n->kind);
+        if (!sheet && n->kind != CART_UI_TOP_BAR) continue;
+        const bool up = all_up(&ui->tree, n, false);
+        lv_area_t a;
+        lv_obj_get_coords(sheet ? n->body : n->obj, &a);
+        if (sheet) {
+            covered = covered || (up && a.y1 < ui->row_h);
+            continue;
+        }
+        const bool top = up && a.y1 == 0;
+        const int32_t right = ui->pad + (top ? width : 0);
+        if (lv_obj_get_style_pad_right(n->obj, LV_PART_MAIN) != right) lv_obj_set_style_pad_right(n->obj, right, 0);
+        there = there || top;
+    }
+    if (ui->battery) set_hidden(ui->battery, !there || covered);
+}
+
 uint32_t cart_ui_lvgl_tick(cart_ui_lvgl_t *ui)
 {
     bool waiting = false;
@@ -1668,6 +1695,7 @@ uint32_t cart_ui_lvgl_tick(cart_ui_lvgl_t *ui)
     if (ui->asleep) return waiting ? 10u : wait;
     if (ui->dirty && (ui->tree.count != 0u || ui->notice || ui->level)) {
         ui->dirty = false;
+        place_battery(ui);
         lv_refr_now(ui->display);
         ui->hint = CART_REFRESH_AUTO;
     }
@@ -1717,6 +1745,38 @@ void cart_ui_lvgl_level(cart_ui_lvgl_t *ui, const char *name, uint32_t percent)
     lv_label_set_text_fmt(l, "%" LV_PRIu32 "%%", percent);
 }
 
+void cart_ui_lvgl_battery(cart_ui_lvgl_t *ui, uint32_t percent, const char *note)
+{
+    if (ui->battery) lv_obj_delete(ui->battery);
+    ui->battery = NULL;
+    ui->dirty = true;
+    if (percent > 100u) return;
+    lv_obj_t *o = flex(lv_display_get_layer_top(ui->display), 0u, LV_FLEX_FLOW_ROW);
+    ui->battery = o;
+    lv_obj_move_to_index(o, 0); /* below what the host shows for a moment */
+    lv_obj_set_size(o, LV_SIZE_CONTENT, ui->row_h - ui->line);
+    lv_obj_align(o, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(o, ui->pad, 0);
+    fill(o, WHITE);
+    lv_obj_t *l = label(ui, o, FONT_CAPTION);
+    lv_obj_set_width(l, LV_SIZE_CONTENT);
+    lv_label_set_text_fmt(l, "%s%s%" LV_PRIu32 "%%", note ? note : "", note ? " " : "", percent);
+    const int32_t h = ui->font[FONT_CAPTION].lv.line_height * 3 / 5, w = h * 2, gap = ui->line + 1;
+    lv_obj_t *cell = box(o, 0u);
+    lv_obj_set_size(cell, w, h);
+    lv_obj_set_style_margin_left(cell, ui->pad, 0);
+    border(cell, ui->line, LV_BORDER_SIDE_FULL);
+    lv_obj_t *left = box(cell, 0u);
+    const int32_t room = w - 2 * gap, full = room * (int32_t)percent / 100;
+    lv_obj_set_pos(left, 1, 1);
+    lv_obj_set_size(left, full != 0 || percent == 0u ? full : 1, h - 2 * gap);
+    fill(left, BLACK);
+    lv_obj_t *nub = box(o, 0u);
+    lv_obj_set_size(nub, ui->line * 2, h / 2);
+    fill(nub, BLACK);
+}
+
 void cart_ui_lvgl_notice(cart_ui_lvgl_t *ui, const char *title, const char *text)
 {
     if (ui->notice) lv_obj_delete(ui->notice);
@@ -1741,7 +1801,11 @@ bool cart_ui_lvgl_find(cart_ui_lvgl_t *ui, const char *needle, int32_t *out_x, i
 {
     lv_obj_t *o = NULL;
     lv_obj_t *from = ui->notice ? ui->notice : lv_display_get_screen_active(ui->display);
-    if (!(ui->level && has_text(ui->level, needle, &o)) && !has_text(from, needle, &o)) return false;
+    const bool battery = ui->battery && !ui->notice && !lv_obj_has_flag(ui->battery, LV_OBJ_FLAG_HIDDEN);
+    if (!(ui->level && has_text(ui->level, needle, &o)) && !has_text(from, needle, &o) &&
+        !(battery && has_text(ui->battery, needle, &o))) {
+        return false;
+    }
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     if (out_x) *out_x = (a.x1 + a.x2) / 2;

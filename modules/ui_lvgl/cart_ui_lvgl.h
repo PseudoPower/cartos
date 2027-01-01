@@ -69,6 +69,10 @@ void cart_ui_lvgl_sleep(cart_ui_lvgl_t *ui, bool on);
 /* Shows for a moment, along the upper edge, what a key of the host has set. */
 void cart_ui_lvgl_level(cart_ui_lvgl_t *ui, const char *name, uint32_t percent);
 
+/* The battery at the right end of the title bar, when one is at the upper edge,
+ * with a word before it, which may be NULL. Over 100: there is none. */
+void cart_ui_lvgl_battery(cart_ui_lvgl_t *ui, uint32_t percent, const char *note);
+
 /* The host's own screen over everything, for when no application can run.
  * NULL title removes it. */
 void cart_ui_lvgl_notice(cart_ui_lvgl_t *ui, const char *title, const char *text);

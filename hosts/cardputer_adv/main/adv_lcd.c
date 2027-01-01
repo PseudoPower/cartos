@@ -91,6 +91,8 @@ void adv_lcd_light(unsigned percent)
     (void)ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
+void adv_lcd_sleep(bool on) { ESP_ERROR_CHECK(esp_lcd_panel_disp_sleep(lcd, on)); }
+
 /* map: 256 or fewer colours in the order of the wire. */
 static void show(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint8_t *pixels, size_t stride,
                  const uint16_t *map)

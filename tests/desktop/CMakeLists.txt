@@ -37,6 +37,7 @@ target_compile_definitions(test_ibreader PRIVATE BOOK_DIR="${books}" BOOK="book.
 add_dependencies(test_ibreader cartos_books)
 cartos_desktop_test(test_timer cartos_test_driver cartos_mod_timer)
 cartos_desktop_test(test_settings cartos_test_driver cartos_mod_settings)
+cartos_desktop_test(test_power cartos_test_driver cartos_mod_power)
 cartos_desktop_test(test_library cartos_test_driver cartos_mod_library)
 add_library(cartos_mp3_gen STATIC mp3_gen.c)
 target_include_directories(cartos_mp3_gen PUBLIC .)
@@ -100,6 +101,8 @@ add_custom_command(OUTPUT ${music}/made
     DEPENDS make_music VERBATIM)
 add_custom_target(cartos_music ALL DEPENDS ${music}/made)
 cartos_replay(player --player --library ${music})
+cartos_replay(battery --player --battery 85 --library ${music})
+cartos_replay(battery_large --launcher --battery "85 charging" --library ${library})
 cartos_replay(disk --player --disk --library ${music})
 cartos_replay(broken_files --launcher --library ${CMAKE_CURRENT_BINARY_DIR}/broken)
 cartos_replay(one_book --open ${library}/book.ikb --format i1)
@@ -137,4 +140,5 @@ endif()
 add_test(NAME no_heap_of_their_own COMMAND ${CMAKE_COMMAND} -E env NM=${CMAKE_NM}
     ${PROJECT_SOURCE_DIR}/tools/check_heap.sh $<TARGET_FILE:lvgl> $<TARGET_FILE:reader> $<TARGET_FILE:ikb>
     $<TARGET_FILE:cartos_mod_ibreader> $<TARGET_FILE:cartos_ui_lvgl> $<TARGET_FILE:cartos_mod_font>
-    $<TARGET_FILE:cartos_mod_timer> $<TARGET_FILE:cartos_mod_library> $<TARGET_FILE:cartos_mod_settings> $<TARGET_FILE:cartos_ui_surface> $<TARGET_FILE:cartos_mod_audio> $<TARGET_FILE:cartos_mod_disk>)
+    $<TARGET_FILE:cartos_mod_timer> $<TARGET_FILE:cartos_mod_library> $<TARGET_FILE:cartos_mod_settings> $<TARGET_FILE:cartos_ui_surface> $<TARGET_FILE:cartos_mod_audio> $<TARGET_FILE:cartos_mod_disk>
+    $<TARGET_FILE:cartos_mod_power>)

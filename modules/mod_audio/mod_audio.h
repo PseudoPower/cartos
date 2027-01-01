@@ -53,6 +53,7 @@ cart_service_t mod_audio_service(mod_audio_t *m);
 /* For keys of the host, main thread. The application in front hears of the volume. */
 uint8_t        mod_audio_volume(mod_audio_t *m);
 void           mod_audio_set_volume(mod_audio_t *m, cart_host_t *host, uint8_t volume); /* host may be NULL */
+bool           mod_audio_is_playing(mod_audio_t *m); /* or about to */
 void           mod_audio_toggle(mod_audio_t *m, cart_host_t *host); /* pauses or goes on, if there is anything */
 void           mod_audio_step(mod_audio_t *m, cart_host_t *host, int way); /* as STEP */
 /* Stops and lets go of the file, for RESUME later. True once the worker has; ask again until then. */

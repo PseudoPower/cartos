@@ -154,6 +154,15 @@ static bool computer(run_t *x, const char *arg)
     return (int)x->d->disk_state == i || fail(x, "the card is not lent", "");
 }
 
+static bool battery(run_t *x, const char *arg)
+{
+    cart_power_state_t s;
+    if (!x->d->cfg.battery || !desk_battery_parse(arg, &s)) return fail(x, "not a battery: ", arg);
+    desk_battery(x->d, s);
+    pass(x, MOD_POWER_LOOK_MS);
+    return true;
+}
+
 static const char *stop_name(cart_stop_reason_t stop)
 {
     static const char *const names[] = {"running", "exited", "preflight", "load", "fault", "fallback", "shutdown"};
@@ -194,6 +203,7 @@ static bool command(run_t *x, const char *cmd, const char *arg)
     if (strcmp(cmd, "swipe") == 0) return swipe(x, arg);
     if (strcmp(cmd, "key") == 0) return key(x, arg);
     if (strcmp(cmd, "audio") == 0) return audio(x, arg);
+    if (strcmp(cmd, "battery") == 0) return battery(x, arg);
     if (strcmp(cmd, "computer") == 0) return computer(x, arg);
     if (strcmp(cmd, "app") == 0) {
         return strcmp(desk_foreground(x->d), arg) == 0 || fail(x, "in front is ", desk_foreground(x->d));

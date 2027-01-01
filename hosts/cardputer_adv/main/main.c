@@ -13,6 +13,7 @@
 #include "mod_catalog.h"
 #include "mod_disk.h"
 #include "mod_library.h"
+#include "mod_power.h"
 #include "mod_settings.h"
 #include "mod_timer.h"
 #include "native_runner.h"
@@ -35,7 +36,7 @@
 #define HOME          "launcher"
 #define PLAYER        "music"
 #define LENDER        "disk"
-#define SERVICES      6u
+#define SERVICES      7u
 #define AUDIO_BYTES   KIB(40)
 #define LIBRARY_BYTES KIB(12)
 #define AUDIO_STACK   KIB(24)
@@ -49,6 +50,10 @@
 /* In the store, next to CART_SETTING_*. */
 #define STORE_POSITION 100u
 #define STORE_DURATION 101u
+/* The last sleep, to learn what it takes. */
+#define STORE_SLEPT    102u /* s */
+#define STORE_BEFORE   103u /* mV */
+#define STORE_AFTER    104u
 #define CART_NAME     96u /* of a file, with its NUL */
 /* For one application from the card. Some 150 KiB are free while music plays. */
 #define CART_RAM      KIB(48)
@@ -70,6 +75,8 @@ static struct {
     mod_settings_t      *settings;
     mod_timer_t         *timer;
     mod_disk_t           disk;
+    mod_power_t          power;
+    cart_power_state_t   supply;    /* as shown */
     cart_native_runner_t runner;
     cart_rv32vm_runner_t vm_runner;
     cart_static_loader_t loader;
@@ -83,7 +90,6 @@ static struct {
     uint32_t             held;      /* key that repeats, 0 = none */
     char                 held_char;
     int64_t              repeat_at; /* ms, like all of these */
-    int64_t              dark_at;
     int64_t              report_at;
     int64_t              card_at;
     bool                 dark;
@@ -160,6 +166,14 @@ static void apply_setting(void *ctx, uint32_t id, uint32_t value)
     if (id == CART_SETTING_BRIGHTNESS && !d.dark) adv_lcd_light(value);
 }
 
+static void read_supply(void *ctx, cart_power_state_t *out)
+{
+    (void)ctx;
+    const unsigned mv = adv_battery_mv();
+    if (mv != 0u) out->percent = mod_power_lithium(mv);
+    if (adv_usb_connected()) out->flags = CART_POWER_EXTERNAL;
+}
+
 /* ---- The card, lent to a computer ---- */
 
 static cart_disk_state_t disk_state(void *ctx)
@@ -214,7 +228,7 @@ static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audi
     const mod_settings_cfg_t settings = {
         .sys = sys, .load = load_setting, .save = save_setting, .apply = apply_setting,
         .offered = 1u << CART_SETTING_VOLUME | 1u << CART_SETTING_BRIGHTNESS | 1u << CART_SETTING_SCREEN_OFF |
-                   1u << CART_SETTING_VISUAL
+                   1u << CART_SETTING_VISUAL | 1u << CART_SETTING_SLEEP
     };
     must(mod_settings_create(&settings, &d.settings), "settings");
     const mod_library_cfg_t library = {
@@ -222,6 +236,8 @@ static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audi
     };
     must(mod_library_create(&library, &d.library), "library");
     must(mod_timer_create(sys, &d.timer), "timer");
+    mod_power_init(&d.power, &(mod_power_cfg_t){.sys = sys, .read = read_supply});
+    d.supply.percent = CART_POWER_NO_BATTERY;
     mod_disk_init(&d.disk, &(mod_disk_port_t){.state = disk_state, .lend = disk_lend, .take_back = disk_take_back});
 }
 
@@ -256,7 +272,8 @@ static void create_host(const cart_sys_hal_t *sys)
     must(cart_register_service(d.host, &d.catalog, NULL), "catalog");
     const cart_service_t impls[SERVICES] = {
         cart_ui_lvgl_service(d.ui), mod_timer_service(d.timer), mod_library_service(d.library),
-        mod_settings_service(d.settings), mod_disk_service(&d.disk), mod_audio_service(d.audio)
+        mod_settings_service(d.settings), mod_disk_service(&d.disk), mod_power_service(&d.power),
+        mod_audio_service(d.audio)
     };
     must(cart_profile_assemble(d.host, &cart_profile_player, impls, SERVICES, d.service, SERVICES, NULL), "services");
 }
@@ -338,20 +355,14 @@ static bool repeats(uint32_t key)
            (key >= KEY_VOLUME_UP && key <= KEY_DIMMER);
 }
 
-static void stay_light(void)
-{
-    const uint32_t seconds = mod_settings_get(d.settings, CART_SETTING_SCREEN_OFF);
-    d.dark_at = seconds != 0u ? now_ms() + (int64_t)seconds * 1000 : INT64_MAX;
-}
-
 static void set_dark(bool dark)
 {
     ESP_LOGI(TAG, "screen %s", dark ? "off" : "on");
     d.dark = dark;
+    mod_power_dark(&d.power, dark);
     cart_ui_lvgl_sleep(d.ui, dark);
     if (!dark) (void)cart_ui_lvgl_tick(d.ui); /* the picture first */
     adv_lcd_light(dark ? 0u : mod_settings_get(d.settings, CART_SETTING_BRIGHTNESS));
-    stay_light();
 }
 
 /* In a pocket the keys for the music work without a look at the screen. */
@@ -374,6 +385,7 @@ static bool act_in_the_dark(uint32_t key)
 
 static void key_down(uint32_t key)
 {
+    mod_power_used(&d.power);
     if (d.dark) {
         if (d.stop == CART_STOP_NONE && act_in_the_dark(key)) return;
         d.held = 0u;
@@ -382,8 +394,53 @@ static void key_down(uint32_t key)
         set_dark(true);
     } else {
         if (key != 0u) act(key);
-        stay_light(); /* after it: the time may just have been changed */
     }
+}
+
+/* seconds: for tests, 0 = until a key. */
+static void go_to_sleep(uint32_t seconds)
+{
+    if (!d.dark) set_dark(true);
+    if (mod_audio_is_playing(d.audio)) { /* the battery is empty */
+        mod_audio_toggle(d.audio, d.host);
+        vTaskDelay(pdMS_TO_TICKS(300)); /* until the card is at rest */
+    }
+    (void)mod_audio_tick(d.audio); /* the place */
+    const unsigned before = adv_battery_mv();
+    const int64_t from = now_ms();
+    ESP_LOGI(TAG, "sleeps");
+    adv_sleep(seconds);
+    const uint32_t slept = (uint32_t)((now_ms() - from) / 1000);
+    const unsigned after = adv_battery_mv();
+    if (slept >= 60u || seconds != 0u) { /* not worth the flash otherwise */
+        adv_store_save(STORE_SLEPT, slept);
+        adv_store_save(STORE_BEFORE, before);
+        adv_store_save(STORE_AFTER, after);
+    }
+    ESP_LOGI(TAG, "slept %u s, battery %u to %u mV", (unsigned)slept, before, after);
+    d.held = 0u;
+    mod_power_used(&d.power);
+    set_dark(false);
+}
+
+static uint32_t tick_power(void)
+{
+    const mod_power_rules_t rules = {
+        .screen_off_s = mod_settings_get(d.settings, CART_SETTING_SCREEN_OFF),
+        .sleep_s = mod_settings_get(d.settings, CART_SETTING_SLEEP),
+        .busy = mod_audio_is_playing(d.audio) || mod_disk_is_lent(&d.disk)
+    };
+    mod_power_due_t due;
+    const uint32_t wait = mod_power_tick(&d.power, d.host, &rules, &due);
+    if (due == MOD_POWER_SLEEP) go_to_sleep(0u);
+    else if (due == MOD_POWER_DARKEN) set_dark(true);
+    const cart_power_state_t s = mod_power_state(&d.power);
+    if (s.percent != d.supply.percent || s.flags != d.supply.flags) {
+        d.supply = s;
+        cart_ui_lvgl_battery(d.ui, s.percent, mod_power_note(&s));
+    }
+    if (!d.dark && mod_power_low(&d.power)) cart_ui_lvgl_level(d.ui, "电量低", s.percent);
+    return wait;
 }
 
 /* Of one core, since the last report. */
@@ -406,6 +463,12 @@ static void report(void)
              (unsigned)heap_caps_get_largest_free_block(caps), (unsigned)uxTaskGetStackHighWaterMark(NULL),
              (unsigned)uxTaskGetStackHighWaterMark(d.worker.task), (unsigned)d.files.slowest_us,
              (unsigned)adv_audio_gaps());
+    uint32_t slept = 0u, before = 0u, after = 0u;
+    (void)adv_store_load(STORE_SLEPT, &slept);
+    (void)adv_store_load(STORE_BEFORE, &before);
+    (void)adv_store_load(STORE_AFTER, &after);
+    ESP_LOGI(TAG, "battery %u mV, %d per cent; last sleep %u s, %u to %u mV", adv_battery_mv(), (int)d.supply.percent,
+             (unsigned)slept, (unsigned)before, (unsigned)after);
 }
 
 static void read_keys(void)
@@ -435,6 +498,9 @@ static void read_keys(void)
     char c;
     while (usb_serial_jtag_read_bytes(&c, 1u, 0) == 1) {
         if (c == 'R') report();
+#if ADV_MIRROR
+        else if (c == 'S') go_to_sleep(5u);
+#endif
         else if (c == 'P') adv_lcd_print();
         else if (c == 'G') key_down(KEY_SCREEN);
         else if (c == 'D' || c == 'B') key_down(c == 'B' ? KEY_BRIGHTER : KEY_DIMMER);
@@ -562,6 +628,7 @@ void app_main(void)
     const i2c_master_bus_handle_t bus = adv_i2c_init();
     (void)adv_keyboard_init(bus, self);
     (void)adv_audio_init(bus);
+    adv_battery_init();
 
     cart_esp32_hal_init(&d.hal, self);
     cart_esp32_hal_init(&d.audio_hal, NULL);
@@ -585,9 +652,7 @@ void app_main(void)
             set_dark(false);
             report();
         }
-        if (shown && !d.dark && now_ms() >= d.dark_at) {
-            set_dark(true);
-        }
+        if (shown) wait = LV_MIN(wait, tick_power());
         if (now_ms() >= d.report_at) {
             d.report_at = now_ms() + REPORT_EVERY;
             report();

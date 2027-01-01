@@ -1,0 +1,8 @@
+# The desktop without a title bar shows none, an application with one does.
+app launcher
+miss 85%
+tap 音乐
+app music
+see 充电 85%
+battery 100 full
+see 已充满 100%

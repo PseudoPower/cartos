@@ -18,6 +18,7 @@
 #include "mod_audio.h"
 #include "mod_disk.h"
 #include "mod_library.h"
+#include "mod_power.h"
 #include "mod_settings.h"
 #include "mod_timer.h"
 #include "mod_ibreader.h"
@@ -27,7 +28,7 @@
 #include <stdatomic.h>
 
 #define DESK_IDLE UINT32_MAX
-#define DESK_SERVICES 7u
+#define DESK_SERVICES 8u
 #define DESK_MAX_CARTS 64u
 
 /* CART_KEY_* and the keys that stay with the host. */
@@ -53,7 +54,9 @@ typedef struct {
     void                  *ctx;      /* of now_us and wake */
     bool                   small;    /* services and memory of a reading device, without audio */
     bool                   disk;     /* the card can be lent, to a computer desk_computer() plays. For tests. */
+    bool                   battery;  /* pretends to have one, see desk_battery(). A computer shows its own. */
     bool                   player;   /* a pocket player: keys, a bitmap font, its memory, no books */
+    cart_power_state_t     supply;   /* at the start, with battery */
     size_t                 max_alloc; /* larger requests fail, 0 = no limit */
 } desk_cfg_t;
 
@@ -90,6 +93,9 @@ struct desk {
     mod_library_t       *library;
     mod_settings_t      *settings; /* in a player; nothing outlives the process */
     mod_disk_t           disk;
+    mod_power_t          power;
+    cart_power_state_t   supply;      /* pretended */
+    cart_power_state_t   supply_shown;
     cart_disk_state_t    disk_state;  /* what desk_computer() made of it */
     cart_worker_t        worker[2];   /* reader, audio */
     cart_native_runner_t runner;
@@ -123,6 +129,9 @@ void desk_key(desk_t *d, uint32_t key);
 const char *desk_foreground(const desk_t *d);
 /* What an application would be told. */
 bool desk_audio(desk_t *d, cart_audio_state_t *out);
+/* "42", "42 usb", "42 charging", "100 full" or "none". */
+bool desk_battery_parse(const char *text, cart_power_state_t *out);
+void desk_battery(desk_t *d, cart_power_state_t state);
 void desk_computer(desk_t *d, cart_disk_state_t state); /* if the card is lent */
 const cart_profile_t *desk_profile(const desk_t *d);
 size_t desk_peak_bytes(const desk_t *d);

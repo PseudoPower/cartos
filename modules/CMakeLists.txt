@@ -28,6 +28,11 @@ target_include_directories(cartos_mod_settings PUBLIC mod_settings)
 target_link_libraries(cartos_mod_settings PUBLIC cartos_core)
 cartos_apply_strict_warnings(cartos_mod_settings)
 
+add_library(cartos_mod_power STATIC mod_power/mod_power.c)
+target_include_directories(cartos_mod_power PUBLIC mod_power)
+target_link_libraries(cartos_mod_power PUBLIC cartos_core)
+cartos_apply_strict_warnings(cartos_mod_power)
+
 add_library(cartos_mod_disk STATIC mod_disk/mod_disk.c)
 target_include_directories(cartos_mod_disk PUBLIC mod_disk)
 target_link_libraries(cartos_mod_disk PUBLIC cartos_core)
