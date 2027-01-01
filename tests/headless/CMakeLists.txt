@@ -102,7 +102,7 @@ cartos_headless_app_test(test_headless_math app_math cartos_headless_env)
 cartos_add_app(app_zero apps/app_zero.c)
 cartos_headless_app_test(test_headless_zero app_zero cartos_headless_env)
 if(HL_CARTS)
-    cartos_headless_test(test_cart_mixed app_script cartos_headless_env_cart)
+    cartos_headless_test(test_cart_mixed app_script cartos_headless_env_cart cartos_mod_catalog)
     add_dependencies(test_cart_mixed headless_carts)
 endif()
 

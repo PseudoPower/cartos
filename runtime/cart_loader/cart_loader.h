@@ -35,6 +35,7 @@ typedef struct {
     uint32_t          available; /* file size, or bytes mapped */
     uint32_t          checked;   /* body bytes read and added to the checksums */
     uint8_t          *copy;
+    char              app_id[CART_APP_ID_MAX]; /* valid after inspect */
     bool              inspected;
     bool              body;
     cart_image_info_t info;
@@ -49,6 +50,10 @@ typedef struct {
 
 void              cart_loader_init(cart_loader_t *l, const cart_loader_cfg_t *cfg);
 cart_app_loader_t cart_loader_interface(cart_loader_t *l);
+
+/* Read only the header and manifest using a free slot as scratch space.
+ * Uses the same checks and file API as a launch. Keeps no open file. */
+cart_err_t cart_loader_read_manifest(cart_loader_t *l, const char *uri, cart_manifest_t *out, char *name);
 
 /* Loads not yet released. Zero after shutdown. */
 uint32_t cart_loader_live(const cart_loader_t *l);

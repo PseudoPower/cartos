@@ -50,4 +50,9 @@ cart_err_t      cart_posix_files_init(cart_posix_files_t *f, const char *directo
 void            cart_posix_files_deinit(cart_posix_files_t *f);
 cart_file_api_t cart_posix_files_interface(cart_posix_files_t *f);
 
+/* Sorted non-hidden regular files. No partial results on overflow. */
+#define CART_POSIX_NAME_MAX 256u
+cart_err_t cart_posix_scan_carts(const cart_posix_files_t *f, char (*names)[CART_POSIX_NAME_MAX],
+                                 size_t cap, size_t *count);
+
 #endif /* CARTOS_POSIX_H */

@@ -123,9 +123,20 @@ static void test_files(void)
     }
     assert(try_open(&api, "") == CART_ERR_INVALID);
     assert(api.open(api.ctx, "sub\0/a", 6u, &file, &size) == CART_ERR_INVALID);
+    put(root, "z.cart", "test");
+    put(root, "A.cart", "test");
+    put(root, ".hidden.cart", "test");
+    assert(symlinkat("A.cart", f.root, "link.cart") == 0);
+    assert(mkdirat(f.root, "dir.cart", 0700) == 0);
+    static char names[2][CART_POSIX_NAME_MAX];
+    size_t count;
+    assert(cart_posix_scan_carts(&f, names, 1u, &count) == CART_ERR_OVERFLOW && count == 0u);
+    assert(cart_posix_scan_carts(&f, names, 2u, &count) == CART_OK && count == 2u);
+    assert(strcmp(names[0], "A.cart") == 0 && strcmp(names[1], "z.cart") == 0);
     cart_posix_files_deinit(&f);
 
-    static const char *const made[] = {"lib/link", "lib/linkdir", "lib/sub/a", "lib/书.txt", "lib/sub", "lib", "secret"};
+    static const char *const made[] = {"lib/z.cart", "lib/A.cart", "lib/.hidden.cart",
+                                       "lib/link.cart", "lib/dir.cart", "lib/link", "lib/linkdir", "lib/sub/a", "lib/书.txt", "lib/sub", "lib", "secret"};
     for (size_t i = 0u; i < sizeof(made) / sizeof(made[0]); ++i) {
         (void)snprintf(path, sizeof(path), "%s/%s", base, made[i]);
         assert(remove(path) == 0);

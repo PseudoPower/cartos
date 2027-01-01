@@ -9,26 +9,26 @@ static void count_optional(void *ctx, const cart_preflight_diag_t *diag, bool op
     if (optional && *n < UINT8_MAX) ++*n;
 }
 
-static void describe(const cart_host_t *host, const cart_registry_t *reg,
-                     const cart_static_app_t *app, cart_catalog_item_t *it)
+static void describe(const cart_host_t *host, const cart_source_t *src,
+                     const char *id, const char *name, const cart_manifest_t *manifest, cart_catalog_item_t *it)
 {
     *it = (cart_catalog_item_t){0};
     cart_preflight_diag_t first;
-    const cart_err_t err = cart_registry_check(host, reg, app->id, &first, count_optional,
+    const cart_err_t err = cart_source_check(host, src, id, &first, count_optional,
                                                &it->optional_issues, &it->grant_bytes);
-    memcpy(it->id, app->id, strlen(app->id));
-    memcpy(it->name, app->name, strlen(app->name));
+    memcpy(it->id, id, strlen(id));
+    memcpy(it->name, name, strlen(name));
     memcpy(it->detail, first.detail_name, sizeof(it->detail));
     it->expected = first.expected;
     it->actual = first.actual;
     it->io_err = (int32_t)first.io_err;
     it->reason = (uint16_t)first.reason;
-    if (err == CART_OK && it->grant_bytes < app->manifest->resources.host_memory_preferred_bytes) {
+    if (err == CART_OK && it->grant_bytes < manifest->resources.host_memory_preferred_bytes) {
         it->flags = CART_CATALOG_ITEM_DEGRADED;
     }
 }
 
-static cart_err_t list(const cart_host_t *host, const cart_registry_t *reg,
+static cart_err_t list(const cart_host_t *host, const cart_source_t *src,
                        const cart_catalog_req_t *q, uint8_t *resp, size_t *resp_io_len)
 {
     if (*resp_io_len < CART_CATALOG_HEAD_SIZE) return CART_ERR_OVERFLOW;
@@ -36,15 +36,19 @@ static cart_err_t list(const cart_host_t *host, const cart_registry_t *reg,
                                    *resp_io_len - CART_CATALOG_HEAD_SIZE);
     cart_catalog_head_t head = {.next_offset = q->offset};
     uint32_t visible = 0u;
-    for (uint16_t i = 0u; i < reg->count; ++i) {
-        if (!reg->apps[i].listed) continue;
+    const uint32_t builtins = src->builtin ? src->builtin->count : 0u;
+    for (uint32_t i = 0u; i < builtins + src->count; ++i) {
+        const cart_static_app_t *a = i < builtins ? &src->builtin->apps[i] : NULL;
+        const cart_ext_app_t *e = a ? NULL : &src->ext[i - builtins];
+        if (!(a ? a->listed : e->listed)) continue;
         const uint32_t at = visible++;
         if (at != head.next_offset || head.count == q->limit ||
             items.cap - items.len < CART_CATALOG_ITEM_SIZE) {
             continue;
         }
         cart_catalog_item_t it;
-        describe(host, reg, &reg->apps[i], &it);
+        if (a) describe(host, src, a->id, a->name, a->manifest, &it);
+        else describe(host, src, e->manifest.id, e->name, &e->manifest, &it);
         cart_catalog_item_encode(&items, &it);
         ++head.count;
         ++head.next_offset;
@@ -66,13 +70,29 @@ static cart_err_t catalog_call(void *ctx, cart_host_t *host, cart_mem_account_t 
                                uint8_t *resp, size_t *resp_io_len)
 {
     (void)account;
-    const cart_registry_t *reg = (const cart_registry_t *)ctx;
+    const cart_source_t *src = (const cart_source_t *)ctx;
     cart_catalog_req_t q;
-    if (!reg || (reg->count != 0u && !reg->apps) || op != CART_CATALOG_OP_LIST || !resp ||
+    if (!src || op != CART_CATALOG_OP_LIST || !resp ||
         !resp_io_len || !cart_catalog_req_decode(req, req_len, &q)) {
         return CART_ERR_INVALID;
     }
-    return list(host, reg, &q, resp, resp_io_len);
+    return list(host, src, &q, resp, resp_io_len);
+}
+
+cart_service_t cart_mod_catalog_source_service(const cart_source_t *src)
+{
+    return (cart_service_t){.name = CART_CATALOG_SERVICE, .version = CART_CATALOG_VERSION,
+                            .ctx = (void *)src, .call_sync = catalog_call};
+}
+
+static cart_err_t registry_call(void *ctx, cart_host_t *host, cart_mem_account_t account,
+                                uint16_t op, const uint8_t *req, size_t req_len,
+                                uint8_t *resp, size_t *resp_io_len)
+{
+    const cart_registry_t *reg = (const cart_registry_t *)ctx;
+    if (!reg || (reg->count && !reg->apps)) return CART_ERR_INVALID;
+    cart_source_t src = {.builtin = reg};
+    return catalog_call(&src, host, account, op, req, req_len, resp, resp_io_len);
 }
 
 cart_service_t cart_mod_catalog_service(const cart_registry_t *reg)
@@ -82,6 +102,6 @@ cart_service_t cart_mod_catalog_service(const cart_registry_t *reg)
         .name = CART_CATALOG_SERVICE,
         .version = CART_CATALOG_VERSION,
         .ctx = ctx.out,
-        .call_sync = catalog_call
+        .call_sync = registry_call
     };
 }

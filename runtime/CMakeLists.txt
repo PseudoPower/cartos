@@ -13,9 +13,10 @@ add_library(cartos_cart_loader STATIC
     cart_loader/cart_image.c
     cart_loader/cart_loader.c
     cart_loader/cart_loader_pair.c
+    cart_loader/cart_source.c
 )
 target_include_directories(cartos_cart_loader PUBLIC cart_loader)
-target_link_libraries(cartos_cart_loader PUBLIC cartos_core cartos_module_api)
+target_link_libraries(cartos_cart_loader PUBLIC cartos_native_runtime cartos_module_api)
 cartos_apply_strict_warnings(cartos_cart_loader)
 
 if(CARTOS_WITH_VM)

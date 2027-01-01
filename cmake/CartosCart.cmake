@@ -1,10 +1,18 @@
 # cartos_add_cart(<name> ENTRY <symbol> MANIFEST <file.json> SOURCES <file>...
-#                 [STACK_BYTES <n>] [ALLOW_DATA])
+#                 [STACK_BYTES <n>] [ALLOW_DATA] [OUTPUT_DIR <dir>] [OUTPUT_NAME <stem>])
 # Builds <name>.cart from the sources cartos_add_app takes, with the RV32
 # compiler in CARTOS_RISCV_CC. ENTRY names the application's cart_app_entry_t.
 # The target <name> has the property CART_FILE. ALLOW_DATA accepts writable
 # globals, which native builds of the same application would not reset.
 set(CARTOS_RISCV_CC "" CACHE STRING "RV32 bare-metal GCC such as riscv32-esp-elf-gcc; enables .cart builds")
+if(CARTOS_RISCV_CC STREQUAL "")
+    file(GLOB tool_dirs LIST_DIRECTORIES true
+        "$ENV{HOME}/.espressif/tools/riscv32-esp-elf/*/*/bin"
+        "$ENV{HOME}/esp/*/tools/riscv32-esp-elf/*/*/bin")
+    find_program(CARTOS_AUTO_RISCV_CC NAMES riscv32-esp-elf-gcc riscv64-unknown-elf-gcc
+        PATHS ${tool_dirs})
+    set(CARTOS_RISCV_CC "${CARTOS_AUTO_RISCV_CC}")
+endif()
 if(NOT CARTOS_RISCV_CC)
     return()
 endif()
@@ -70,7 +78,7 @@ _cartos_cart_object(CARTOS_CART_SDK_OBJECTS ${CARTOS_CART_SDK}/cart/libc.c ${out
 add_custom_target(cartos_cart_sdk DEPENDS ${CARTOS_CART_SDK_OBJECTS})
 
 function(cartos_add_cart name)
-    cmake_parse_arguments(CART "ALLOW_DATA" "ENTRY;MANIFEST;STACK_BYTES" "SOURCES" ${ARGN})
+    cmake_parse_arguments(CART "ALLOW_DATA" "ENTRY;MANIFEST;STACK_BYTES;OUTPUT_DIR;OUTPUT_NAME" "SOURCES" ${ARGN})
     if(NOT CART_ENTRY OR NOT CART_MANIFEST OR NOT CART_SOURCES OR CART_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "cartos_add_cart(${name}): ENTRY, MANIFEST and SOURCES are required")
     endif()
@@ -94,7 +102,15 @@ function(cartos_add_cart name)
     endforeach()
 
     set(elf ${out}/${name}.elf)
-    set(cart ${CMAKE_CURRENT_BINARY_DIR}/${name}.cart)
+    if(NOT CART_OUTPUT_DIR)
+        set(CART_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
+    if(NOT CART_OUTPUT_NAME)
+        set(CART_OUTPUT_NAME "${name}")
+    endif()
+    get_filename_component(dest "${CART_OUTPUT_DIR}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    file(MAKE_DIRECTORY "${dest}")
+    set(cart "${dest}/${CART_OUTPUT_NAME}.cart")
     add_custom_command(
         OUTPUT ${elf}
         COMMAND ${CARTOS_RISCV_CC} ${CARTOS_CART_FLAGS} -nostdlib -static -Wl,--gc-sections

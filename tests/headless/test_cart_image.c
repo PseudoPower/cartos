@@ -1,6 +1,7 @@
 /* .cart format and loaders, without an interpreter. */
 #include "cart_build.h"
 #include "cart_loader.h"
+#include "cart_source.h"
 
 #include <stdlib.h>
 
@@ -599,9 +600,28 @@ static void test_pair(void)
     assert(p.begin_inspect(p.ctx, "both", 1u) == CART_ERR_IO && f[1].live == 0u);
 }
 
+static void test_scan_errors(void)
+{
+    static cart_ext_app_t ext;
+    cart_source_t src;
+    cart_source_init(&src, NULL, &ext, 1u);
+    insert();
+    disk.bytes[CART_IMAGE_HEADER + 5u * CART_IMAGE_SECTION] ^= 1u;
+    assert(cart_source_add_file(&src, &loader, "app.cart", true) == CART_ERR_INVALID);
+    assert(!src.count && !disk.open && !disk.allocs);
+    insert();
+    /* A mandatory unknown tag claiming a native architecture is not part of v1. */
+    uint8_t *tlv = disk.bytes + CART_IMAGE_HEADER + 5u * CART_IMAGE_SECTION;
+    cart_put16(tlv, 9u);
+    cart_seal(disk.bytes, good_len, true);
+    assert(cart_source_add_file(&src, &loader, "app.cart", true) == CART_ERR_INVALID);
+    assert(!src.count && !disk.open && !disk.allocs);
+}
+
 int main(void)
 {
     setup();
+    test_scan_errors();
     test_crc();
     test_parse();
     test_section_lists();

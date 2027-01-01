@@ -3,6 +3,8 @@
 #include "apps/app_rogue.h"
 #include "apps/app_script.h"
 #include "hl_env.h"
+#include "mod_catalog.h"
+#include "cart_catalog_v1.h"
 
 static const cart_manifest_t m_home = {.id = "home", .abi_ver = 1u, .arch = CART_ARCH_NATIVE,
     .ram_bytes = 1024u, .req_count = 1u, .requires_svc = {{"probe", 1u}}};
@@ -102,8 +104,42 @@ static void test_globals(void)
     hl_finish(&env);
 }
 
+static void test_source(void)
+{
+    static cart_ext_app_t ext[3];
+    static cart_source_t src;
+    boot();
+    cart_source_init(&src, &reg, ext, 3u);
+    assert(cart_source_add_file(&src, &env.carts, "home.cart", true) == CART_ERR_BUSY);
+    assert(cart_source_add_file(&src, &env.carts, "b.cart", true) == CART_OK);
+    assert(cart_source_add_file(&src, &env.carts, "b.cart", true) == CART_ERR_BUSY);
+    assert(env.open_files == 0u && src.count == 1u && ext[0].manifest.image_bytes != 0u);
+    cart_location_t at;
+    assert(cart_source_find_location(&src, "../b", &at) == CART_ERR_NOT_FOUND);
+    assert(cart_source_find_location(&src, "b", &at) == CART_OK && strcmp(at.uri, "b.cart") == 0);
+    cart_preflight_diag_t diag;
+    assert(cart_source_check(env.host, &src, "bad", &diag, NULL, NULL, NULL) == CART_ERR_NOT_FOUND);
+    assert(diag.reason == CART_PF_LOAD_ERROR);
+    uint32_t grant;
+    assert(cart_source_check(env.host, &src, "b", &diag, NULL, NULL, &grant) == CART_OK);
+    static uint8_t resp[CART_CATALOG_HEAD_SIZE + CART_CATALOG_ITEM_SIZE];
+    const uint8_t req[] = {1,0,0,0, 1,0,0,0};
+    size_t len = sizeof(resp);
+    const cart_service_t svc = cart_mod_catalog_source_service(&src);
+    assert(svc.call_sync(svc.ctx, env.host, (cart_mem_account_t){0}, CART_CATALOG_OP_LIST,
+                         req, sizeof(req), resp, &len) == CART_OK);
+    cart_rd_t r = cart_rd_init(resp, len);
+    cart_catalog_head_t h;
+    cart_catalog_item_t it;
+    assert(cart_catalog_head_decode(&r, &h) && h.count == 1u && h.next_offset == 2u);
+    assert(cart_catalog_item_decode(&r, &it) && cart_rd_done(&r) && strcmp(it.id, "b") == 0);
+    assert(it.reason == CART_PF_OK && it.grant_bytes == grant);
+    hl_finish(&env);
+}
+
 int main(void)
 {
+    test_source();
     test_globals();
     test_switching();
     test_allocation_failures();

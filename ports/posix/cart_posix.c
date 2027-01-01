@@ -1,5 +1,6 @@
 #include "cart_posix.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -259,4 +260,49 @@ void cart_posix_files_deinit(cart_posix_files_t *f)
 cart_file_api_t cart_posix_files_interface(cart_posix_files_t *f)
 {
     return (cart_file_api_t){.ctx = f, .open = file_open, .read_at = file_read_at, .close = file_close};
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+cart_err_t cart_posix_scan_carts(const cart_posix_files_t *f, char (*names)[CART_POSIX_NAME_MAX],
+                                 size_t cap, size_t *count)
+{
+    if (!f || !names || !count) return CART_ERR_INVALID;
+    *count = 0u;
+    /* Reopen "." so that scans have independent directory offsets. */
+    const int fd = openat(f->root, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return open_error(errno);
+    DIR *dir = fdopendir(fd);
+    if (!dir) {
+        (void)close(fd);
+        return CART_ERR_IO;
+    }
+    cart_err_t err = CART_OK;
+    size_t n = 0u;
+    for (;;) {
+        errno = 0;
+        const struct dirent *e = readdir(dir);
+        if (!e) {
+            if (errno) err = CART_ERR_IO;
+            break;
+        }
+        const char *s = e->d_name;
+        const size_t len = strlen(s);
+        if (*s == '.' || len <= 5u || strcmp(s + len - 5u, ".cart") != 0) continue;
+        struct stat st;
+        if (fstatat(fd, s, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (n >= cap || len >= CART_POSIX_NAME_MAX) {
+            err = CART_ERR_OVERFLOW;
+            break;
+        }
+        memcpy(names[n++], s, len + 1u);
+    }
+    (void)closedir(dir);
+    if (err != CART_OK) return err;
+    qsort(names, n, sizeof(*names), by_name);
+    *count = n;
+    return CART_OK;
 }

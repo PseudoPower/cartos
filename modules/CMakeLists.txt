@@ -10,7 +10,7 @@ cartos_apply_strict_warnings(cartos_ui_surface)
 
 add_library(cartos_mod_catalog STATIC mod_catalog/mod_catalog.c)
 target_include_directories(cartos_mod_catalog PUBLIC mod_catalog)
-target_link_libraries(cartos_mod_catalog PUBLIC cartos_native_runtime)
+target_link_libraries(cartos_mod_catalog PUBLIC cartos_cart_loader)
 cartos_apply_strict_warnings(cartos_mod_catalog)
 
 add_library(cartos_mod_timer STATIC mod_timer/mod_timer.c)

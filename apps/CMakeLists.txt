@@ -13,9 +13,12 @@ target_link_libraries(cartos_ref_apps PUBLIC
 cartos_apply_strict_warnings(cartos_ref_apps)
 
 if(CARTOS_RISCV_CC)
-    cartos_add_cart(launcher_cart ENTRY app_desktop MANIFEST launcher/launcher.json
+    cartos_add_cart(launcher_cart OUTPUT_DIR ${CMAKE_BINARY_DIR}/carts OUTPUT_NAME launcher
+        ENTRY app_desktop MANIFEST launcher/launcher.json
         SOURCES launcher/launcher.c)
-    cartos_add_cart(inkbook_reader_cart ENTRY app_inkbook_reader MANIFEST inkbook_reader/inkbook_reader.json
+    cartos_add_cart(inkbook_reader_cart OUTPUT_DIR ${CMAKE_BINARY_DIR}/carts OUTPUT_NAME inkbook_reader
+        ENTRY app_inkbook_reader MANIFEST inkbook_reader/inkbook_reader.json
         SOURCES inkbook_reader/inkbook_reader.c)
-    cartos_add_cart(music_cart ENTRY app_music MANIFEST music/music.json SOURCES music/music.c)
+    cartos_add_cart(music_cart OUTPUT_DIR ${CMAKE_BINARY_DIR}/carts OUTPUT_NAME music
+        ENTRY app_music MANIFEST music/music.json SOURCES music/music.c)
 endif()
