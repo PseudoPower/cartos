@@ -2,7 +2,7 @@
 
 CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、macOS 和 Linux 上。开发者可以把它嵌入产品固件，或用同一套源码构建桌面原生程序。应用通过统一的 ABI 调用宿主提供的排版、音频和 UI 等原生服务。
 
-**当前处于 Phase 0。** 内核（M1）、ABI 与 Native Runner（M2）和桌面宿主（M3）已实现。`cartos-host` 可以在 macOS 和 Linux 上运行桌面、阅读器和音乐三款参考应用，见 [M3 实施计划](docs/m3-plan.md)。真机移植（M4）尚未开始，下文与 ESP32 固件有关的产物和目录是设计目标。RV32IM 执行器与 `.cart` 的打包、加载已提前实现，见 [`sdk/cart/README.md`](sdk/cart/README.md)，但还没有接入 `cartos-host`。整体安排见[架构设计](docs/design.md)和 [Phase 0 实施计划](docs/phase0-plan.md)。
+**当前处于 Phase 0。** 内核（M1）、ABI 与 Native Runner（M2）和桌面宿主（M3）已实现。`cartos-host` 可以在 macOS 和 Linux 上运行桌面、阅读器和音乐三款参考应用，见 [M3 实施计划](docs/m3-plan.md)。真机移植（M4）、与现网固件的双线合流及阶段 B 切流安排见 [M4 与双线合流实施计划](docs/m4-plan.md)。下文与 ESP32 固件有关的产物和目录是设计目标。RV32IM 执行器与 `.cart` 的打包、加载已提前实现，见 [`sdk/cart/README.md`](sdk/cart/README.md)，但还没有接入 `cartos-host`。整体安排见[架构设计](docs/design.md)和 [Phase 0 实施计划](docs/phase0-plan.md)。
 
 ## 在电脑上试用
 
@@ -79,6 +79,8 @@ cmake --build build-desktop -j
 | [`PseudoPower/ibreader`](https://github.com/PseudoPower/ibreader) | 通过 `mod_ibreader` 提供排版与软光栅服务（`reader.v1`） |
 | [`PseudoPower/libweread`](https://github.com/PseudoPower/libweread) | WeRead 的私有依赖。过渡期由 `mod_weread` 封装，长期由卡带携带协议与同步逻辑 |
 | [`PseudoPower/weread-app`](https://github.com/PseudoPower/weread-app) | 维护微信读书客户端和书源适配，作为卡带迁移的功能对照 |
+
+**双线并行期按三层推进，先在阶段 B 止血。** `inkbook`、`ibreader`、`libweread` 与 `eink-firmware/components/eink_bsp` 作为共享核心层单向演进，两边同步受益；`eink-firmware` 通过同仓编译期双入口（`LEGACY` 与 `CARTOS` 共用 `eink_bsp` 与解耦后的 `sysmgmt`）合流，先以过渡模块 `mod_weread` 配合 `weread.cart` 追平现网并冻结旧 UI 壳层，再推进到 Phase 2 的方案 C。详细排期与解耦边界见 [M4 与双线合流实施计划](docs/m4-plan.md)。
 
 ## 规划目录
 

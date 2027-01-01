@@ -205,6 +205,8 @@ L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
 - 装有 VM 的产品建议把兜底桌面做成内嵌 Flash 的 `.cart`。它崩溃时由 VM 拦下并转入原生恢复界面，原生桌面崩溃则可能让整机反复重启。
 - 内置桌面也无法运行时，宿主停止重试，由原生系统 UI 提供恢复入口。恢复界面不依赖任何卡带或外置存储。
 
+**双线合流与切流路径**：为避免现网演进与下一代平台产生全栈双写，`inkbook`、`ibreader`、`libweread` 与 `components/eink_bsp` 作为共享底座保持单向演进；`eink-firmware` 通过同仓编译期双入口（`LEGACY` 与 `CARTOS` 共用 `eink_bsp` 和解耦后的 `sysmgmt`）寄生合流，并先以阶段 B（宿主静态编入 `mod_weread` 配合 `weread.cart`）抢先追平现网并冻结旧 UI 壳层，再推进至 Phase 2 的方案 C。具体解耦清单与实施步骤见 [M4 与双线合流实施计划](m4-plan.md)。
+
 ### 3.4 系统服务与 APP 私有库
 
 依据谁定义行为、谁需要独立升级来划分职责。即使一个库暂时静态链接进 ESP32 固件，也可能仍由某个 APP 维护。
@@ -790,9 +792,9 @@ VM 的内存布局、调用接口、`.cart` 格式和工具链见 [cartvm 设计
 
 ## 9. 待收敛开放问题
 
-在进入 Phase 0 编码前，以下 4 项实现细节需结合联调进一步拍板：
+4 项初始开放问题中，第 2–4 项已在 M2、M3 与 `cartvm` 落地阶段收敛，第 1 项留待 M4 / Phase 2 持久化联调定稿：
 
 1. **`CART_EV_APP_PAUSE` 持久化写入策略**：`pause_wall_timeout_ms` 初定 `30 ms`、`pause_budget_insns` 初定 `20,000` 条指令；`kv.v1` 在切卡带路径应先写入宿主内存缓冲并由后台低优先级任务异步刷盘（NVS / SD），避免同步 Flash 擦写击穿 30 ms 上限。
-2. **二进制 IDL 代码生成器选型**：`abi/*.api` 倾向手写极简 Python 代码生成器（参考 `Free-Ink/dessen`，零外部工具依赖、生成纯 C11 结构体与打包函数），待在 Phase 0 首份 `ui_tree.api` 落地时定稿。
-3. **字体资源归属**：UI 字体与阅读正文字体均占用大量 Flash/PSRAM，建议由宿主维护统一的 `CART_SCOPE_SYSTEM` 字体管理器，按字体 ID 供 UI 后端与领域引擎共享，避免双份加载。
-4. **`.cart` 镜像编码与校验**仍需确定文件头（魔数 `CART`）、Manifest 与各段的偏移、长度、编码和 CRC32 覆盖范围。架构与镜像大小由打包器填写（§3.6）。打包器与加载器应核对内存声明和实际段布局，拒绝相互矛盾的镜像。
+2. **二进制 IDL 代码生成器选型** `[已收敛]`：M2 已选定手写纯 C 小端定长游标编解码（[cart_abi_wire.h](../abi/include/cart_abi_wire.h)），配逐字节截断与黄金字节样例测试；待 Phase 2 服务数量增长后再按同一组字节样例评估代码生成器。
+3. **字体资源归属** `[已收敛]`：M3 已落地系统级共享字体模块 `modules/mod_font`（[cart_font.h](../modules/mod_font/cart_font.h)），以 `CART_SCOPE_SYSTEM` 统一记账并由 `ui_lvgl` 与 `mod_ibreader` 共用字体文件与字形缓存。
+4. **`.cart` 镜像编码与校验** `[已收敛]`：`cartvm`（[设计文档](https://github.com/PseudoPower/cartvm/blob/main/docs/2026-12-31-cartvm-design.md)）与 [`sdk/cart/README.md`](../sdk/cart/README.md) 已确定 `CART` 文件头、只读段/可写段布局、TLV Manifest 与 CRC32 校验格式，由 [cart_pack.py](../tools/cart_pack.py) 与 `runtime/cart_loader/` 双向校验。
