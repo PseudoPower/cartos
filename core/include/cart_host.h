@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 /* =========================================================================
- * CartOS Core (L3) — Minimal Public Host Interface (v0.4 Draft)
+ * CartOS Core (L3) — Minimal Public Host Interface (v0.5 Draft)
  *
  * Cartridge-style microkernel host runtime for ESP32, embedded Linux, and
  * macOS/Linux native hosts. Pure C11; completely display- and domain-agnostic.
@@ -35,6 +35,8 @@ extern "C" {
  *   7. Accepted svc_start requests pre-reserve a dedicated async completion
  *      slot (separate from the general FIFO queue), guaranteeing exactly one
  *      terminal delivery within the same app_gen even if the FIFO is full.
+ *   8. A service owns the allocation. Its originating account pays from
+ *      reservation through final release, including after an app switch.
  * ========================================================================= */
 
 typedef struct cart_host cart_host_t;
@@ -50,7 +52,8 @@ typedef enum {
     CART_ERR_IO        = -7,
     CART_ERR_VERSION   = -8,
     CART_ERR_STALE     = -9,  /* app_gen mismatch, cancelled, or duplicate completion */
-    CART_ERR_FAULT     = -10
+    CART_ERR_FAULT     = -10,
+    CART_ERR_QUOTA     = -11  /* policy limit, distinct from allocator failure */
 } cart_err_t;
 
 /* =========================================================================
@@ -64,7 +67,7 @@ typedef struct {
     void    *(*alloc_fn)(void *ctx, size_t size);
     void     (*free_fn)(void *ctx, void *ptr);
     uint64_t (*now_us)(void *ctx);       /* strictly monotonic clock in microseconds */
-    void     (*lock_fn)(void *ctx);      /* protects cross-thread queues & async slots */
+    void     (*lock_fn)(void *ctx);      /* protects queues, async slots and memory ledger */
     void     (*unlock_fn)(void *ctx);
     void     (*wake_host_fn)(void *ctx); /* optional: wake sleeping host main loop */
 } cart_sys_hal_t;
@@ -200,7 +203,14 @@ typedef struct {
     uint16_t major_ver; /* exact major version required (no implicit >= matching) */
 } cart_svc_dep_t;
 
-/* 880 B on ILP32 and LP64. Reuse one host-owned inspect buffer, never
+/* Values in bytes. Omitted fields are zero. A zero preference requests
+ * the profile ceiling. A nonzero preference must cover the minimum. */
+typedef struct {
+    uint32_t host_memory_min_bytes;
+    uint32_t host_memory_preferred_bytes;
+} cart_resource_req_t;
+
+/* 888 B on ILP32 and LP64. Reuse one host-owned inspect buffer, never
  * allocate this on the pump stack. XIP/native requires image_bytes == 0,
  * a copied image requires image_bytes > 0. */
 typedef struct {
@@ -213,6 +223,7 @@ typedef struct {
     uint8_t        opt_count;   /* <= CART_MANIFEST_MAX_OPT */
     cart_svc_dep_t requires_svc[CART_MANIFEST_MAX_REQ];
     cart_svc_dep_t optional_svc[CART_MANIFEST_MAX_OPT];
+    cart_resource_req_t resources; /* host allocations only, excludes RAM/image */
 } cart_manifest_t;
 
 typedef enum {
@@ -225,7 +236,8 @@ typedef enum {
     CART_PF_IMAGE_EXCEEDED   = 6,
     CART_PF_SVC_MISSING      = 7,
     CART_PF_SVC_VER_MISMATCH = 8,
-    CART_PF_SVC_DENIED       = 9  /* blocked by authorize_svc policy */
+    CART_PF_SVC_DENIED       = 9, /* blocked by authorize_svc policy */
+    CART_PF_HOST_MEMORY_EXCEEDED = 10 /* expected minimum vs profile ceiling */
 } cart_preflight_reason_t;
 
 typedef struct {
@@ -264,7 +276,7 @@ typedef bool (*cart_authorize_svc_fn)(void *ctx,
  * 4. Coalescing Event Queue & Ownership-Safe Async Completions
  * ========================================================================= */
 typedef enum {
-    CART_EV_APP_START     = 1, /* synthesized by Host lifecycle state (never queued) */
+    CART_EV_APP_START     = 1, /* arg0 = effective host memory grant in bytes, payload = args */
     CART_EV_APP_PAUSE     = 2, /* synthesized pre-eject notice under pause budget */
     CART_EV_UI            = 3, /* low-frequency semantic UI event (click/page/etc.) */
     CART_EV_ASYNC_DONE    = 4, /* published from pre-reserved async completion slot */
@@ -290,7 +302,7 @@ typedef struct {
     uint16_t      source_svc_id;  /* 0 for host system events */
     uint32_t      target_app_gen; /* 0 = system-retained; non-zero = bound to app_gen */
     uint32_t      coalesce_key;   /* 0 = strict FIFO; non-zero = coalesce on (type,source_svc_id,target_app_gen,coalesce_key) */
-    uint32_t      arg0;           /* node_id / req_id / key_code / timer_id / pf_reason */
+    uint32_t      arg0;           /* START grant / node_id / req_id / key_code / timer_id / pf_reason */
     int32_t       arg1;           /* status (cart_err_t) / value / flags / io_err */
     cart_handle_t handle;         /* optional materialized handle (e.g. Surface / Blob) */
     uint16_t      payload_len;    /* <= CART_EVENT_INLINE_MAX */
@@ -311,7 +323,7 @@ typedef struct {
     uint16_t            type_id;  /* CART_TYPE_NONE = no attached resource */
     void               *ptr;
     cart_handle_dtor_fn dtor;     /* may be NULL only for static/non-owned memory */
-    void               *dtor_ctx;
+    void               *dtor_ctx; /* owning object/context retains any memory ticket */
 } cart_async_resource_t;
 
 /* Thread-safe: callable from UI task, audio task, or background workers.
@@ -335,6 +347,69 @@ cart_err_t cart_complete_async(cart_host_t *host,
                                const cart_async_resource_t *resource);
 
 /* =========================================================================
+ * 4a. Host-only memory accounting. No guest pointers, tickets or new ecalls.
+ *     All policy limits are bytes. Zero capacity means no charges allowed.
+ * ========================================================================= */
+typedef struct {
+    uint32_t max_app_host_bytes;    /* one foreground generation */
+    uint32_t app_pool_bytes;        /* all live and draining generations */
+    uint32_t system_pool_bytes;     /* shared caches, not app-private work */
+    uint32_t background_pool_bytes; /* independent persistent work, e.g. audio */
+} cart_mem_profile_t;
+
+typedef struct {
+    uint32_t max_app_bytes; /* per (app_gen, svc_id), UINT32_MAX for no extra cap */
+    bool allow_system;      /* host-authorized shared work only */
+    bool allow_background;  /* host-authorized background work only */
+} cart_mem_policy_t;
+
+typedef enum {
+    CART_MEM_APP = 0, CART_MEM_SYSTEM = 1, CART_MEM_BACKGROUND = 2
+} cart_mem_pool_t;
+
+typedef struct {
+    uint32_t app_gen; /* nonzero for APP, zero for SYSTEM/BACKGROUND */
+    uint16_t svc_id;  /* trusted registration ID, not supplied by Guest */
+    cart_mem_pool_t pool;
+} cart_mem_account_t;
+
+typedef struct {
+    uint32_t reserved_bytes;  /* pending physical allocation */
+    uint32_t committed_bytes; /* includes pinned and cached allocations */
+    uint32_t peak_bytes;      /* high water of reserved + committed */
+} cart_mem_usage_t;
+
+typedef struct {
+    uint32_t app_gen;     /* zero if idle */
+    uint32_t grant_bytes; /* fixed until retirement */
+    cart_mem_usage_t active;
+    cart_mem_usage_t app_pool; /* includes active, do not sum these two */
+    cart_mem_usage_t system;
+    cart_mem_usage_t background;
+} cart_mem_stats_t;
+
+typedef struct cart_mem_ledger cart_mem_ledger_t;
+typedef uint64_t cart_mem_ticket_t; /* opaque, unique within one host, zero invalid */
+
+/* Borrowed through final producer join and teardown. */
+cart_mem_ledger_t *cart_host_memory(cart_host_t *host);
+
+/* Thread-safe, take the HAL lock internally. Never call under the host lock.
+ * Reserve the upper bound BEFORE allocating or enqueueing. One ticket per
+ * allocation or arena. Out ticket is written only on success. QUOTA means
+ * a hard limit, BUSY means no free ticket, STALE means retired generation.
+ * Commit once with 0 < actual <= reserved, returning any unused allowance.
+ * Release once after freeing storage or to cancel an uncommitted reservation.
+ * Retirement blocks new charges but permits settling existing tickets.
+ * Shared references carry the original ticket until the final reader exits. */
+cart_err_t cart_mem_reserve(cart_mem_ledger_t *ledger, cart_mem_account_t account,
+                            size_t bytes, cart_mem_ticket_t *out_ticket);
+cart_err_t cart_mem_commit(cart_mem_ledger_t *ledger, cart_mem_ticket_t ticket,
+                           size_t actual_bytes);
+cart_err_t cart_mem_release(cart_mem_ledger_t *ledger, cart_mem_ticket_t ticket);
+cart_err_t cart_mem_snapshot(cart_mem_ledger_t *ledger, cart_mem_stats_t *out);
+
+/* =========================================================================
  * 5. L2 Service Registration Contract (Host Capability Bus)
  *    Static registration on MCU; optional dlopen(cart_module_init_fn) on POSIX.
  *    Multiple major versions of the same service name may coexist (e.g. a v1
@@ -345,23 +420,29 @@ typedef struct {
     uint16_t    version;  /* exact major version served by this registration */
     void       *ctx;
 
-    /* Fast non-blocking call (microseconds to low milliseconds). */
+    cart_mem_policy_t memory; /* set at registration by the product profile */
+
+    /* Host supplies the APP account by value for both entry points.
+     * Propagate the origin through delegated work. Never use current app_gen
+     * to bill a worker. Keep synchronous callbacks fast and non-blocking. */
     cart_err_t (*call_sync)(void *ctx,
                             cart_host_t *host,
+                            cart_mem_account_t account,
                             uint16_t op,
                             const uint8_t *req, size_t req_len,
                             uint8_t *resp, size_t *resp_io_len);
 
-    /* Non-blocking async dispatch: enqueue to worker and return immediately.
-     * Host has already reserved an async completion slot for (app_gen, req_id).
+    /* Host has already reserved a completion slot for (account.app_gen, req_id).
+     * Enqueue without blocking. Copy account by value into the job.
+     * Reserve job inputs, scratch and result budget before acceptance.
      * req is borrowed ONLY during this call. Before enqueue, copy/decode it
      * and retain every input on the main thread or take immutable snapshots.
      * Workers never borrow guest memory or look up handles. Drop job refs
      * after last use, including cancellation. On synchronous failure undo
-     * all copies/pins, never complete, and Host returns the reserved slot. */
+     * all tickets/copies/pins, never complete, and Host returns the reserved slot. */
     cart_err_t (*call_async)(void *ctx,
                              cart_host_t *host,
-                             uint32_t app_gen,
+                             cart_mem_account_t account,
                              uint32_t req_id,
                              uint16_t op,
                              const uint8_t *req, size_t req_len);
@@ -372,7 +453,8 @@ typedef struct {
     void (*on_app_unload)(void *ctx, cart_host_t *host, uint32_t old_app_gen);
 } cart_service_t;
 
-/* Host borrows svc, its name and ctx through destroy. */
+/* Freeze registrations before starting workers. Host borrows svc, its name
+ * and ctx through destroy. IDs start at 1. */
 cart_err_t cart_register_service(cart_host_t *host,
                                  const cart_service_t *svc,
                                  uint16_t *out_svc_id);
@@ -388,11 +470,16 @@ cart_err_t cart_bind_service(cart_host_t *host,
 /* Read-only scan/launch/CLI check. expected_app_id is the requested/catalog
  * ID, independent of the manifest. ID mismatch or malformed input stops
  * traversal with MANIFEST_INVALID. Otherwise visit ALL issues in order:
- * ABI, arch, RAM, image, requires[], optional[] (each in declaration order).
+ * ABI, arch, RAM, image, host memory, requires[], optional[] in order.
+ * Optional out_grant_bytes reports the static grant on success, zero on
+ * failure. The ceiling is min(max_app_host_bytes, app_pool_bytes). Below
+ * minimum return CART_ERR_QUOTA. Otherwise clamp the requested preference
+ * to the ceiling. No reservation or heap sample. At activation clamp again
+ * to residual APP pool capacity. Below minimum then fails with CART_ERR_BUSY.
  * Service checks use the target identity and the same rules as svc_bind.
  * Zero all unused diagnostic fields and string tails. visit may be NULL.
- * out_first receives the first blocker or CART_PF_OK,
- * always keyed by expected_app_id. Only blockers fail the call. No writes
+ * out_first receives the first blocker or CART_PF_OK, always keyed by
+ * expected_app_id. Only blockers fail the call. No writes
  * to the host's launch diagnostic or failure slot. */
 cart_err_t cart_host_check_manifest(const cart_host_t *host,
                                     const char *expected_app_id,
@@ -400,7 +487,8 @@ cart_err_t cart_host_check_manifest(const cart_host_t *host,
                                     bool is_xip,
                                     cart_preflight_diag_t *out_first,
                                     cart_preflight_visit_fn visit,
-                                    void *visit_ctx);
+                                    void *visit_ctx,
+                                    uint32_t *out_grant_bytes);
 
 /* Signal to Host that the UI backend has pending visual changes to flush. */
 void     cart_host_mark_ui_dirty(cart_host_t *host);
@@ -540,6 +628,7 @@ typedef struct {
     uint16_t              runner_arch;          /* cart_arch_t */
     uint32_t              max_app_ram_bytes;    /* 0 = unlimited */
     uint32_t              max_app_image_bytes;  /* 0 = unlimited, including copied images */
+    cart_mem_profile_t    memory;               /* separate from RAM and image */
     uint32_t              event_wall_timeout_ms;/* dispatch through last return (0 disables, e.g. 300) */
     uint32_t              event_exec_timeout_ms;/* optional cumulative exec cap (0 = disabled, e.g. 100) */
     uint32_t              pause_budget_insns;   /* total PAUSE gas (0 skips PAUSE, e.g. 20000) */
@@ -556,7 +645,8 @@ cart_host_t *cart_host_create(const cart_host_cfg_t *cfg);
  * unloads and releases the active image. No new launch, no blocking join.
  * Product then stops and joins ALL producers (including loader, UI/display
  * and L2 workers), drains outstanding reads and only then calls destroy to
- * reap SYSTEM handles and free Host. Keep module contexts alive throughout. */
+ * reap SYSTEM handles. Flush module pools and release backing tickets
+ * before freeing the ledger. Keep module contexts alive throughout. */
 void         cart_host_shutdown(cart_host_t *host);
 void         cart_host_destroy(cart_host_t *host);
 

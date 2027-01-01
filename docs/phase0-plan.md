@@ -2,9 +2,9 @@
 
 > **目标**：在不引入 RV32IM 虚拟机解释器的前提下，先把 **CartOS Core（`libcartos.a`）**、**核心生命周期与异步安全不变量**、**最小服务 ABI v0.1**、**macOS / Linux 双模式原生宿主**以及 **ESP32-S31（`470`）参考真机闭环**全部跑通并建立可重复回归测试体系，为 Phase 1 零业务改动切换 RV32IM VM 奠定可靠基石。
 >
-> **参考规范**：[架构与详细设计（v0.4）](design.md) · [宿主核心头文件](../core/include/cart_host.h) · [R1](2026-12-31-review-r1.md) · [R2](2026-12-31-review-r2.md)
+> **参考规范**：[架构与详细设计（v0.5）](design.md) · [宿主核心头文件](../core/include/cart_host.h) · [R1](2026-12-31-review-r1.md) · [R2](2026-12-31-review-r2.md)
 
-**当前可运行**的 [头文件与规则检查](../tools/check_headers.sh) 覆盖结构布局、预算模型、加载引用、时限、首项诊断和失败通知、普通事件轮转和 Surface 边界。下列 T01–T17 是各里程碑还须在实际实现上通过的集成回归，不能用规则测试代替。
+**当前可运行**的 [头文件与规则检查](../tools/check_headers.sh) 覆盖结构布局、预算模型、加载引用、时限、首项诊断和失败通知、普通事件轮转、Surface 边界及[资源账本](../tests/test_memory.c)。内核本身只用 C11，原生并发测试用 pthread 实现 HAL 锁。T01–T17 与 [T18–T24](#61-资源账户回归) 是各里程碑的验收要求。当前账本可以独立测试，宿主、服务和真机集成尚待实现。
 
 ---
 
@@ -14,10 +14,10 @@
 
 | 里程碑 | 阶段名 | 核心产出 | 外部依赖 | 退出门禁 |
 |---|---|---|---|---|
-| **M1** | **Phase 0a：无头纯内核** | `core/`（`libcartos.a`）+ `mock_runner` + `mock_loader` + 全离线内核测试 | **零外部依赖**（仅标准 C11） | 14 组核心单测全绿（含 R1、R2、独立 ASan/UBSan 与 TSan 构建、栈及 Core 分配预算） |
-| **M2** | **Phase 0b-1：ABI + 静态执行器 + Profile** | `abi/`（`ui.tree/audio/reader/catalog` v1）+ `native_runner` + `static_loader` + `profiles/` + 无头测试替身 | 仅标准 C11 + CMake | 无头闭环跑通、依赖边界 CI 门禁生效、多实现/版本不兼容全测通 |
-| **M3** | **Phase 0b-2：桌面原生宿主（macOS / Linux）** | `ports/posix_sdl` + `modules/{ui_lvgl,mod_ibreader,mod_audio}` + `hosts/desktop` + 3 个参考卡带 | POSIX、SDL2、LVGL、`ibreader`、`inkbook` | `--launcher` 与 `--app` 双模式验收通过、切卡带音频不断音 |
-| **M4** | **Phase 0c：ESP32-S31 (`470`) 真机闭环** | `ports/esp32_470` + `hosts/esp32_470_ref` | ESP-IDF 6.1、`eink_bsp`（外部只读） | 真机连切 100 次 RAM/PSRAM 零净增、I4/I1 零拷贝翻页、后台播音稳定 |
+| **M1** | **Phase 0a：无头纯内核** | `core/`（`libcartos.a`）+ `mock_runner` + `mock_loader` + 全离线内核测试 | **零外部依赖**（仅标准 C11） | T01–T14 和 T18–T21 通过（含 R1、R2、独立 ASan/UBSan 与 TSan 构建、栈及 Core 分配预算） |
+| **M2** | **Phase 0b-1：ABI + 静态执行器 + Profile** | `abi/`（`ui.tree/audio/reader/catalog` v1）+ `native_runner` + `static_loader` + `profiles/` + 无头测试替身 | 仅标准 C11 + CMake | T15、T22 无头闭环，含版本、配额和依赖边界检查 |
+| **M3** | **Phase 0b-2：桌面原生宿主（macOS / Linux）** | `ports/posix_sdl` + `modules/{ui_lvgl,mod_ibreader,mod_audio}` + `hosts/desktop` + 3 个参考卡带 | POSIX、SDL2、LVGL、`ibreader`、`inkbook` | `--launcher` 与 `--app` 双模式及 T16、T23 通过，切卡带音频不断音 |
+| **M4** | **Phase 0c：ESP32-S31 (`470`) 真机闭环** | `ports/esp32_470` + `hosts/esp32_470_ref` | ESP-IDF 6.1、`eink_bsp`（外部只读） | T17、T24 通过，连切 100 次 RAM/PSRAM 零净增、I4/I1 零拷贝翻页、后台播音稳定 |
 
 ---
 
@@ -30,9 +30,11 @@ cartos/
 ├── CMakeLists.txt                   # 支持 -DCARTOS_BUILD_CORE_ONLY=ON 零依赖独立构建
 ├── core/
 │   ├── CMakeLists.txt               # 产出静态库 cartos_core (libcartos.a)，仅暴露 core/include
-│   ├── include/cart_host.h          # 唯一公开头文件（v0.4）
+│   ├── include/cart_host.h          # 唯一公开头文件（v0.5）
 │   └── src/
 │       ├── cart_rules.h             # 已有私有规则，主循环复用加载引用、计时、诊断与派发逻辑
+│       ├── cart_mem_internal.h      # 已有定容账本与生命周期内部接口
+│       ├── cart_mem.c               # 已有静态授予计算、账户激活、票据与统计
 │       ├── cart_internal.h          # 内部数据结构、锁原语宏与模块间声明（不对外暴露）
 │       ├── cart_handle.c            # 代际句柄表（gen16|slot16，APP/SYSTEM 作用域与批量回收）
 │       ├── cart_event.c             # 线程安全环形事件队列 + 四元组 Coalescing + 代际过滤
@@ -47,6 +49,7 @@ cartos/
 └── tests/
     ├── test_contracts.c             # ABI 与 ILP32 容量模型
     ├── test_rules.c                 # 不依赖完整内核的规则回归
+    ├── test_memory.c                # 已有独立账本与并发预留回归
     └── test_core.c                  # 14 组全离线内核回归测试（含可控时钟与多线程压测）
 ```
 
@@ -56,12 +59,13 @@ cartos/
 
 | 子结构 | 线程所有权 | 同步方式 | 关键不变量 |
 |---|---|---|---|
-| `services[]`（最大 32 槽） | 启动配置 & 主线程读写 | 仅启动与主线程修改 | 借用描述符到 destroy，允许同 `name` 不同 `version` 共存；拒绝重复 `(name, version)` |
+| `services[]`（最大 32 槽） | 主线程装配后只读 | 启动 Worker 前冻结 | ID 从 1 开始，按 id - 1 索引。借用描述符、策略和上下文到 destroy 返回，允许同 `name` 不同 `version` 共存；拒绝重复 `(name, version)` |
 | `handles[]`（默认 256 槽） | **主线程独占创建/读取** | `CART_SCOPE_APP` 严禁跨线程创建 | 槽位代际 `gen` 16 位回绕时跳过 `0`；`reap_app()` 批量提取并调用 `dtor` |
 | `event_queue`（默认 64 槽） | 主线程消费 / 多线程 `post` | `sys.lock_fn` 短临界区 | Coalescing 键为 `(type, source_svc_id, target_app_gen, coalesce_key)`；入队前校验 `target_app_gen` 与 `shutting_down` |
 | `async_slots[]`（默认 16 槽） | 主线程预留与交付 / Worker 完成 | `sys.lock_fn` 短临界区 | **严禁在持锁期间调用 `resource.dtor()`**；所有过期/取消/失败析构一律先出锁再调用 |
-| `lifecycle` & `preflight` | **主线程独占** | 无锁（单线程确定性） | 单候选共用宿主的 880 B 清单缓冲，ID 和参数按值保存。失败快照独立于 FIFO，加载引用只移动 |
-| `app_gen`（32 位单调） | 主线程递增 / 跨线程读 | 递增与读均在 `sys.lock_fn` 内 | 永不为 `0`（`0` 保留给 `CART_APP_GEN_SYSTEM`）；先标记旧代际不再接收事件，`runner.load` 成功后递增并激活 |
+| `lifecycle` & `preflight` | **主线程独占** | 无锁（单线程确定性） | 单候选共用宿主的 888 B 清单缓冲，ID 和参数按值保存。失败快照独立于 FIFO，加载引用只移动 |
+| `app_gen`（32 位单调） | 主线程递增 / 跨线程读 | 递增与读均在 `sys.lock_fn` 内 | 永不为 `0`（`0` 保留给 `CART_APP_GEN_SYSTEM`）；先标记旧代际不再接收事件，`runner.load` 成功且账户准入后递增并激活，不回绕 |
+| `cart_mem_ledger_t` | 主线程激活和关闭，服务线程预留、提交、归还 | 与代际共用 `sys.lock_fn` | 64 个槽，RV32 共 1,616 B。仅 `_locked` 函数由持锁调用方使用，公开票据 API 内部加锁。锁外分配和析构 |
 
 ### 2.3 `cart_host_pump()` 单拍核心逻辑检查点
 
@@ -71,6 +75,14 @@ cartos/
 4. **唯一持有者与回落。** 按设计 §5.2 从 `candidate_pf → pending_switch → loading → active` 移交。进入暂停前退出、故障或停机须撤销所有非活跃目标。正常退出走 home，故障走 fallback，停机无后继。进入暂停后即使超限或故障也继续原切换，停机除外。未拿到正文时归还 NULL，拿到后归还原指针，成功装载的镜像先 unload。
 5. **先封闭旧代际再卸载。** `on_app_unload` 解绑 UI、撤销排队任务并请求在途任务停止。清通知和旧切片、摘下异步资源并锁外析构、回收 APP 句柄、卸载和归还镜像、过滤旧 FIFO。输入引用存活到实际读完。停机由产品入口在 destroy 前完成生产者的 join。
 6. **量化内存。** M1 用实际私有类型替换 `tests/test_contracts.c` 的规划槽模型。记录 HAL 分配净额、峰值及各表高水位，RV32 默认配置下 Core 自有 RAM 目标 ≤ 20 KiB。建核失败逐点注入，确保已分配内存全部回滚。完成初始化后禁止按事件、预检或切换临时扩表。
+
+#### M1 账本接入
+
+- 在 `cart_host` 内原位清零一份 `cart_mem_ledger_t`，引用宿主的配置副本和 32 项服务指针表。实现 `cart_host_memory`，将已有 [cart_mem.c](../core/src/cart_mem.c) 链入 Core。注册时保留 Profile 赋予的服务限制，启动工作线程后不能修改策略。
+- 按设计 §3.6 的结构校验和诊断顺序接入 `cart_mem_plan`。资源字段非法时提前结束，额度不足在 RAM 和镜像检查之后报告。复用 `cart_report_issue` 保留首项并遍历全部问题。预检不写账本。候选通过时将 `resources` 的 8 B 值随加载引用一起移交，禁止持有清单临时指针。
+- `runner.load` 成功后，在发布新代际的同一临界区执行 `cart_mem_activate_locked`。授予成功才发 `START(arg0 = grant_bytes)`，payload 不变。若旧代际占用使最低额度暂不可用，锁外 unload 和归还镜像，按加载失败回落或结束，不向已退出的前台发失败事件。
+- 服务入口按值接收账户。异步路径先占完成槽，再由服务为输入副本、临时空间及输出分别预留，成功后才能入队。任一步失败都要退还此前取得的票据、引用和完成槽。旧代际关闭时同锁执行 `cart_mem_retire_locked`，停机传 true 并阻止各池继续预留。仅在最后一个引用释放底层对象时退账。
+- M1 验收同时包括下表和 §6.1 的 T18–T21。记录 `cart_mem_snapshot` 及 HAL 的物理分配统计，分别核对预留峰值和实际占用。
 
 ### 2.4 M1 必过 14 组单元测试（`tests/test_core.c`）
 
@@ -104,12 +116,14 @@ cartos/
    - `abi/include/cart_reader_v1.h`：`reader` v1 操作码、排版样式参数、分页位置与目录分片协议。
    - `abi/include/cart_catalog_v1.h` 和只读 `modules/mod_catalog`，实现设计 §6.5 的 `LIST(offset, limit)`，配套 Launcher 客户端桩。
    - 按设计 §6.1 固定 Surface 契约。`cart_surface_valid` 校验行距、容量与引用回调，I1 高位在前、I4 偶数 x 在高半字节，零表示黑。M2 提供带填充和边界哨兵的像素夹具，M3 复用。
+   - `catalog.v1` 返回静态授予值与降级标记。SDK 从 START 的 `arg0` 读取实际额度并保留原 payload，支持 `CART_ERR_QUOTA`，不暴露账本、账户 ID 或原生票据。
    - `abi/include/cart_guest.h`：面向卡带开发者的统一入口（Phase 0 `native_runner` 经线程局部或上下文指针转发到 `cart_guest_ops_t`，Phase 1 改为 RV32IM `ecall` 桩，**卡带源码零改动**）。
 2. **`runtime/native/` 与 `runtime/static_loader/`**：
    - `native_runner`：通过 `cart_native_app_entry_t` 注册受信任 C 卡带，支持协同多拍状态机，直接调用 `cart_guest_ops_t`。
    - `static_loader`：从与目录服务共用的静态应用表（注册 ID、展示名、清单、入口）提供 `cart_manifest_t`（`is_xip = true`）与入口描述符，完全符合两段式 `cart_app_loader_t` 接口。
 3. **`profiles/`**：
    - 提供 `Minimal`、`Standard`、`Reader`、`Audio`、`Desktop` 五份构建预设与模块注册辅助函数。采用参考 Launcher 时额外注册 `catalog.v1`，无头 CI 用测试替身覆盖后续阶段服务。
+   - 每份配置显式生成 `cart_mem_profile_t` 和各注册项的 `cart_mem_policy_t`。新池与子限额为 0 表示禁用该项，服务子限额要完全服从 APP 总额时填 `UINT32_MAX`。移植旧配置时逐服务核对。静态 Manifest 生成器按设计 §3.7 解析字节数，缺失补 0，拒绝非法数值与矛盾声明。
 4. **`sdk/`**：
    - `sdk/ui_builder/`：轻量声明式 Patch 组装辅助（自动分配稳定 `node_id`、批量提交）。
    - `sdk/reader_ui/`：`libreader_ui_guest` 骨架（正文 `Canvas`、翻页手势、`BookSettingsSheet`、虚拟化目录抽屉）。
@@ -136,13 +150,16 @@ cartos/
    - 维护带稳定 `node_id` 的 Retained LVGL 控件表，实现首批 12 个基础控件。
    - 实现虚拟化 `ListView`（仅构建当前可见页 6~10 行，缺数据时回投 `LIST_REQUEST_RANGE`）。
    - `Canvas` 校验 Surface 并持有独立引用，I1/I4 使用无调色板的专用直绘路径，读取 `cart_refresh_hint_t`。禁止把裸像素直接作为标准索引图像。换页和卸载先解绑，最后一次绘制或异步读取结束才释放。
+   - 控件树使用按 APP 归账的有界内存池。来自 reader 的页面只保留引用，独立 UI 图片另计。共享字体使用有容量上限和淘汰策略的 SYSTEM 池。
    - `on_app_unload` 销毁当前根 Screen 下全部控件并重置节点表。
 3. **`modules/mod_ibreader/`（实现 `reader` v1）**：
    - 以只读 CMake 路径/子模块依赖外部 `PseudoPower/ibreader` 与 `PseudoPower/inkbook`。
    - 独立后台渲染 Worker 线程：渲染出 `I1/I4/L8` 缓冲后封装为 `cart_async_resource_t`，经 `cart_complete_async` 原子移交宿主；入队前复制参数并持有文档，`on_app_unload` 取消排队任务，运行中的任务自行归还输入，卸载不阻塞。
+   - 为文档、排版和像素接入分配器适配或整块预留的专属池，按实际 stride 与对齐核算。票据跟随结果直到最后一次显示读取。额度不足优先取消预取，保留当前页。
    - 同步提供无头伪渲染替身 `mod_reader_stub` 供 CI 在无 `ibreader` 环境下测试兼容性。
 4. **`modules/mod_audio/`（实现 `audio` v1）**：
    - `CART_SCOPE_SYSTEM` 后台音频线程（桌面版采用 SDL 音频或独立模拟解码线程），以非零 `coalesce_key` 按 ≤ 1 Hz 推播放进度，切卡带不断音；支持安全 `stop + join` 供宿主两段停机调用。
+   - 仅跨应用播放链路允许申请 BACKGROUND 额度，音乐 APP 的 UI、封面和临时数据仍归 APP。停止播放或停机后归还后台票据。
 5. **`hosts/desktop/`（`cartos-host`）**：
    - 完整支持 `--launcher`（整机模式）、`--app <id>`（单应用模式，校验拒绝跨应用切换与准确退出码）、`--headless-replay <script>`（无头确定性录制回放）以及诊断命令 `services` / `inspect` / `check`。
 6. **首批 3 个参考卡带（`apps/`）**：
@@ -164,6 +181,7 @@ cartos/
 
 1. **`ports/esp32_470/`**：
    - ESP-IDF 6.1 组件配置（`idf_component.yml`）。按设计 §5.1 区分片内与 PSRAM 分配，使用 `esp_timer_get_time()`、FreeRTOS Mutex 与任务通知唤醒实现 `cart_sys_hal_t`。
+   - 按内部 SRAM 与 PSRAM 分开校验固定基线、各动态池、Guest 槽和恢复预留。恢复内存先分配并与普通池隔离，静态授予不依赖瞬时堆余量。
    - 适配 `eink_bsp` 显示（EPDiy + `EpdContentPolicy` 将 `cart_refresh_hint_t` 映射为 A2/DU、GC16/GL16、全刷）、FT6336U 触控、TCA9555 实体键、震动马达与 I2S 音频。
    - **严格保持单向依赖**：`hosts/esp32_470_ref`（及未来 `eink-firmware` 产品入口）依赖 `CartOS` 和 `eink_bsp`，`core/` 与通用 `modules/` 绝不反向引用板级头文件。
 2. **真机稳定性验收**：
@@ -184,6 +202,20 @@ cartos/
 
 ## 6. 统一构建与 CI 检查标准
 
+### 6.1 资源账户回归
+
+| 编号 | 里程碑与用例 | 验收条件 |
+|---|---|---|
+| T18 | M1 `test_profile` | WeRead 最低 1.5 MiB、期望 3 MiB。cap 为 1 MiB 时检查原因码及 expected/actual，1.5 MiB 通过并降级，6 MiB 仍只授予 3 MiB。覆盖单应用上限、总池上限、零值和期望低于最低值。预检不扣账 |
+| T19 | M1 `test_accounting`、`test_capacity_and_overflow` | 分别击中单服务和跨服务总额。检查恰好满额、超 1 B、部分提交、超额提交、回滚、重复提交或归还、旧票据与复用槽、整数上界及 64 槽耗尽。物理分配失败与额度拒绝返回不同错误，完成槽可复用 |
+| T20 | M1 `test_concurrent_reservation` | 8 个线程向 100 B 额度各申请 40 B，全部结束前不退账。恰好 2 个成功，峰值 80 B。再在宿主的入队前后注入失败，检查引用、票据和完成槽全部归还，TSan 无竞争 |
+| T21 | M1 `test_draining`、`test_independent_pools` | 100 B 池中 A 预留 60 B、提交 10 B 后退场。B 最低 31 B 时 BUSY 且不发 START，最低 30 B 时授予 30 B。A 不能新增预留，迟到提交与归还不影响 B。拒绝越权使用 SYSTEM/BACKGROUND。停机后各池只能清偿，join 和析构后零占用 |
+| T22 | M2 无头 Profile 与 Manifest | 同一清单走目录、CLI 检查逻辑和启动，静态结果一致，低于最低额度时保留前台。校验缺省字段、负数、非整数、越界与降级。向 START 传 64 B 参数，验证原值完整且 arg0 为实际授予值。卸载后准入失败按 T09/T12 回落，不能持久禁用目标 |
+| T23 | M3 共享资源 | 扩展 `test_shared_surface` 到实际 reader、UI 与显示回调。共享页面只记原 APP 一次，最后一次读取后退账。共享字体、后台音频切换后保留，私有缓存和工作区释放。模拟第三方分配失败，禁止绕过额度回退普通堆 |
+| T24 | M4 低内存恢复 | 联合 T17 连切 100 次，核对账本、模块池与物理堆分配记录，旧代际不累积。分别耗尽 APP 字节、票据和连续空间，检验取消预取、保留当前页与失败回落。内置 Launcher 无法启动时，验证独立预留的原生恢复界面仍可运行 |
+
+### 6.2 构建与检查
+
 以下命令按里程碑启用。当前仅第一条脚本可直接运行。M1 负责维护该脚本并交付 Core 构建、线程测试和 CMake 选项。M2 再交付边界脚本与独立无头集成目标。测试目标由 CTest 注册，空测试集视为失败。
 
 ```sh
@@ -196,20 +228,20 @@ cmake -S . -B build-core -DCARTOS_BUILD_CORE_ONLY=ON -DCMAKE_BUILD_TYPE=Release 
 cmake --build build-core -j
 ctest --test-dir build-core --no-tests=error --output-on-failure
 
-# M1，ASan + UBSan 与 TSan 各用独立构建目录，两个构建都包含 T14
+# M1，ASan + UBSan 与 TSan 各用独立构建目录，两个构建都包含 T14、T18–T21
 for san in address-undefined thread; do
     cmake -S . -B "build-$san" -DCARTOS_BUILD_CORE_ONLY=ON -DCARTOS_SANITIZER="$san"
     cmake --build "build-$san" -j
     ctest --test-dir "build-$san" --no-tests=error --output-on-failure
 done
 
-# M2，无 SDL/LVGL 环境，T15 与 T16 的原始行夹具
+# M2，无 SDL/LVGL 环境，T15、T22 与 T16 的原始行夹具
 ./tools/check_boundaries.sh
 cmake -S . -B build-headless -DCARTOS_BUILD_HEADLESS=ON
 cmake --build build-headless -j
 ctest --test-dir build-headless --no-tests=error --output-on-failure
 
-# M3，两个原生启动模式与 T16 真实绘制。M4 另提交 T17 真机记录
+# M3，两个原生启动模式与 T16、T23 真实模块。M4 另提交 T17、T24 真机记录
 cmake -S . -B build-desktop -DCARTOS_SANITIZER=address-undefined
 cmake --build build-desktop -j
 ctest --test-dir build-desktop --no-tests=error --output-on-failure
