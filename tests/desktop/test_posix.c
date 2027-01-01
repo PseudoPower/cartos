@@ -67,7 +67,7 @@ static void test_worker(void)
 
 static void put(const char *dir, const char *name, const char *text)
 {
-    char path[512];
+    char path[256];
     assert(snprintf(path, sizeof(path), "%s/%s", dir, name) < (int)sizeof(path));
     FILE *f = fopen(path, "wb");
     assert(f && fwrite(text, 1u, strlen(text), f) == strlen(text) && fclose(f) == 0);

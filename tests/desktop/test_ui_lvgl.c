@@ -1,0 +1,638 @@
+/* T16 on real LVGL: pixels, page lifetime, atomic batches, memory estimates,
+ * touch and lists. */
+#include "apps/app_echo.h"
+#include "cart_profile.h"
+#include "cart_soft_panel.h"
+#include "cart_ui_lvgl.h"
+#include "pixel_fixture.h"
+#include "stub_reader.h"
+
+#include <stdio.h>
+
+static const cart_manifest_t m_home = {.id = "home", .abi_ver = 1u, .arch = CART_ARCH_NATIVE,
+    .ram_bytes = 1024u, .req_count = 1u, .requires_svc = {{"probe", 1u}}};
+static const cart_manifest_t m_b = {.id = "b", .abi_ver = 1u, .arch = CART_ARCH_NATIVE,
+    .ram_bytes = 1024u, .req_count = 1u, .requires_svc = {{"probe", 1u}}};
+static const cart_static_app_t apps[] = {
+    {"home", "Home", &m_home, &app_echo, true}, {"b", "B", &m_b, &app_echo, true}
+};
+static const cart_registry_t reg = {apps, 2u};
+
+#define W 480
+#define H 800
+
+static hl_env_t          env;
+static hl_probe_t        probe;
+static cart_soft_panel_t panel;
+static cart_ui_lvgl_t   *ui;
+static cart_service_t    svc;
+static stub_reader_t     reader;
+static uint16_t          ui_id, reader_id;
+static uint8_t           buf[CART_UI_BATCH_MAX];
+static cart_wr_t         w;
+
+static void boot(cart_pixel_fmt_t fmt)
+{
+    hl_init(&env, &reg, "home", "home");
+    hl_create(&env);
+    hl_probe_init(&probe);
+    hl_register(&env, &probe.svc, NULL);
+    assert(cart_soft_panel_init(&panel, W, H, fmt) == CART_OK);
+    const cart_ui_lvgl_cfg_t cfg = {
+        .sys = env.cfg.sys,
+        .panel = cart_soft_panel_interface(&panel, 220u, CART_UI_CAP_GRAY | CART_UI_CAP_TOUCH)
+    };
+    assert(cart_ui_lvgl_create(&cfg, &ui) == CART_OK);
+    cart_ui_lvgl_t *second = NULL;
+    assert(cart_ui_lvgl_create(&cfg, &second) == CART_ERR_BUSY && !second);
+    svc = cart_ui_lvgl_service(ui);
+    svc.memory.max_app_bytes = 512u * KIB;
+    hl_register(&env, &svc, &ui_id);
+    stub_reader_init(&reader, &env, 1u);
+    hl_register(&env, &reader.svc, &reader_id);
+    hl_start(&env, "home");
+}
+
+static uint32_t freed(void) { return atomic_load(&reader.pages_freed); }
+
+static void finish(void)
+{
+    cart_host_shutdown(env.host);
+    cart_ui_lvgl_stats_t st;
+    cart_ui_lvgl_stats(ui, &st);
+    if (st.app_bytes != 0u) (void)fprintf(stderr, "%zu B left behind\n", st.app_bytes);
+    assert(st.nodes == 0u && st.app_bytes == 0u && st.app_estimate == 0u);
+    cart_ui_lvgl_destroy(ui);
+    hl_finish(&env);
+    stub_reader_deinit(&reader);
+    cart_soft_panel_deinit(&panel);
+}
+
+static void begin(void) { w = cart_wr_init(buf, sizeof(buf)); }
+static void text(uint32_t id, cart_ui_prop_t prop, const char *s) { cart_ui_put_text(&w, id, prop, s, strlen(s)); }
+
+static cart_err_t send(void)
+{
+    cart_ui_put_commit(&w, CART_REFRESH_AUTO);
+    assert(!w.bad);
+    const cart_mem_account_t account = {cart_host_app_gen(env.host), ui_id, CART_MEM_APP};
+    const cart_err_t err = svc.call_sync(svc.ctx, env.host, account, CART_UI_OP_APPLY_BATCH, buf, w.len, NULL, NULL);
+    cart_ui_lvgl_stats_t st;
+    cart_ui_lvgl_stats(ui, &st);
+    if (st.app_bytes > st.app_estimate) {
+        (void)fprintf(stderr, "%u nodes take %zu, estimated %zu\n", st.nodes, st.app_bytes, st.app_estimate);
+        assert(false);
+    }
+    return err;
+}
+
+static cart_err_t size_of(uint32_t id, uint16_t *out_w, uint16_t *out_h)
+{
+    uint8_t req[4], resp[4];
+    cart_wr_t q = cart_wr_init(req, sizeof(req));
+    cart_wr_u32(&q, id);
+    size_t len = sizeof(resp);
+    const cart_mem_account_t account = {cart_host_app_gen(env.host), ui_id, CART_MEM_APP};
+    const cart_err_t err = svc.call_sync(svc.ctx, env.host, account, CART_UI_OP_GET_SIZE, req, 4u, resp, &len);
+    if (err == CART_OK) assert(cart_ui_size_decode(resp, len, out_w, out_h));
+    return err;
+}
+
+static cart_handle_t new_page(cart_pixel_fmt_t fmt, const cart_surface_desc_t **out)
+{
+    cart_mem_ticket_t t;
+    const cart_mem_account_t account = {cart_host_app_gen(env.host), reader_id, CART_MEM_APP};
+    const size_t bytes = stub_reader_page_bytes();
+    assert(cart_mem_reserve(cart_host_memory(env.host), account, bytes, &t) == CART_OK);
+    assert(cart_mem_commit(cart_host_memory(env.host), t, bytes) == CART_OK);
+    cart_surface_desc_t *s = stub_reader_page(&reader, fmt, CART_REFRESH_QUALITY, t);
+    assert(s);
+    const cart_handle_t h = cart_handle_create(env.host, CART_TYPE_SURFACE, CART_SCOPE_APP, s,
+                                               stub_reader_page_dtor, NULL);
+    assert(h != CART_HANDLE_INVALID);
+    *out = s;
+    return h;
+}
+
+/* Screen 1 > Canvas 2 */
+static void canvas_tree(void)
+{
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_CANVAS, 1u);
+    assert(send() == CART_OK);
+}
+
+static cart_err_t show(cart_handle_t h)
+{
+    begin();
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_SURFACE, h);
+    return send();
+}
+
+/* The fixture at the top left and white everywhere else. */
+static void expect_fixture(cart_pixel_fmt_t fmt)
+{
+    for (uint32_t y = 0u; y < 40u; ++y) {
+        for (uint32_t x = 0u; x < 40u; ++x) {
+            uint32_t want = 255u;
+            if (y < FIXTURE_HEIGHT && x < fixture_width(fmt)) {
+                const char c = fmt == CART_PIX_I1 ? fixture_i1[y][x] : fixture_i4[y][x];
+                want = fmt == CART_PIX_I1 ? (c == '1' ? 255u : 0u)
+                                          : (uint32_t)(strchr("0123456789ABCDEF", c) - "0123456789ABCDEF") * 17u;
+            }
+            assert(cart_soft_panel_grey(&panel, x, y) == want);
+        }
+    }
+}
+
+static void test_pixels(void)
+{
+    static const cart_pixel_fmt_t shown[] = {CART_PIX_I1, CART_PIX_I4};
+    static const cart_pixel_fmt_t panels[] = {CART_PIX_L8, CART_PIX_I4};
+    for (uint32_t p = 0u; p < 2u; ++p) {
+        boot(panels[p]);
+        canvas_tree();
+        for (uint32_t i = 0u; i < 2u; ++i) {
+            const cart_surface_desc_t *s;
+            const cart_handle_t h = new_page(shown[i], &s);
+            assert(show(h) == CART_OK);
+            const uint32_t frames = panel.frames;
+            assert(cart_ui_lvgl_tick(ui) == CART_UI_LVGL_IDLE);
+            assert(panel.frames == frames + 1u);
+            expect_fixture(shown[i]);
+            (void)cart_ui_lvgl_tick(ui);
+            assert(panel.frames == frames + 1u); /* nothing changed, nothing drawn */
+        }
+        finish();
+    }
+
+    /* A page larger than the conversion buffer, with a stride of its own. */
+    enum { PW = W, PH = H, PS = W + 7 };
+    static uint8_t big[PS * PH];
+    for (uint32_t i = 0u; i < sizeof(big); ++i) big[i] = (uint8_t)(i % PS < PW ? (i % PS * 7u + i / PS * 13u) : 0xEEu);
+    static cart_surface_desc_t page = {.width = PW, .height = PH, .stride = PS, .fmt = CART_PIX_L8, .pixels = big,
+                                       .pixel_bytes = sizeof(big)};
+    boot(CART_PIX_L8);
+    canvas_tree();
+    assert(show(cart_handle_create(env.host, CART_TYPE_SURFACE, CART_SCOPE_APP, &page, NULL, NULL)) == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    for (uint32_t y = 0u; y < PH; ++y) {
+        for (uint32_t x = 0u; x < PW; ++x) assert(cart_soft_panel_grey(&panel, x, y) == big[y * PS + x]);
+    }
+    finish();
+}
+
+static void test_lifetime(void)
+{
+    boot(CART_PIX_L8);
+    canvas_tree();
+    const cart_surface_desc_t *a, *b;
+    const cart_handle_t ha = new_page(CART_PIX_I4, &a), hb = new_page(CART_PIX_I1, &b);
+    assert(show(ha) == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    a->retain(a); /* a slow reader */
+    assert(show(hb) == CART_OK);
+    assert(cart_handle_release(env.host, ha) == CART_OK);
+    assert(freed() == 0u && fixture_matches(a));
+    (void)cart_ui_lvgl_tick(ui);
+    expect_fixture(CART_PIX_I1);
+
+    b->retain(b);
+    const uint32_t frames = panel.frames;
+    hl_post(&env, CART_EV_KEY, ECHO_LAUNCH_B, 0);
+    (void)hl_settle(&env);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(panel.frames == frames); /* the last picture stays until b draws */
+    assert(freed() == 0u && fixture_matches(a) && fixture_matches(b));
+    cart_mem_stats_t st;
+    assert(cart_mem_snapshot(cart_host_memory(env.host), &st) == CART_OK);
+    assert(st.active.committed_bytes == 0u);
+    assert(st.app_pool.committed_bytes == 2u * stub_reader_page_bytes()); /* widgets are gone, pages pinned */
+    a->release(a);
+    assert(freed() == 1u);
+    b->release(b);
+    assert(freed() == 2u);
+    canvas_tree();
+    (void)cart_ui_lvgl_tick(ui);
+    assert(panel.frames == frames + 1u && cart_soft_panel_grey(&panel, 0u, 0u) == 255u);
+    finish();
+    assert(freed() == 2u);
+}
+
+static void test_batches_are_atomic(void)
+{
+    static uint8_t before[W * H];
+    boot(CART_PIX_L8);
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_CANVAS, 1u);
+    cart_ui_put_create(&w, 3u, CART_UI_COLUMN, 1u);
+    cart_ui_put_create(&w, 4u, CART_UI_ROW, 3u);
+    cart_ui_put_create(&w, 5u, CART_UI_TEXT, 4u);
+    cart_ui_put_create(&w, 6u, CART_UI_IMAGE, 3u);
+    text(5u, CART_UI_PROP_TEXT, "before");
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    memcpy(before, panel.pixels, sizeof(before));
+    const cart_surface_desc_t *page;
+    const cart_handle_t h = new_page(CART_PIX_I1, &page);
+    static cart_blob_desc_t blob = {fixture_rows, 6u};
+    const cart_handle_t hb = cart_handle_create(env.host, CART_TYPE_BLOB, CART_SCOPE_APP, &blob, NULL, NULL);
+    static cart_surface_desc_t bad = {.width = 9u, .height = 2u, .stride = 1u, .fmt = CART_PIX_I1,
+                                      .pixels = fixture_rows, .pixel_bytes = FIXTURE_BYTES};
+    const cart_handle_t hbad = cart_handle_create(env.host, CART_TYPE_SURFACE, CART_SCOPE_APP, &bad, NULL, NULL);
+    cart_ui_lvgl_stats_t was, now;
+    cart_ui_lvgl_stats(ui, &was);
+
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        begin();
+        text(5u, CART_UI_PROP_TEXT, "after"); /* valid, must not stick */
+        cart_ui_put_value(&w, 2u, CART_UI_PROP_SURFACE, h);
+        cart_ui_put_remove(&w, 4u);
+        cart_err_t want = CART_ERR_INVALID;
+        switch (i) {
+        case 0: cart_ui_put_create(&w, 3u, CART_UI_ROW, 1u); break;
+        case 1: cart_ui_put_create(&w, 9u, CART_UI_SCREEN, 0u); break;
+        case 2: cart_ui_put_create(&w, 9u, CART_UI_TEXT, 2u); break;
+        case 3: cart_ui_put_value(&w, 3u, CART_UI_PROP_SURFACE, h); break;
+        case 4: cart_ui_put_create(&w, 9u, CART_UI_ROW, 3u); cart_ui_put_move(&w, 3u, 9u, 0u); break;
+        case 5: cart_ui_put_move(&w, 1u, 3u, 0u); break;
+        case 6: cart_ui_put_head(&w, (cart_ui_cmd_op_t)99, 8u, 1u); break;
+        case 7: cart_ui_put_remove(&w, 77u); want = CART_ERR_NOT_FOUND; break;
+        case 8: cart_ui_put_create(&w, 9u, CART_UI_TEXT, 77u); want = CART_ERR_NOT_FOUND; break;
+        case 9: cart_ui_put_remove(&w, 5u); want = CART_ERR_NOT_FOUND; break;
+        case 10: cart_ui_put_move(&w, 3u, 77u, 0u); want = CART_ERR_NOT_FOUND; break;
+        case 11: cart_ui_put_value(&w, 2u, CART_UI_PROP_SURFACE, 12345u); want = CART_ERR_NOT_FOUND; break;
+        case 12: cart_ui_put_value(&w, 2u, CART_UI_PROP_SURFACE, hb); want = CART_ERR_NOT_FOUND; break;
+        case 13: cart_ui_put_value(&w, 2u, CART_UI_PROP_SURFACE, hbad); break;
+        case 14: cart_ui_put_value(&w, 6u, CART_UI_PROP_BLOB, hb); want = CART_ERR_VERSION; break; /* image.v1 */
+        default: /* more pills than anyone's memory */
+            cart_ui_put_create(&w, 9u, CART_UI_PILL_GROUP, 3u);
+            for (uint32_t k = 0u; k < 3u; ++k) {
+                static char many[1000];
+                memset(many, '\n', sizeof(many));
+                cart_ui_put_text(&w, 9u, CART_UI_PROP_OPTIONS, many, sizeof(many));
+            }
+            want = CART_ERR_QUOTA;
+            break;
+        }
+        assert(send() == want);
+        cart_ui_lvgl_stats(ui, &now);
+        assert(now.nodes == was.nodes && now.app_bytes == was.app_bytes && now.app_estimate == was.app_estimate);
+        assert(cart_ui_lvgl_find(ui, "before", NULL, NULL) && !cart_ui_lvgl_find(ui, "after", NULL, NULL));
+        (void)cart_ui_lvgl_tick(ui);
+        assert(memcmp(before, panel.pixels, sizeof(before)) == 0);
+    }
+    assert(freed() == 0u && cart_handle_release(env.host, h) == CART_OK);
+    assert(freed() == 1u); /* failed batches kept no reference */
+    finish();
+}
+
+/* No memory for an application's widgets: nothing appears, and the next try works. */
+static void test_quota(void)
+{
+    boot(CART_PIX_L8);
+    const cart_mem_account_t other = {cart_host_app_gen(env.host), reader_id, CART_MEM_APP};
+    cart_mem_ticket_t t;
+    assert(cart_mem_reserve(cart_host_memory(env.host), other, MIB - 64u * KIB, &t) == CART_OK);
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    assert(send() == CART_ERR_QUOTA);
+    cart_ui_lvgl_stats_t st;
+    cart_ui_lvgl_stats(ui, &st);
+    assert(st.nodes == 0u && st.app_bytes == 0u);
+    assert(cart_mem_release(cart_host_memory(env.host), t) == CART_OK);
+    canvas_tree();
+    cart_mem_stats_t m;
+    assert(cart_mem_snapshot(cart_host_memory(env.host), &m) == CART_OK);
+    assert(m.active.committed_bytes == CART_UI_LVGL_APP_BYTES);
+    finish();
+}
+
+/* Every kind, with everything set and much text, costs no more than estimated.
+ * send() compares after each batch. */
+static void test_estimates(void)
+{
+    static char lots[CART_UI_TEXT_MAX];
+    memset(lots, 'm', sizeof(lots));
+    for (uint32_t kind = CART_UI_TOP_BAR; kind <= CART_UI_LIST_VIEW; ++kind) {
+        boot(CART_PIX_L8);
+        begin();
+        cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+        cart_ui_put_create(&w, 2u, CART_UI_COLUMN, 1u);
+        cart_ui_put_create(&w, 3u, CART_UI_ROW, 1u);
+        assert(send() == CART_OK);
+        cart_err_t err = CART_OK;
+        uint32_t made = 0u;
+        for (uint32_t id = 10u; err == CART_OK; ++id) {
+            begin();
+            cart_ui_put_create(&w, id, (cart_ui_kind_t)kind, id % 2u ? 2u : 3u);
+            for (uint32_t p = CART_UI_PROP_TEXT; p <= CART_UI_PROP_STYLE; ++p) {
+                if (!cart_ui_prop_allowed(kind, p) || p == CART_UI_PROP_ITEM_INDEX || p == CART_UI_PROP_SURFACE ||
+                    p == CART_UI_PROP_BLOB) {
+                    continue;
+                }
+                if (p == CART_UI_PROP_OPTIONS) text(id, CART_UI_PROP_OPTIONS, "one\ntwo\nthree\n四");
+                else if (cart_ui_prop_is_text(p)) cart_ui_put_text(&w, id, (cart_ui_prop_t)p, lots, id % 5u * 200u);
+                else cart_ui_put_value(&w, id, (cart_ui_prop_t)p, 1u);
+            }
+            err = send();
+            if (err == CART_OK) ++made;
+            else assert(err == CART_ERR_QUOTA);
+        }
+        assert(made >= 20u); /* and the estimate leaves room for real screens */
+        (void)cart_ui_lvgl_tick(ui);
+        finish();
+    }
+}
+
+/* ---- Touch ---- */
+
+static uint32_t seen; /* events already checked */
+
+static void none(void)
+{
+    (void)hl_settle(&env);
+    assert(hl_probe_count(&probe, CART_EV_UI) == seen);
+}
+
+static cart_ui_event_t next(void)
+{
+    (void)hl_settle(&env);
+    const hl_report_t *r = hl_probe_find(&probe, CART_EV_UI, seen++);
+    assert(r);
+    cart_event_t ev = {.type = CART_EV_UI, .source_svc_id = ui_id, .payload_len = (uint16_t)(r->len - 8u)};
+    memcpy(&ev.arg0, r->data, 4u);
+    memcpy(&ev.arg1, r->data + 4, 4u);
+    memcpy(ev.payload, r->data + 8, ev.payload_len);
+    cart_ui_event_t e;
+    assert(cart_ui_event_decode(&ev, ui_id, &e));
+    return e;
+}
+
+static void expect(cart_ui_event_kind_t kind, uint32_t node, int32_t value)
+{
+    const cart_ui_event_t e = next();
+    assert(e.kind == kind && e.node_id == node && e.value == value);
+}
+
+static void tap(int32_t x, int32_t y)
+{
+    cart_ui_lvgl_pointer(ui, x, y, true);
+    cart_ui_lvgl_pointer(ui, x + 2, y - 1, true);
+    cart_ui_lvgl_pointer(ui, x + 2, y - 1, false);
+}
+
+static void tap_text(const char *s)
+{
+    int32_t x = 0, y = 0;
+    assert(cart_ui_lvgl_find(ui, s, &x, &y));
+    tap(x, y);
+}
+
+static void swipe(int32_t x0, int32_t y0, int32_t x1, int32_t y1)
+{
+    cart_ui_lvgl_pointer(ui, x0, y0, true);
+    cart_ui_lvgl_pointer(ui, (x0 + x1) / 2, (y0 + y1) / 2, true);
+    cart_ui_lvgl_pointer(ui, x1, y1, true);
+    cart_ui_lvgl_pointer(ui, x1, y1, false);
+}
+
+static void test_touch(void)
+{
+    boot(CART_PIX_I4);
+    seen = 0u;
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_TOP_BAR, 1u);
+    text(2u, CART_UI_PROP_TEXT, "Title");
+    cart_ui_put_create(&w, 3u, CART_UI_ROW_BTN, 1u);
+    text(3u, CART_UI_PROP_TEXT, "Open");
+    text(3u, CART_UI_PROP_DETAIL, "detail");
+    cart_ui_put_create(&w, 4u, CART_UI_SWITCH_ROW, 1u);
+    text(4u, CART_UI_PROP_TEXT, "Switch");
+    cart_ui_put_create(&w, 5u, CART_UI_PILL_GROUP, 1u);
+    text(5u, CART_UI_PROP_OPTIONS, "aa\nbb\ncc");
+    cart_ui_put_value(&w, 5u, CART_UI_PROP_VALUE, 1u);
+    cart_ui_put_create(&w, 6u, CART_UI_CANVAS, 1u);
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+
+    tap_text("Open");
+    expect(CART_UI_EV_CLICK, 3u, 0);
+    tap_text("detail");
+    expect(CART_UI_EV_CLICK, 3u, 0);
+    tap_text("Title");
+    none();
+    tap_text("Switch");
+    expect(CART_UI_EV_TOGGLE_CHANGED, 4u, 1);
+    tap_text("Switch");
+    expect(CART_UI_EV_TOGGLE_CHANGED, 4u, 0);
+    tap_text("cc");
+    expect(CART_UI_EV_PILL_SELECTED, 5u, 2);
+    tap_text("cc"); /* already chosen */
+    none();
+    tap_text("aa");
+    expect(CART_UI_EV_PILL_SELECTED, 5u, 0);
+
+    uint16_t cw = 0u, ch = 0u;
+    assert(size_of(6u, &cw, &ch) == CART_OK && cw == W && ch > 300u);
+    const int32_t y = H - ch / 2;
+    tap(20, y);
+    expect(CART_UI_EV_SWIPE_PAGE, 6u, -1);
+    tap(W - 20, y);
+    expect(CART_UI_EV_SWIPE_PAGE, 6u, 1);
+    tap(W / 2, y);
+    expect(CART_UI_EV_CLICK, 6u, 0);
+    swipe(300, y, 100, y + 20);
+    expect(CART_UI_EV_SWIPE_PAGE, 6u, 1);
+    swipe(100, y, 300, y);
+    expect(CART_UI_EV_SWIPE_PAGE, 6u, -1);
+    swipe(300, y, 290, y - 150); /* vertical */
+    none();
+    swipe(300, y, 270, y); /* neither a tap nor far enough */
+    none();
+    assert(cart_ui_lvgl_turn(ui, 1));
+    expect(CART_UI_EV_SWIPE_PAGE, 6u, 1);
+
+    /* Long press replaces the click. */
+    cart_ui_lvgl_pointer(ui, W / 2, y, true);
+    const uint32_t wait = cart_ui_lvgl_tick(ui);
+    assert(wait > 0u && wait <= 500u);
+    env.now_us += 1000u * wait;
+    (void)cart_ui_lvgl_tick(ui);
+    cart_ui_lvgl_pointer(ui, W / 2, y, false);
+    expect(CART_UI_EV_LONG_PRESS, 6u, 0);
+    none();
+
+    /* Disabled and removed nodes stay silent. */
+    begin();
+    cart_ui_put_value(&w, 3u, CART_UI_PROP_ENABLED, 0u);
+    assert(send() == CART_OK);
+    tap_text("Open");
+    none();
+    int32_t sx = 0, sy = 0;
+    assert(cart_ui_lvgl_find(ui, "Switch", &sx, &sy));
+    cart_ui_lvgl_pointer(ui, sx, sy, true);
+    begin();
+    cart_ui_put_remove(&w, 4u);
+    assert(send() == CART_OK);
+    cart_ui_lvgl_pointer(ui, sx, sy, false);
+    none();
+
+    /* A sheet takes every touch and key. Outside its panel it asks to go. */
+    begin();
+    cart_ui_put_create(&w, 20u, CART_UI_BOTTOM_SHEET, 1u);
+    text(20u, CART_UI_PROP_TEXT, "Sheet");
+    cart_ui_put_create(&w, 21u, CART_UI_ROW_BTN, 20u);
+    text(21u, CART_UI_PROP_TEXT, "Inside");
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(size_of(6u, &cw, &ch) == CART_OK && cw == W); /* floats, moves nothing */
+    tap_text("Inside");
+    expect(CART_UI_EV_CLICK, 21u, 0);
+    tap_text("Sheet");
+    none();
+    assert(!cart_ui_lvgl_turn(ui, 1));
+    tap(W / 2, 30);
+    expect(CART_UI_EV_SHEET_DISMISSED, 20u, 0);
+    begin();
+    cart_ui_put_remove(&w, 20u);
+    assert(send() == CART_OK);
+    assert(cart_ui_lvgl_turn(ui, -1));
+    expect(CART_UI_EV_SWIPE_PAGE, 6u, -1);
+
+    /* The host's notice covers it all. */
+    cart_ui_lvgl_notice(ui, "Stopped", "why");
+    (void)cart_ui_lvgl_tick(ui);
+    assert(cart_ui_lvgl_find(ui, "why", NULL, NULL) && !cart_ui_lvgl_find(ui, "Open", NULL, NULL));
+    tap(W / 2, y);
+    none();
+    cart_ui_lvgl_notice(ui, NULL, NULL);
+    assert(cart_ui_lvgl_find(ui, "aa", NULL, NULL));
+    finish();
+}
+
+static void rows(uint32_t from, uint32_t n)
+{
+    for (uint32_t i = from; i < from + n; ++i) {
+        char name[16];
+        (void)snprintf(name, sizeof(name), "item-%u.", i);
+        cart_ui_put_create(&w, 1000u + i, CART_UI_ROW_BTN, 2u);
+        cart_ui_put_value(&w, 1000u + i, CART_UI_PROP_ITEM_INDEX, i);
+        text(1000u + i, CART_UI_PROP_TEXT, name);
+    }
+}
+
+static void test_list(void)
+{
+    boot(CART_PIX_L8);
+    seen = 0u;
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_LIST_VIEW, 1u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_ITEM_COUNT, 23u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_PAGE_SIZE, 10u);
+    assert(send() == CART_OK);
+    cart_ui_event_t e = next();
+    assert(e.kind == CART_UI_EV_LIST_REQUEST_RANGE && e.node_id == 2u && e.start == 0u && e.count == 10u);
+    begin();
+    rows(0u, 10u);
+    assert(send() == CART_OK);
+    none(); /* asked once */
+    assert(cart_ui_lvgl_find(ui, "item-9.", NULL, NULL) && cart_ui_lvgl_find(ui, "1 / 3", NULL, NULL));
+
+    swipe(300, 300, 300, 100); /* starts on a row */
+    e = next();
+    assert(e.start == 10u && e.count == 10u);
+    assert(!cart_ui_lvgl_find(ui, "item-9.", NULL, NULL));
+    begin();
+    rows(10u, 10u);
+    assert(send() == CART_OK);
+    int32_t y10 = 0, y11 = 0;
+    assert(cart_ui_lvgl_find(ui, "item-10.", NULL, &y10) && cart_ui_lvgl_find(ui, "item-11.", NULL, &y11));
+    assert(y10 < y11);
+    tap_text("item-11.");
+    expect(CART_UI_EV_CLICK, 1011u, 0);
+    assert(cart_ui_lvgl_turn(ui, 1));
+    e = next();
+    assert(e.start == 20u && e.count == 3u);
+    assert(cart_ui_lvgl_turn(ui, 1)); /* already at the end */
+    none();
+
+    /* A queue without room: the request is repeated, and only the last one. */
+    const cart_event_t noise = {.type = CART_EV_KEY, .target_app_gen = cart_host_app_gen(env.host), .arg0 = 1u};
+    uint32_t stuffed = 0u;
+    while (cart_post_event(env.host, &noise) == CART_OK) ++stuffed;
+    assert(stuffed > 0u);
+    assert(cart_ui_lvgl_turn(ui, -1) && cart_ui_lvgl_turn(ui, -1));
+    assert(cart_ui_lvgl_tick(ui) != CART_UI_LVGL_IDLE);
+    none();
+    assert(cart_ui_lvgl_tick(ui) == CART_UI_LVGL_IDLE);
+    e = next();
+    assert(e.start == 0u && e.count == 10u);
+    none();
+
+    /* Fewer items pull the page back. */
+    assert(cart_ui_lvgl_turn(ui, 1));
+    (void)next();
+    begin();
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_ITEM_COUNT, 4u);
+    assert(send() == CART_OK);
+    e = next();
+    assert(e.start == 0u && e.count == 4u);
+    assert(cart_ui_lvgl_find(ui, "item-3.", NULL, NULL) && !cart_ui_lvgl_find(ui, "item-4.", NULL, NULL));
+    finish();
+}
+
+static void test_order(void)
+{
+    boot(CART_PIX_L8);
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_COLUMN, 1u);
+    static const char *const names[] = {"n3", "n4", "n5"};
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        cart_ui_put_create(&w, 3u + i, CART_UI_TEXT, 2u);
+        text(3u + i, CART_UI_PROP_TEXT, names[i]);
+    }
+    cart_ui_put_create(&w, 6u, CART_UI_COLUMN, 1u);
+    cart_ui_put_move(&w, 5u, 2u, 0u);
+    cart_ui_put_move(&w, 3u, 2u, CART_UI_INDEX_END); /* 5 4 3 */
+    assert(send() == CART_OK);
+    int32_t y3 = 0, y4 = 0, y5 = 0;
+    assert(cart_ui_lvgl_find(ui, "n3", NULL, &y3) && cart_ui_lvgl_find(ui, "n4", NULL, &y4) &&
+           cart_ui_lvgl_find(ui, "n5", NULL, &y5));
+    assert(y5 < y4 && y4 < y3);
+    begin();
+    cart_ui_put_move(&w, 4u, 6u, 0u);
+    assert(send() == CART_OK);
+    assert(cart_ui_lvgl_find(ui, "n3", NULL, &y3) && cart_ui_lvgl_find(ui, "n4", NULL, &y4) && y3 < y4);
+    begin();
+    cart_ui_put_move(&w, 2u, 6u, 0u);
+    cart_ui_put_remove(&w, 6u);
+    assert(send() == CART_OK);
+    assert(!cart_ui_lvgl_find(ui, "n", NULL, NULL));
+    begin(); /* swap the Screen in one batch, reusing its ID */
+    cart_ui_put_remove(&w, 1u);
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    assert(send() == CART_OK);
+    uint16_t sw = 0u, sh = 0u;
+    assert(size_of(1u, &sw, &sh) == CART_OK && sw == W && sh == H);
+    assert(size_of(2u, &sw, &sh) == CART_ERR_NOT_FOUND);
+    finish();
+}
+
+int main(void)
+{
+    test_pixels();
+    test_lifetime();
+    test_batches_are_atomic();
+    test_quota();
+    test_estimates();
+    test_touch();
+    test_list();
+    test_order();
+    return 0;
+}

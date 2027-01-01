@@ -63,13 +63,13 @@ M2 证明了应用只靠公开 ABI 就能运行。M3 要证明**换上真实的�
 ## 4. 目录与构建目标
 
 ```text
-modules/include/      cart_file.h（只读文件接口）
+modules/include/      端口要实现的接口：cart_file.h（只读文件）、cart_panel.h（显示）、cart_work.h
 modules/mod_font/     共享字体
 modules/ui_lvgl/      ui.tree v1
 modules/mod_ibreader/ reader v1
 modules/mod_audio/    audio v1
 ports/posix/          系统 HAL、工作线程、受限目录文件访问、模拟声卡
-ports/panel/          LVGL 显示与触摸的软件面板，可截图
+ports/panel/          内存里的软件面板，可截图
 ports/posix_sdl/      SDL 窗口、键鼠、声卡
 hosts/desktop/        cartos-host：命令行、装配、脚本回放
 apps/                 launcher  inkbook_reader  music
@@ -151,7 +151,7 @@ cartos-host services | inspect <id> | check <id>
 |---|---|---|---|
 | **S0 契约** | 处理 G1–G5 | M1、M2 测试全过，新增用例覆盖章末偏移与日志 | 完成 |
 | **S1 地基** | 桌面构建、依赖固定、`ports/posix`、文件接口 | 工作线程可以干净停止。越界路径全部被拒 | 完成 |
-| **S2 界面** | `mod_font`、`ui_lvgl`、`ports/panel` | **T16 的 M3 部分通过**。坏批次不改变界面，估算值覆盖实际分配 | |
+| **S2 界面** | `mod_font`、`ui_lvgl`、`ports/panel` | **T16 的 M3 部分通过**。坏批次不改变界面，估算值覆盖实际分配 | 完成 |
 | **S3 阅读** | `mod_ibreader` | 整本书向前再向后翻一遍，页码序列一致。额度不足时保住当前页 | |
 | **S4 音频** | `mod_audio`、模拟声卡 | 切换应用时样本连续，停止后后台池归零 | |
 | **S5 应用** | SDK 设置面板与目录抽屉，三款应用 | 边界检查通过，在真实模块上跑通 | |

@@ -8,3 +8,8 @@ function(cartos_desktop_test name)
 endfunction()
 
 cartos_desktop_test(test_posix cartos_port_posix)
+
+cartos_add_app(app_echo apps/app_echo.c)
+cartos_desktop_test(test_ui_lvgl
+    app_echo cartos_ui_lvgl cartos_port_panel cartos_profiles cartos_headless_stubs)
+cartos_desktop_test(test_font cartos_mod_font cartos_port_posix)

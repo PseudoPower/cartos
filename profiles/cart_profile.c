@@ -7,7 +7,7 @@
 /* Only ui.tree is required: design 3.5 lets a product drop any engine, and an
  * application that needs one is stopped by its own preflight. */
 #define STANDARD_SERVICES                                     \
-    {"ui.tree", 1u, true,  {KIB(512), false, false}},         \
+    {"ui.tree", 1u, true,  {KIB(512), true, false}},          \
     {"fs",      1u, false, {KIB(256), false, false}},         \
     {"kv",      1u, false, {KIB(64),  false, false}},         \
     {"timer",   1u, false, {KIB(16),  false, false}}

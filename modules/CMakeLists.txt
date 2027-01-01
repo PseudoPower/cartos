@@ -7,3 +7,22 @@ add_library(cartos_mod_catalog STATIC mod_catalog/mod_catalog.c)
 target_include_directories(cartos_mod_catalog PUBLIC mod_catalog)
 target_link_libraries(cartos_mod_catalog PUBLIC cartos_native_runtime)
 cartos_apply_strict_warnings(cartos_mod_catalog)
+
+if(NOT CARTOS_BUILD_HEADLESS)
+    add_library(cartos_mod_font STATIC mod_font/cart_font.c mod_font/font_stb.c)
+    set_source_files_properties(mod_font/font_stb.c PROPERTIES COMPILE_OPTIONS -Wno-frame-larger-than)
+    target_include_directories(cartos_mod_font PUBLIC mod_font)
+    target_include_directories(cartos_mod_font SYSTEM PRIVATE ${CARTOS_IBREADER_SRC}/third_party)
+    target_link_libraries(cartos_mod_font PUBLIC cartos_core m)
+    cartos_apply_strict_warnings(cartos_mod_font)
+
+    add_library(cartos_ui_lvgl STATIC
+        ui_lvgl/cart_ui_lvgl.c ui_lvgl/uil_surface.c ui_lvgl/uil_font.c)
+    target_include_directories(cartos_ui_lvgl PUBLIC ui_lvgl)
+    target_link_libraries(cartos_ui_lvgl PUBLIC cartos_core cartos_module_api cartos_mod_font lvgl)
+    # LVGL calls back into this for its heap, so it is part of that library.
+    target_sources(lvgl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ui_lvgl/uil_mem.c)
+    target_include_directories(lvgl PUBLIC ui_lvgl)
+    target_link_libraries(lvgl PUBLIC cartos_core)
+    cartos_apply_strict_warnings(cartos_ui_lvgl)
+endif()

@@ -202,14 +202,15 @@ static int to_fd(const void *file) { return (int)((intptr_t)file - 1); }
 static cart_err_t file_open(void *ctx, const char *uri, size_t len, void **out_file, uint64_t *out_size)
 {
     const cart_posix_files_t *f = (const cart_posix_files_t *)ctx;
-    char path[PATH_LIMIT];
-    if (len == 0u || len >= sizeof(path)) return CART_ERR_INVALID;
-    if (memchr(uri, '\0', len)) return CART_ERR_INVALID;
+    if (len == 0u || len >= PATH_LIMIT || memchr(uri, '\0', len)) return CART_ERR_INVALID;
+    char *path = (char *)malloc(len + 1u);
+    if (!path) return CART_ERR_NOMEM;
     memcpy(path, uri, len);
     path[len] = '\0';
 
     cart_err_t err;
     const int fd = open_below(f->root, path, &err);
+    free(path);
     if (fd < 0) return err;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
