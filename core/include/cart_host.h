@@ -659,10 +659,12 @@ cart_host_t *cart_host_create(const cart_host_cfg_t *cfg);
  * reap SYSTEM handles. Flush module pools and release backing tickets
  * before freeing the ledger. Keep module contexts alive throughout.
  * After SYSTEM dtors, destroy frees host memory only if all three pools hold
- * zero reserved and committed bytes. Otherwise it frees nothing and host stays
- * valid for settling the remaining tickets and calling destroy again. */
+ * zero reserved and committed bytes, and returns CART_OK. Otherwise it frees
+ * nothing, the host stays valid for settling the remaining tickets and calling
+ * destroy again, and it returns CART_ERR_BUSY. A NULL host returns
+ * CART_ERR_INVALID. */
 void         cart_host_shutdown(cart_host_t *host);
-void         cart_host_destroy(cart_host_t *host);
+cart_err_t   cart_host_destroy(cart_host_t *host);
 
 /* Requests starting/switching to app_id.
  * - Synchronously validates and deep-copies app_id (< CART_APP_ID_MAX) and

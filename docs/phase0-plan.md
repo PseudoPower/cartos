@@ -101,7 +101,7 @@ cartos/
 | T11 | `test_launcher_home_vs_fallback_halt` | 整机模式正常退出回 `home_app_id`，故障直切 `fallback_app_id`；模拟 `fallback_app_id` 自身加载失败/故障，进入 `CART_STOP_FALLBACK_FAILED` 无重试死循环。**R2-1** A 在 RUNNING_SLICE 等待时 B 预检通过，再分别注入 A 故障、退出、shutdown，B 仅一次 `release_load(id, NULL)` 且无正文请求。分别断言后继为 fallback、home、无，B、home 和 fallback 的 ID 各异 |
 | T12 | `test_single_app_mode_lifecycle` | 单应用模式拒绝 `launch_app`（`CART_ERR_DENIED`）；正常退出返回 `CART_STOP_APP_EXITED`；预检/加载/运行故障分别返回对应 `CART_STOP_*` |
 | T13 | `test_pause_budget_and_wall_cap` | 卡带在 `CART_EV_APP_PAUSE` 死循环时，触达 `pause_budget_insns` 或 `pause_wall_timeout_ms` 即强行推进卸载，不卡住切换。**R2-2** `max_time_us = 0` 时仍传暂停绝对时限。总量 20,000、每拍 8,000 时授权 8,000/8,000/4,000。暂停最后一拍过期、故障和正常退出均继续 B，不转 fallback。**R3-2** 两拍间隔 16、30、33 ms 时 PAUSE 首次派发恰好一次，首次截止为派发时刻加 30 ms，续跑不延长。单拍截止推迟首次调用时墙钟不起算。墙钟上限为 0 时只受指令限制，指令总量为 0 时不派发 PAUSE |
-| T14 | `test_two_phase_shutdown_multithread` | 多线程 Worker 并发 `post_event` + `complete_async` 期间执行 `cart_host_shutdown -> join workers -> cart_host_destroy`，分别检查内存错误和竞态，断言资源计数归零。**R2-3** 在 Worker 持有文档、加载器持有 I/O 时停机。原请求可覆写，旧句柄已失效，放行后输入和迟到输出各回收一次，全部生产者退出后才 destroy |
+| T14 | `test_two_phase_shutdown_multithread` | 多线程 Worker 并发 `post_event` + `complete_async` 期间执行 `cart_host_shutdown -> join workers -> cart_host_destroy`，分别检查内存错误和竞态，断言资源计数归零。**R2-3** 在 Worker 持有文档、加载器持有 I/O 时停机。原请求可覆写，旧句柄已失效，放行后输入和迟到输出各回收一次，全部生产者退出后才 destroy。**R3-8** destroy 在 SYSTEM 析构后核对三个池：任一池仍有预留或提交量时返回 `CART_ERR_BUSY`，不释放内核内存，宿主保持有效；清偿后再次调用返回 `CART_OK` 并全部释放 |
 
 ---
 

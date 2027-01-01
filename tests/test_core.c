@@ -286,7 +286,7 @@ static void test_t00_create_oom_and_zero_runtime_alloc(void)
     assert(g_env.alloc_calls == allocs_after_init); /* zero post-init allocations */
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(mock_loader_live_count(&g_loader) == 0u);
     env_destroy(&g_env);
 }
@@ -357,7 +357,7 @@ static void test_t01_handle_gen_type_scope(void)
 
     cart_host_shutdown(host);
     assert(o2.dtor_calls == 0u); /* SYSTEM handle reaped at destroy, not shutdown */
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(o2.dtor_calls == 1u && total_dtors == 3u);
     env_destroy(&g_env);
 }
@@ -455,7 +455,7 @@ static void test_t01_guest_drop_app_scope_only(void)
 
     cart_host_shutdown(host);
     assert(sys.dtor_calls == 0u);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(sys.dtor_calls == 1u && app.dtor_calls == 1u && sys2.dtor_calls == 1u);
     env_destroy(&g_env);
 }
@@ -760,7 +760,7 @@ static void test_t02_stale_async_and_worker_input(void)
     assert(guest.last_done.handle == CART_HANDLE_INVALID);
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(pthread_mutex_destroy(&svc_state.mu) == 0);
     assert(pthread_cond_destroy(&svc_state.cv) == 0);
     env_destroy(&g_env);
@@ -833,7 +833,7 @@ static void test_t03_start_before_system_event(void)
            g_runner.log[2].ev.arg0 == 777u);
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 }
 
@@ -905,7 +905,7 @@ static void test_t03_t06_post_accepts_ordinary_only(void)
     }
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 }
 
@@ -964,7 +964,7 @@ static cart_host_t *t04_boot_for_boundary(void)
 static void t04_teardown(cart_host_t *host)
 {
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 }
 
@@ -1119,7 +1119,7 @@ static void test_t04_deadline_slow_load_and_r2_2(void)
     assert(g_runner.loaded_image == g_img_fb);
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
 
     /* R2-2 case D: Cumulative exec timeout = 100 ms with wall timeout disabled */
     g_cfg.event_wall_timeout_ms = 0u;
@@ -1140,7 +1140,7 @@ static void test_t04_deadline_slow_load_and_r2_2(void)
     assert(g_runner.loaded_image == g_img_fb);
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 
     t04_key_across_pump_deadline();
@@ -1188,7 +1188,7 @@ static void test_t05_multi_service_coalesce(void)
     assert(post_ev(host, CART_EV_SERVICE, 1u, gen + 99u, 0u, 0u, 0) == CART_ERR_STALE);
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 }
 
@@ -1360,7 +1360,7 @@ static void t06_done_across_pump_deadline(uint32_t limit, int outcome) /* 0=deli
     cart_host_shutdown(host);
     if (outcome == 2) assert(ctx.done_count == 0u && ctx.dtor_calls == 1u);
     const uint32_t dtors = ctx.dtor_calls;
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(ctx.dtor_calls == dtors);
     env_destroy(&g_env);
 }
@@ -1436,7 +1436,7 @@ static void test_t06_async_full_fifo_and_fairness(void)
     assert(saw_fourth && fourth_dispatch_idx <= 2u * 4u);
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 
     t06_done_across_pump_deadline(4000u, 0);
@@ -1548,7 +1548,7 @@ static void test_t07_launch_args_and_blob(void)
 
     cart_host_shutdown(host);
     assert(ctx.blob_dtor_calls == 1u);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 }
 
@@ -1644,7 +1644,7 @@ static void t08_failure_across_pump_deadline(uint32_t limit, bool shutdown_early
         assert(ctx.pause_seen == 0u && cart_host_app_gen(host) == gen);
         cart_host_shutdown(host);
     }
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(mock_loader_live_count(&g_loader) == 0u);
     env_destroy(&g_env);
 }
@@ -1706,7 +1706,7 @@ static void test_t08_preflight_and_launch_fail_slot(void)
            strcmp(p1.detail_name, "missing_svc") == 0);
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 
     t08_failure_across_pump_deadline(4000u, false);
@@ -1761,7 +1761,7 @@ static void test_t09_two_stage_loader(void)
     assert(saw_exact_buf);
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(mock_loader_live_count(&g_loader) == 0u);
     assert(g_loader.double_release_errors == 0u && g_loader.bad_buf_errors == 0u && g_loader.id_reuse_errors == 0u);
     env_destroy(&g_env);
@@ -1894,7 +1894,7 @@ static void test_t10_version_policy_and_visitor(void)
     wr.image_bytes = 0u;
     assert(cart_host_check_manifest(host, "weread", &wr, false, &first, NULL, NULL, NULL) == CART_ERR_INVALID);
 
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
 
     /* Non-XIP image limit exact boundary: == cap passes, +1 fails */
     g_cfg.max_app_image_bytes = 128u * KIB;
@@ -1908,7 +1908,7 @@ static void test_t10_version_policy_and_visitor(void)
     assert(cart_host_check_manifest(host, "weread", &wr, false, &first, NULL, NULL, NULL) == CART_ERR_NOMEM);
     assert(first.reason == CART_PF_IMAGE_EXCEEDED);
 
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 }
 
@@ -1998,7 +1998,7 @@ static void run_t11_subcase(int kind) /* 0=fault->fb, 1=exit->home, 2=shutdown->
     }
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(mock_loader_live_count(&g_loader) == 0u);
     assert(g_loader.double_release_errors == 0u && g_loader.bad_buf_errors == 0u);
     env_destroy(&g_env);
@@ -2077,7 +2077,7 @@ static void test_t12_single_app_mode(void)
             }
         }
         cart_host_shutdown(host);
-        cart_host_destroy(host);
+        assert(cart_host_destroy(host) == CART_OK);
         env_destroy(&g_env);
     }
 }
@@ -2154,7 +2154,7 @@ static void t13_pump_until_b(cart_host_t *host, uint32_t insns, uint32_t gap_us)
 static void t13_teardown(cart_host_t *host)
 {
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 }
 
@@ -2249,7 +2249,7 @@ static void test_t13_pause_budget_and_wall(void)
         }
 
         cart_host_shutdown(host);
-        cart_host_destroy(host);
+        assert(cart_host_destroy(host) == CART_OK);
         env_destroy(&g_env);
     }
 
@@ -2432,7 +2432,7 @@ static void test_t14_multithread_shutdown(void)
 
     /* Phase 2: destroy reaps the SYSTEM cache first, so its pool check passes
      * and every Core allocation is returned. */
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(m.cache_freed == 1u && g_env.live_bytes == 0u);
     assert(mock_loader_live_count(&g_loader) == 0u);
     assert(pthread_mutex_destroy(&m.mu) == 0);
@@ -2443,6 +2443,7 @@ static void test_t14_multithread_shutdown(void)
 /* A ticket left in any pool, reserved or committed, must keep the ledger alive. */
 static void test_t14_destroy_with_live_ticket(void)
 {
+    assert(cart_host_destroy(NULL) == CART_ERR_INVALID);
     static const cart_service_t svc = {
         .name = "reader", .version = 1u,
         .memory = {.max_app_bytes = UINT32_MAX, .allow_system = true, .allow_background = true}
@@ -2477,13 +2478,13 @@ static void test_t14_destroy_with_live_ticket(void)
         cart_host_shutdown(host);
         const size_t core_bytes = g_env.live_bytes;
         const uint32_t frees = g_env.free_calls;
-        cart_host_destroy(host);
+        assert(cart_host_destroy(host) == CART_ERR_BUSY);
         assert(obj.dtor_calls == 1u); /* SYSTEM handles are reaped either way */
         assert(g_env.live_bytes == core_bytes && g_env.free_calls == frees);
 
         /* Late settlement is still safe, after which destroy completes. */
         assert(cart_mem_release(cart_host_memory(host), ticket) == CART_OK);
-        cart_host_destroy(host);
+        assert(cart_host_destroy(host) == CART_OK);
         assert(obj.dtor_calls == 1u && g_env.live_bytes == 0u);
         env_destroy(&g_env);
     }
@@ -2560,7 +2561,7 @@ static void test_t18_21_host_memory_integration(void)
     assert(mh.last_start_grant == 100u && mh.last_start_len == 64u && mh.last_start_args[0] == 0x33);
 
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(mock_loader_live_count(&g_loader) == 0u);
     assert(g_loader.double_release_errors == 0u && g_loader.bad_buf_errors == 0u);
     env_destroy(&g_env);
@@ -2909,7 +2910,7 @@ static cart_host_t *t20_boot(void)
 static void t20_teardown(cart_host_t *host)
 {
     cart_host_shutdown(host);
-    cart_host_destroy(host);
+    assert(cart_host_destroy(host) == CART_OK);
     assert(pthread_mutex_destroy(&g_t20_svc.mu) == 0);
     assert(pthread_cond_destroy(&g_t20_svc.cv) == 0);
     env_destroy(&g_env);
