@@ -41,7 +41,7 @@ static bool validate_manifest_structure(const char *expected_app_id,
     if (!bounded_nonempty_str(m->id, CART_APP_ID_MAX, &man_len)) return false;
     if (exp_len != man_len || memcmp(expected_app_id, m->id, exp_len) != 0) return false;
     if (m->abi_ver == 0u) return false;
-    if (m->arch != CART_ARCH_NATIVE && m->arch != CART_ARCH_RV32IM) return false;
+    if (!cart_arch_supported(m->arch)) return false;
     if (m->arch == CART_ARCH_NATIVE && m->image_bytes != 0u) return false;
     if (is_xip && m->image_bytes != 0u) return false;
     if (!is_xip && m->arch != CART_ARCH_NATIVE && m->image_bytes == 0u) return false;

@@ -679,7 +679,7 @@ cart_host_t *cart_host_create(const cart_host_cfg_t *cfg)
     if (cfg->mode != CART_HOST_MODE_LAUNCHER && cfg->mode != CART_HOST_MODE_SINGLE_APP) {
         return NULL;
     }
-    if (cfg->supported_abi_ver == 0u || cfg->runner_arch == 0u) return NULL;
+    if (cfg->supported_abi_ver == 0u || !cart_arch_supported(cfg->runner_arch)) return NULL;
 
     char home_id[CART_APP_ID_MAX] = {0};
     char fallback_id[CART_APP_ID_MAX] = {0};

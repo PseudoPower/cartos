@@ -282,6 +282,12 @@ static void test_t00_create_oom_and_zero_runtime_alloc(void)
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
     g_cfg.runner_arch = 0u;
     assert(cart_host_create(&g_cfg) == NULL);
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_env.alloc_calls = 0u;
+    g_cfg.runner_arch = 3u; /* R4-3: undefined nonzero architecture */
+    assert(cart_host_create(&g_cfg) == NULL);
+    assert(g_env.alloc_calls == 0u);
+    assert(g_env.live_bytes == 0u);
 
     /* R3-7: cap * slot size must fit size_t. 64-bit hosts cannot pass a
      * uint32_t count that overflows SIZE_MAX, so also check the helper

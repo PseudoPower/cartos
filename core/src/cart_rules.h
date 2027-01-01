@@ -110,4 +110,10 @@ static inline bool cart_table_bytes_fit(uint32_t cap, size_t slot_size, size_t s
     return slot_size != 0u && (size_t)cap <= size_max / slot_size;
 }
 
+/* Create and preflight accept only the published runner architectures. */
+static inline bool cart_arch_supported(uint16_t arch)
+{
+    return arch == (uint16_t)CART_ARCH_NATIVE || arch == (uint16_t)CART_ARCH_RV32IM;
+}
+
 #endif
