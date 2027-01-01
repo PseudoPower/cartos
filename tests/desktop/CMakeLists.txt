@@ -35,3 +35,4 @@ cartos_desktop_test(test_ibreader
     cartos_test_driver cartos_mod_ibreader cartos_ibreader_builtin cartos_port_posix cartos_port_panel)
 target_compile_definitions(test_ibreader PRIVATE BOOK_DIR="${books}" BOOK="book.ikb")
 add_dependencies(test_ibreader cartos_books)
+cartos_desktop_test(test_audio cartos_test_driver cartos_mod_audio cartos_port_posix)

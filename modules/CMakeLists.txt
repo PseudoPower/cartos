@@ -8,6 +8,11 @@ target_include_directories(cartos_mod_catalog PUBLIC mod_catalog)
 target_link_libraries(cartos_mod_catalog PUBLIC cartos_native_runtime)
 cartos_apply_strict_warnings(cartos_mod_catalog)
 
+add_library(cartos_mod_audio STATIC mod_audio/mod_audio.c mod_audio/wav.c)
+target_include_directories(cartos_mod_audio PUBLIC mod_audio)
+target_link_libraries(cartos_mod_audio PUBLIC cartos_core cartos_module_api)
+cartos_apply_strict_warnings(cartos_mod_audio)
+
 if(NOT CARTOS_BUILD_HEADLESS)
     add_library(cartos_mod_font STATIC mod_font/cart_font.c mod_font/font_stb.c)
     set_source_files_properties(mod_font/font_stb.c PROPERTIES COMPILE_OPTIONS -Wno-frame-larger-than)

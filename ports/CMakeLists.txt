@@ -1,6 +1,6 @@
 find_package(Threads REQUIRED)
 
-add_library(cartos_port_posix STATIC posix/cart_posix.c)
+add_library(cartos_port_posix STATIC posix/cart_posix.c posix/cart_sim_pcm.c)
 target_include_directories(cartos_port_posix PUBLIC posix)
 target_link_libraries(cartos_port_posix PUBLIC cartos_core cartos_module_api Threads::Threads)
 target_compile_definitions(cartos_port_posix PRIVATE _POSIX_C_SOURCE=200809L _DARWIN_C_SOURCE)
