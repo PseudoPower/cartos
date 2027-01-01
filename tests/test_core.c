@@ -1715,6 +1715,7 @@ static void test_t06_async_full_fifo_and_fairness(void)
 }
 
 static void t06_commit_dtor_crosses_deadline(void);
+static void t06_created_handle_survives_other_slot(bool other_has_resource, uint16_t type);
 
 static void test_t06_r5_deferred_dispatch(void)
 {
@@ -1722,6 +1723,9 @@ static void test_t06_r5_deferred_dispatch(void)
     t06_r5_deferred_key_then_ready();
     t06_r5_deferred_resource_outcomes();
     t06_commit_dtor_crosses_deadline();
+    t06_created_handle_survives_other_slot(true, CART_TYPE_SURFACE);
+    t06_created_handle_survives_other_slot(false, CART_TYPE_SURFACE);
+    t06_created_handle_survives_other_slot(true, CART_TYPE_BLOB);
 }
 
 /* R4-1: destructor time after a full handle table must not start a late slice
@@ -1933,6 +1937,97 @@ static void t06_commit_dtor_crosses_deadline(void)
 
     cart_host_shutdown(host);
     assert(cart_host_destroy(host) == CART_OK);
+    env_destroy(&g_env);
+}
+
+typedef struct {
+    uint16_t      svc_id;
+    uint32_t      req_id[2];
+    uint32_t      done[2];
+    cart_handle_t handle[2];
+    uint16_t      flags[2];
+    uint32_t      dtor_calls[2];
+} t06_pair_ctx_t;
+
+static void t06_pair_dtor(void *ptr, void *ctx)
+{
+    (void)ptr;
+    ++*(uint32_t *)ctx;
+}
+
+static cart_step_status_t t06_pair_step(mock_runner_t *r, void *ctx, cart_host_t *host,
+                                        const cart_guest_ops_t *ops, const cart_event_t *ev,
+                                        uint32_t insn, uint64_t dl)
+{
+    (void)r; (void)insn; (void)dl;
+    t06_pair_ctx_t *c = (t06_pair_ctx_t *)ctx;
+    if (!ev) return CART_STEP_WAITING;
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        if (ev->type == CART_EV_UI) {
+            assert(ops->svc_start(host, c->svc_id, 1u, NULL, 0u, &c->req_id[i]) == CART_OK);
+        } else if (ev->type == CART_EV_ASYNC_DONE && ev->arg0 == c->req_id[i]) {
+            assert(ev->arg1 == (int32_t)CART_OK);
+            ++c->done[i];
+            c->handle[i] = ev->handle;
+            c->flags[i] = ev->flags;
+            if (ev->handle != CART_HANDLE_INVALID) {
+                assert(ops->handle_drop(host, ev->handle) == CART_OK);
+            }
+        }
+    }
+    return CART_STEP_WAITING;
+}
+
+/* The pump expires after slot 1 got its handle. Slot 0 then completes and is
+ * dispatched first; slot 1 must still deliver its own handle. */
+static void t06_created_handle_survives_other_slot(bool other_has_resource, uint16_t type)
+{
+    static const uint32_t reads[] = {0u, 3998u, 3998u, 3998u, 3999u, 4000u};
+    env_init(&g_env);
+    static t06_pair_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    mock_runner_init(&g_runner, t06_pair_step, &ctx);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+
+    static const cart_service_t svc = {
+        .name = "fast", .version = 1u, .memory = {.max_app_bytes = UINT32_MAX},
+        .call_async = t06_noop_async
+    };
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.async_table_cap = 2u;
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_register_service(host, &svc, &ctx.svc_id) == CART_OK);
+    assert(cart_host_request_switch(host, "home", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    const uint32_t gen = cart_host_app_gen(host);
+    assert(post_ev(host, CART_EV_UI, 0u, gen, 0u, 0u, 0) == CART_OK);
+    pump_until_running(host, 8u);
+
+    static uint8_t obj[2];
+    const cart_async_resource_t res0 = {type, &obj[0], t06_pair_dtor, &ctx.dtor_calls[0]};
+    const cart_async_resource_t res1 = {type, &obj[1], t06_pair_dtor, &ctx.dtor_calls[1]};
+    assert(cart_complete_async(host, gen, ctx.req_id[1], CART_OK, NULL, 0u, &res1) == CART_OK);
+    const cart_pump_result_t r = pump_with_clock_reads(host, &g_env, 4000u, reads, 6u);
+    assert(!r.did_work && r.needs_more && ctx.done[1] == 0u);
+    assert(host->handle_used == 1u); /* expired after creation, not before */
+
+    assert(cart_complete_async(host, gen, ctx.req_id[0], CART_OK, NULL, 0u,
+                               other_has_resource ? &res0 : NULL) == CART_OK);
+    pump_until_running(host, 8u);
+    const uint16_t flags = type == CART_TYPE_BLOB ? (uint16_t)CART_EV_FLAG_PAYLOAD_BLOB
+                                                  : (uint16_t)CART_EV_FLAG_NONE;
+    assert(ctx.done[0] == 1u && ctx.done[1] == 1u);
+    assert((ctx.handle[0] != CART_HANDLE_INVALID) == other_has_resource);
+    assert(ctx.handle[1] != CART_HANDLE_INVALID && ctx.flags[1] == flags);
+    assert(ctx.dtor_calls[0] == (other_has_resource ? 1u : 0u) && ctx.dtor_calls[1] == 1u);
+    assert(host->handle_used == 0u);
+
+    cart_host_shutdown(host);
+    assert(cart_host_destroy(host) == CART_OK);
+    assert(ctx.dtor_calls[1] == 1u);
     env_destroy(&g_env);
 }
 

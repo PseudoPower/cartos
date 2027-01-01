@@ -248,9 +248,6 @@ static void unload_active(cart_host_t *host, bool keep_pending, bool is_shutdown
 
     host->launch_fail_slot = (cart_event_t){0};
     host->cur_event = (cart_event_t){0};
-    host->ready_mat_handle = CART_HANDLE_INVALID;
-    host->ready_mat_idx = 0u;
-    host->ready_mat_type = CART_TYPE_NONE;
     host->event_clock = (cart_event_clock_t){0};
     host->pause_insns_left = 0u;
     host->active_grant_bytes = 0u;

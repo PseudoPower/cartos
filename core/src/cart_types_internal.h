@@ -53,6 +53,7 @@ typedef struct {
     uint8_t               payload_len;
     cart_err_t            status;
     cart_async_resource_t resource;
+    cart_handle_t         handle; /* created, awaiting dispatch; APP table owns it */
     uint8_t               payload[CART_EVENT_INLINE_MAX];
 } cart_async_slot_t;
 
@@ -113,9 +114,6 @@ struct cart_host {
     cart_preflight_diag_t last_preflight_diag;
     cart_event_t          launch_fail_slot;
     cart_event_t          cur_event; /* written only at actual dispatch */
-    cart_handle_t         ready_mat_handle; /* materialized READY handle awaiting dispatch */
-    uint32_t              ready_mat_idx;
-    uint16_t              ready_mat_type;
 
     cart_target_t cand;
     cart_target_t pending;

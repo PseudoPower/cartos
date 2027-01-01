@@ -43,7 +43,7 @@ CHECK(_Generic((cart_preflight_visit_fn)0, visit_fn: 1, default: 0), "optional f
 /* Real M1 private slot and host sizes on ILP32 targets. */
 CHECK(sizeof(cart_handle_entry_t) == 20, "real RV32 handle slot");
 CHECK(sizeof(cart_async_resource_t) == 16, "RV32 transferred resource");
-CHECK(sizeof(cart_async_slot_t) == 96, "real RV32 async completion slot");
+CHECK(sizeof(cart_async_slot_t) == 100, "real RV32 async completion slot");
 CHECK((size_t)256u <= SIZE_MAX / sizeof(cart_handle_entry_t), "default handle table fits ILP32 size_t");
 CHECK((size_t)64u <= SIZE_MAX / sizeof(cart_event_t), "default FIFO fits ILP32 size_t");
 CHECK((size_t)16u <= SIZE_MAX / sizeof(cart_async_slot_t), "default async table fits ILP32 size_t");
