@@ -269,18 +269,18 @@ static int show(const options_t *o, const char *app)
 {
 #if CARTOS_WITH_SDL
     desk_cfg_t cfg = o->desk;
-    window_t *w = window_open(&cfg);
+    cart_sdl_t *w = window_open(&cfg);
     if (!w) return EXIT_USAGE;
     cfg.threads = true;
     desk_t *d = desk_create(&cfg);
     if (!d) {
-        window_close(w);
+        cart_sdl_close(w);
         return EXIT_USAGE;
     }
     (void)desk_start(d, app, o->args);
     window_run(w, d);
     const int code = finish(d, EXIT_FINE);
-    window_close(w);
+    cart_sdl_close(w);
     return code;
 #else
     (void)o;
