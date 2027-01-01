@@ -1,0 +1,46 @@
+{
+	"sources" : 
+	[
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/CMakeFiles/cartos_lvgl-populate"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/CMakeFiles/cartos_lvgl-populate.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/CMakeFiles/cartos_lvgl-populate-complete.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/cartos_lvgl-populate-prefix/src/cartos_lvgl-populate-stamp/cartos_lvgl-populate-build.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/cartos_lvgl-populate-prefix/src/cartos_lvgl-populate-stamp/cartos_lvgl-populate-configure.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/cartos_lvgl-populate-prefix/src/cartos_lvgl-populate-stamp/cartos_lvgl-populate-download.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/cartos_lvgl-populate-prefix/src/cartos_lvgl-populate-stamp/cartos_lvgl-populate-install.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/cartos_lvgl-populate-prefix/src/cartos_lvgl-populate-stamp/cartos_lvgl-populate-mkdir.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/cartos_lvgl-populate-prefix/src/cartos_lvgl-populate-stamp/cartos_lvgl-populate-patch.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/cartos_lvgl-populate-prefix/src/cartos_lvgl-populate-stamp/cartos_lvgl-populate-test.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/cartos_lvgl-populate-prefix/src/cartos_lvgl-populate-stamp/cartos_lvgl-populate-update.rule"
+		}
+	],
+	"target" : 
+	{
+		"labels" : 
+		[
+			"cartos_lvgl-populate"
+		],
+		"name" : "cartos_lvgl-populate"
+	}
+}

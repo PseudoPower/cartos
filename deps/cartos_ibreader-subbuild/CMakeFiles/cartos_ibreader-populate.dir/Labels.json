@@ -1,0 +1,46 @@
+{
+	"sources" : 
+	[
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/CMakeFiles/cartos_ibreader-populate"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/CMakeFiles/cartos_ibreader-populate.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/CMakeFiles/cartos_ibreader-populate-complete.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/cartos_ibreader-populate-prefix/src/cartos_ibreader-populate-stamp/cartos_ibreader-populate-build.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/cartos_ibreader-populate-prefix/src/cartos_ibreader-populate-stamp/cartos_ibreader-populate-configure.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/cartos_ibreader-populate-prefix/src/cartos_ibreader-populate-stamp/cartos_ibreader-populate-download.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/cartos_ibreader-populate-prefix/src/cartos_ibreader-populate-stamp/cartos_ibreader-populate-install.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/cartos_ibreader-populate-prefix/src/cartos_ibreader-populate-stamp/cartos_ibreader-populate-mkdir.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/cartos_ibreader-populate-prefix/src/cartos_ibreader-populate-stamp/cartos_ibreader-populate-patch.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/cartos_ibreader-populate-prefix/src/cartos_ibreader-populate-stamp/cartos_ibreader-populate-test.rule"
+		},
+		{
+			"file" : "/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/cartos_ibreader-populate-prefix/src/cartos_ibreader-populate-stamp/cartos_ibreader-populate-update.rule"
+		}
+	],
+	"target" : 
+	{
+		"labels" : 
+		[
+			"cartos_ibreader-populate"
+		],
+		"name" : "cartos_ibreader-populate"
+	}
+}

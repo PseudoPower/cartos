@@ -1,4 +1,5 @@
 /* POSIX port: worker start, wake and join, and the fenced file tree. */
+#include "nap.h"
 #include "cart_posix.h"
 
 #include <stdatomic.h>
@@ -28,7 +29,7 @@ static uint32_t work(void *ctx)
 
 static void wait_for(const job_t *j, uint32_t calls)
 {
-    for (uint32_t i = 0u; i < 5000u && atomic_load(&j->calls) < calls; ++i) usleep(1000);
+    for (uint32_t i = 0u; i < 5000u && atomic_load(&j->calls) < calls; ++i) nap_us(1000);
     assert(atomic_load(&j->calls) >= calls);
 }
 
@@ -48,7 +49,7 @@ static void test_worker(void)
     cart_worker_stop(&w);
     const uint32_t calls = atomic_load(&j.calls);
     cart_worker_notify(&w);
-    usleep(20000);
+    nap_us(20000);
     assert(atomic_load(&j.calls) == calls); /* gone for good */
 
     j.then = 1000u; /* timed: runs again on its own */

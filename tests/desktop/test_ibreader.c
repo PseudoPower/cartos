@@ -1,5 +1,6 @@
 /* reader v1 on the real ibreader: turning through a whole book both ways,
  * budgets, prefetch, cancellation and damaged input. */
+#include "nap.h"
 #include "cart_posix.h"
 #include "cart_reader_v1.h"
 #include "cart_soft_panel.h"
@@ -552,12 +553,12 @@ static void test_unload(void)
     assert(cart_worker_start(&worker, mod_ibreader_work, mod) == CART_OK);
     for (uint32_t i = 0u; i < 60u; ++i) {
         assert(start_open(0u, BOOK) == CART_OK);
-        while (!drv_result(0u)->done) (void)usleep(50);
+        while (!drv_result(0u)->done) nap_us(50);
         const cart_handle_t d = drv_result(0u)->handle;
         assert(start_render(1u, d, (cart_reader_loc_t){5u, 0u}, CART_PIX_I4) == CART_OK);
         assert(prefetch(d) == CART_OK);
         assert(start_render(3u, d, (cart_reader_loc_t){6u, 0u}, CART_PIX_I4) == CART_OK);
-        (void)usleep(i * 40u);
+        nap_us(i * 40u);
         drv_launch(i % 2u ? "home" : "b");
         assert(used() == 0u);
     }

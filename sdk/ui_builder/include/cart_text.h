@@ -39,9 +39,8 @@ static inline void cart_text_add(cart_text_t *t, const char *s)
 
 static inline void cart_text_u32(cart_text_t *t, uint32_t v)
 {
-    char digits[11];
+    char digits[11] = {0}; /* all of it, or GCC warns about what is never read */
     size_t at = sizeof(digits) - 1u;
-    digits[at] = '\0';
     do {
         digits[--at] = (char)('0' + (int)(v % 10u));
         v /= 10u;

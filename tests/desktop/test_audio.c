@@ -1,5 +1,6 @@
 /* audio v1: the samples of a file, in order and without a gap, whatever the
  * applications do meanwhile. */
+#include "nap.h"
 #include "cart_audio_v1.h"
 #include "cart_posix.h"
 #include "cart_sim_pcm.h"
@@ -310,20 +311,20 @@ static void test_switching(void)
     assert(play("five.wav", &track) == CART_OK);
     for (uint32_t i = 0u; i < 100u; ++i) {
         drv_launch(i % 2u ? "home" : "b");
-        (void)usleep(10000);
+        nap_us(10000);
     }
     const cart_audio_state_t s = state();
     assert(s.status == CART_AUDIO_PLAYING && s.track == track && s.position_ms > 500u);
     assert(atomic_load(&pcm.gaps) == 0u);
     for (uint32_t i = 0u; i < 50u; ++i) { /* and every order of things */
         assert(play("five.wav", &track) == CART_OK);
-        (void)usleep(i * 20u);
+        nap_us(i * 20u);
         (void)drv_call(i % 2u ? CART_AUDIO_OP_STOP : CART_AUDIO_OP_PAUSE, NULL, 0u, NULL, NULL);
     }
     assert(drv_call(CART_AUDIO_OP_STOP, NULL, 0u, NULL, NULL) == CART_OK);
     for (uint32_t i = 0u; background() != 0u; ++i) {
         assert(i < 2000u);
-        (void)usleep(1000);
+        nap_us(1000);
     }
     cart_host_shutdown(env.host);
     cart_worker_deinit(&worker);

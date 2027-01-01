@@ -1,6 +1,7 @@
 /* T23 and the exit conditions of M3 on the whole desktop host: what is charged
  * to whom, what survives a change of applications, 100 of them without a trace,
  * and a reader that runs out of memory at every possible point. */
+#include "nap.h"
 #include "cart_sim_pcm.h"
 #include "ref_apps.h"
 #include "desk.h"
@@ -65,7 +66,7 @@ static void settle(void)
     for (uint32_t i = 0u; i < 20000u; ++i) {
         quiet = desk_step(d) != 0u && !mod_ibreader_busy(d->reader) ? quiet + 1u : 0u;
         if (quiet == (threads ? 3u : 1u)) return;
-        if (threads) (void)usleep(200);
+        if (threads) nap_us(200);
         else now_us += 10u;
     }
     assert(false && "never at rest");
@@ -222,7 +223,7 @@ static void test_hundred_switches(bool with_threads)
     tap("播放");
     for (uint32_t i = 0u; threads && atomic_load(&pcm.frames) == 0u; ++i) {
         assert(i < 5000u);
-        (void)usleep(1000);
+        nap_us(1000);
     }
     key(DESK_KEY_HOME);
     live_t allocs = {{0}};

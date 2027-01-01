@@ -65,6 +65,12 @@ foreach(t reader ikb)
     get_target_property(inc ${t} INTERFACE_INCLUDE_DIRECTORIES)
     set_target_properties(${t} PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${inc}")
 endforeach()
+# Their -Werror is for their compilers, not for whichever builds CartOS.
+foreach(t reader ikb ikb_port txt2ikb)
+    if(TARGET ${t})
+        target_compile_options(${t} PRIVATE -Wno-error)
+    endif()
+endforeach()
 if(CARTOS_SAN_FLAGS)
     target_link_options(ikb INTERFACE ${CARTOS_SAN_FLAGS}) # for its tools
 endif()
