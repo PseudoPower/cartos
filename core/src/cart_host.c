@@ -733,15 +733,15 @@ static bool memory_settled(cart_host_t *host)
            !s.background.reserved_bytes && !s.background.committed_bytes;
 }
 
-void cart_host_destroy(cart_host_t *host)
+cart_err_t cart_host_destroy(cart_host_t *host)
 {
-    if (!host) return;
+    if (!host) return CART_ERR_INVALID;
     if (!host->shutting_down) cart_host_shutdown(host);
     cart_handle_reap_scope(host, CART_SCOPE_SYSTEM);
 
     /* A live ticket will still be released into this ledger. Keeping the host
      * allocated turns a broken teardown into a visible leak, not a use-after-free. */
-    if (!memory_settled(host)) return;
+    if (!memory_settled(host)) return CART_ERR_BUSY;
 
     void (*free_fn)(void *, void *) = host->cfg.sys.free_fn;
     void *ctx = host->cfg.sys.ctx;
@@ -749,6 +749,7 @@ void cart_host_destroy(cart_host_t *host)
     free_fn(ctx, host->events);
     free_fn(ctx, host->handles);
     free_fn(ctx, host);
+    return CART_OK;
 }
 
 cart_mem_ledger_t *cart_host_memory(cart_host_t *host)
