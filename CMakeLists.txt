@@ -7,9 +7,14 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-option(CARTOS_BUILD_CORE_ONLY "Build only zero-dependency CartOS Core; M1 tests follow BUILD_TESTING" ON)
+option(CARTOS_BUILD_CORE_ONLY "Build only zero-dependency CartOS Core; M1 tests follow BUILD_TESTING" OFF)
+option(CARTOS_BUILD_HEADLESS "Add the M2 ABI, native runtime, catalog, profiles, SDK and headless tests" OFF)
 option(CARTOS_CHECK_FRAMES "Enable -Wframe-larger-than=512 on Core and tests" OFF)
 set(CARTOS_SANITIZER "" CACHE STRING "Sanitizer preset: empty/none, address-undefined, thread")
+
+if(CARTOS_BUILD_CORE_ONLY AND CARTOS_BUILD_HEADLESS)
+    message(FATAL_ERROR "CARTOS_BUILD_CORE_ONLY and CARTOS_BUILD_HEADLESS cannot both be ON.")
+endif()
 
 set(CARTOS_SAN_FLAGS "")
 if(CARTOS_SANITIZER STREQUAL "address-undefined")
@@ -35,8 +40,8 @@ endfunction()
 
 add_subdirectory(core)
 
-# CARTOS_BUILD_CORE_ONLY keeps the tree limited to Core. Later milestones
-# add ABI, modules, ports and hosts only when this option is OFF.
+# CARTOS_BUILD_CORE_ONLY keeps the tree limited to Core. Headless parts are
+# opt-in; M3 adds modules, ports and hosts for the default desktop build.
 
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)

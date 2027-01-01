@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: release-gcc, cc: gcc, flags: "-DCMAKE_BUILD_TYPE=Release -DCARTOS_CHECK_FRAMES=ON" }
+          - { name: release-clang, cc: clang, flags: "-DCMAKE_BUILD_TYPE=Release -DCARTOS_CHECK_FRAMES=ON" }
+          - { name: asan-ubsan, cc: clang, flags: "-DCARTOS_SANITIZER=address-undefined" }
+          - { name: tsan, cc: clang, flags: "-DCARTOS_SANITIZER=thread" }
+    name: core (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v5
+      # TSan cannot map its shadow memory with the runner's default ASLR entropy.
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: cmake -S . -B build-core -DCARTOS_BUILD_CORE_ONLY=ON -DCMAKE_C_COMPILER=${{ matrix.cc }} ${{ matrix.flags }}
+      - run: cmake --build build-core -j
+      - run: ctest --test-dir build-core --no-tests=error --output-on-failure
+
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: ./tools/check_headers.sh
+        env:
+          CC: clang
+          CXX: clang++
+      - name: Core alone, without tests or a thread library
+        run: |
+          cmake -S . -B build-alone -DCARTOS_BUILD_CORE_ONLY=ON -DBUILD_TESTING=OFF
+          cmake --build build-alone -j

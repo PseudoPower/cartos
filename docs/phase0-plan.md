@@ -4,7 +4,7 @@
 >
 > **参考规范**：[架构与详细设计（v0.5）](design.md) · [宿主核心头文件](../core/include/cart_host.h) · [R1](2026-12-31-review-r1.md) · [R2](2026-12-31-review-r2.md)
 
-**当前可运行**的 [头文件与规则检查](../tools/check_headers.sh) 覆盖结构布局、预算模型、加载引用、时限、首项诊断和失败通知、普通事件轮转、Surface 边界及[资源账本](../tests/test_memory.c)。内核本身只用 C11，原生并发测试用 pthread 实现 HAL 锁。T01–T17 与 [T18–T24](#61-资源账户回归) 是各里程碑的验收要求。当前账本可以独立测试，宿主、服务和真机集成尚待实现。
+**当前可运行**的 [头文件与规则检查](../tools/check_headers.sh) 覆盖结构布局、预算模型、加载引用、时限、首项诊断和失败通知、普通事件轮转、Surface 边界及[资源账本](../tests/test_memory.c)。内核本身只用 C11，原生并发测试用 pthread 实现 HAL 锁。T01–T17 与 [T18–T24](#61-资源账户回归) 是各里程碑的验收要求。M1 的内核与 T00–T14、T18–T21 已实现。M2 正在实现，桌面宿主、真实服务和真机集成尚待实现。
 
 ---
 
@@ -219,7 +219,7 @@ cartos/
 
 ### 6.2 构建与检查
 
-以下命令按里程碑启用。当前仅第一条脚本可直接运行。M1 负责维护该脚本并交付 Core 构建、线程测试和 CMake 选项。M2 再交付边界脚本与独立无头集成目标。测试目标由 CTest 注册，空测试集视为失败。`-DBUILD_TESTING=OFF` 只构建 `cartos_core`，且不查找 Threads。`CARTOS_BUILD_CORE_ONLY` 仍表示只构建零依赖内核；M1 测试是否加入由 `BUILD_TESTING` 决定。
+以下命令按里程碑启用。当前头文件检查和 M1 命令可直接运行。M1 负责维护该脚本并交付 Core 构建、线程测试和 CMake 选项。M2 再交付边界脚本与独立无头集成目标。测试目标由 CTest 注册，空测试集视为失败。`-DBUILD_TESTING=OFF` 只构建 `cartos_core`，且不查找 Threads。`CARTOS_BUILD_CORE_ONLY` 仍表示只构建零依赖内核；M1 测试是否加入由 `BUILD_TESTING` 决定。
 
 ```sh
 set -eu
