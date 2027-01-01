@@ -88,6 +88,7 @@ cartos/
 
 | 编号 | 用例名 | 覆盖契约与来源 |
 |---|---|---|
+| T00 | `test_t00_create_oom_and_zero_runtime_alloc` | 建核失败回滚、非法配置与初始化后零运行期分配。**R3-7** 首次 HAL 分配前拒绝无法用 `size_t` 表示的句柄、事件和异步表字节数（`cap > SIZE_MAX / sizeof(slot)`）。64 位宿主用辅助函数按 32 位上限核对边界 |
 | T01 | `test_handle_gen_type_scope` | 句柄代际防 UAF、类型错配返回 `NULL`、`APP` 回收而 `SYSTEM` 存活。**R3-4** Guest 归还 `SYSTEM` 句柄返回 `CART_ERR_DENIED`，归还被拒、切换应用、最终 destroy 后析构计数依次为 0、0、1，`APP` 句柄仍可归还 |
 | T02 | `test_r1_p1_stale_async_resource` | **R1-P1-1**：A 渲染完成前切到 B，放行后 B 无新增句柄/事件，缓冲 `dtor` 恰好调用 1 次；另覆盖 `READY` 未交付前切换 & 句柄表满两条路径。**R2-3** 在 Worker 取到文档后设屏障，覆写请求原文，再分别关书、卸载。旧 ID 立即失效，Worker 仍读原值，最后引用释放才析构一次。同步入队失败与排队取消也要归还副本和引用，同代际取消仍须收到一次取消终态 |
 | T03 | `test_r1_p1_start_before_system_event` | **R1-P1-2**：队列容量=1 且存 1 条系统通知，切到 B 且 `START` 首拍 `BUDGET_HIT`；断言严格收到 `START -> NULL -> 系统通知`，`START` 仅 1 次，`needs_more` 全程准确。**R3-5** 向空、半满和全满队列投递 `START`、`PAUSE`、`ASYNC_DONE`、`LAUNCH_FAILED` 以及未定义的类型值（0、9、65535）均返回 `CART_ERR_INVALID`，队列内容、唤醒次数和 Runner 日志不变（同时覆盖 T06 的完成通道），四种普通类型照常送达 |

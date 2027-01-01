@@ -102,4 +102,12 @@ static inline cart_pick_t cart_pick_regular(cart_pick_t last, bool fifo, bool re
     return ready ? CART_PICK_READY : CART_PICK_NONE;
 }
 
+/* True when cap * slot_size is representable in size_max bytes. A zero slot
+ * size cannot describe a table. Used before the first HAL allocation so a
+ * 32-bit size_t cannot wrap the requested byte count. */
+static inline bool cart_table_bytes_fit(uint32_t cap, size_t slot_size, size_t size_max)
+{
+    return slot_size != 0u && (size_t)cap <= size_max / slot_size;
+}
+
 #endif

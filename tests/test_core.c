@@ -1,6 +1,7 @@
 /* Comprehensive M1 offline unit & concurrency regressions for CartOS Core:
  * Covers T00 (OOM rollback/budget), T01-T14 (R1 + R2), and T18-T21 host integration. */
 #include "cart_host.h"
+#include "cart_rules.h"
 #include "cart_types_internal.h"
 #include "mock_loader.h"
 #include "mock_runner.h"
@@ -264,6 +265,62 @@ static void test_t00_create_oom_and_zero_runtime_alloc(void)
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
     g_cfg.handle_table_cap = 70000u;
     assert(cart_host_create(&g_cfg) == NULL);
+
+    /* R3-7: cap * slot size must fit size_t. 64-bit hosts cannot pass a
+     * uint32_t count that overflows SIZE_MAX, so also check the helper
+     * against a 32-bit size_t ceiling. */
+    {
+        const size_t handle_slot = sizeof(cart_handle_entry_t);
+        const size_t event_slot = sizeof(cart_event_t);
+        const size_t async_slot = sizeof(cart_async_slot_t);
+        const uint32_t handle_max32 = (uint32_t)((size_t)UINT32_MAX / handle_slot);
+        const uint32_t event_max32 = (uint32_t)((size_t)UINT32_MAX / event_slot);
+        const uint32_t async_max32 = (uint32_t)((size_t)UINT32_MAX / async_slot);
+
+        assert(cart_table_bytes_fit(handle_max32, handle_slot, (size_t)UINT32_MAX));
+        assert(!cart_table_bytes_fit(handle_max32 + 1u, handle_slot, (size_t)UINT32_MAX));
+        assert(cart_table_bytes_fit(event_max32, event_slot, (size_t)UINT32_MAX));
+        assert(!cart_table_bytes_fit(event_max32 + 1u, event_slot, (size_t)UINT32_MAX));
+        assert(cart_table_bytes_fit(async_max32, async_slot, (size_t)UINT32_MAX));
+        assert(!cart_table_bytes_fit(async_max32 + 1u, async_slot, (size_t)UINT32_MAX));
+        assert(!cart_table_bytes_fit(1u, 0u, SIZE_MAX));
+        assert(cart_table_bytes_fit(CART_DEFAULT_HANDLE_CAP, handle_slot, SIZE_MAX));
+        assert(cart_table_bytes_fit(CART_DEFAULT_EVENT_CAP, event_slot, SIZE_MAX));
+        assert(cart_table_bytes_fit(CART_DEFAULT_ASYNC_CAP, async_slot, SIZE_MAX));
+        assert(cart_table_bytes_fit(UINT32_MAX, handle_slot, SIZE_MAX) ==
+               (SIZE_MAX / handle_slot >= (size_t)UINT32_MAX));
+        assert(cart_table_bytes_fit(UINT32_MAX, event_slot, SIZE_MAX) ==
+               (SIZE_MAX / event_slot >= (size_t)UINT32_MAX));
+        assert(cart_table_bytes_fit(UINT32_MAX, async_slot, SIZE_MAX) ==
+               (SIZE_MAX / async_slot >= (size_t)UINT32_MAX));
+    }
+
+#if SIZE_MAX == UINT32_MAX
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_env.alloc_calls = 0u;
+    g_cfg.handle_table_cap = (uint32_t)(SIZE_MAX / sizeof(cart_handle_entry_t)) + 1u;
+    if (g_cfg.handle_table_cap != 0u) {
+        assert(cart_host_create(&g_cfg) == NULL);
+        assert(g_env.alloc_calls == 0u);
+        assert(g_env.live_bytes == 0u);
+    }
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_env.alloc_calls = 0u;
+    g_cfg.event_queue_cap = (uint32_t)(SIZE_MAX / sizeof(cart_event_t)) + 1u;
+    if (g_cfg.event_queue_cap != 0u) {
+        assert(cart_host_create(&g_cfg) == NULL);
+        assert(g_env.alloc_calls == 0u);
+        assert(g_env.live_bytes == 0u);
+    }
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_env.alloc_calls = 0u;
+    g_cfg.async_table_cap = (uint32_t)(SIZE_MAX / sizeof(cart_async_slot_t)) + 1u;
+    if (g_cfg.async_table_cap != 0u) {
+        assert(cart_host_create(&g_cfg) == NULL);
+        assert(g_env.alloc_calls == 0u);
+        assert(g_env.live_bytes == 0u);
+    }
+#endif
 
     /* Fail each of the 4 internal allocations in turn; verify full rollback. */
     for (int fail_at = 1; fail_at <= 4; ++fail_at) {

@@ -659,6 +659,11 @@ cart_host_t *cart_host_create(const cart_host_cfg_t *cfg)
     const uint32_t event_cap  = cfg->event_queue_cap  ? cfg->event_queue_cap  : CART_DEFAULT_EVENT_CAP;
     const uint32_t async_cap  = cfg->async_table_cap  ? cfg->async_table_cap  : CART_DEFAULT_ASYNC_CAP;
     if (handle_cap > CART_MAX_HANDLE_CAP) return NULL;
+    if (!cart_table_bytes_fit(handle_cap, sizeof(cart_handle_entry_t), SIZE_MAX) ||
+        !cart_table_bytes_fit(event_cap, sizeof(cart_event_t), SIZE_MAX) ||
+        !cart_table_bytes_fit(async_cap, sizeof(cart_async_slot_t), SIZE_MAX)) {
+        return NULL;
+    }
 
     cart_host_t *host = (cart_host_t *)cfg->sys.alloc_fn(cfg->sys.ctx, sizeof(*host));
     if (!host) return NULL;

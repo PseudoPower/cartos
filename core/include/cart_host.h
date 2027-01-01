@@ -644,7 +644,7 @@ typedef struct {
     uint32_t              event_exec_timeout_ms;/* optional cumulative exec cap (0 = disabled, e.g. 100) */
     uint32_t              pause_budget_insns;   /* total PAUSE gas (0 skips PAUSE, e.g. 20000) */
     uint32_t              pause_wall_timeout_ms;/* PAUSE wall from its first step (0 disables, e.g. 30) */
-    uint32_t              event_queue_cap;      /* 0 = default (64) */
+    uint32_t              event_queue_cap;      /* 0 = default (64); rejected if cap * slot exceeds SIZE_MAX */
     uint32_t              async_table_cap;      /* 0 = default (16); pre-reserved async slots */
     uint32_t              handle_table_cap;     /* 0 = default (256) */
 } cart_host_cfg_t;

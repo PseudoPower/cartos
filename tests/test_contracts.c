@@ -23,6 +23,7 @@ CHECK(sizeof(cart_manifest_t) == 888, "single host-owned inspect scratch");
 CHECK(sizeof(cart_resource_req_t) == 8, "minimum and preferred host memory");
 CHECK(offsetof(cart_manifest_t, resources) == 880, "append resource requirements");
 CHECK(sizeof(cart_mem_ticket_t) == 8, "opaque memory ticket");
+CHECK((size_t)64u <= SIZE_MAX / sizeof(cart_event_t), "default FIFO byte count fits size_t");
 
 #ifndef __cplusplus
 typedef cart_err_t (*check_fn)(const cart_host_t *, const char *, const cart_manifest_t *,
@@ -43,6 +44,11 @@ CHECK(_Generic((cart_preflight_visit_fn)0, visit_fn: 1, default: 0), "optional f
 CHECK(sizeof(cart_handle_entry_t) == 20, "real RV32 handle slot");
 CHECK(sizeof(cart_async_resource_t) == 16, "RV32 transferred resource");
 CHECK(sizeof(cart_async_slot_t) == 96, "real RV32 async completion slot");
+CHECK((size_t)256u <= SIZE_MAX / sizeof(cart_handle_entry_t), "default handle table fits ILP32 size_t");
+CHECK((size_t)64u <= SIZE_MAX / sizeof(cart_event_t), "default FIFO fits ILP32 size_t");
+CHECK((size_t)16u <= SIZE_MAX / sizeof(cart_async_slot_t), "default async table fits ILP32 size_t");
+CHECK(!((size_t)UINT32_MAX <= SIZE_MAX / sizeof(cart_event_t)), "UINT32_MAX FIFO slots overflow ILP32");
+CHECK(!((size_t)UINT32_MAX <= SIZE_MAX / sizeof(cart_async_slot_t)), "UINT32_MAX async slots overflow ILP32");
 #define REAL_CORE_BYTES(handles, events, jobs) \
     (sizeof(struct cart_host) + (handles) * sizeof(cart_handle_entry_t) + \
      (events) * sizeof(cart_event_t) + (jobs) * sizeof(cart_async_slot_t))
