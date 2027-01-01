@@ -25,4 +25,19 @@ if(NOT CARTOS_BUILD_HEADLESS)
     target_include_directories(lvgl PUBLIC ui_lvgl)
     target_link_libraries(lvgl PUBLIC cartos_core)
     cartos_apply_strict_warnings(cartos_ui_lvgl)
+
+    # Of ibreader's applications only the bitmap font, for what the shared one lacks.
+    add_library(cartos_ibreader_builtin STATIC ${CARTOS_IBREADER_SRC}/apps/reader/font_builtin.c)
+    target_include_directories(cartos_ibreader_builtin SYSTEM PUBLIC ${CARTOS_IBREADER_SRC}/apps/reader)
+    target_link_libraries(cartos_ibreader_builtin PUBLIC ibreader::reader)
+    target_compile_options(cartos_ibreader_builtin PRIVATE -w ${CARTOS_SAN_FLAGS})
+
+    add_library(cartos_mod_ibreader STATIC
+        mod_ibreader/mod_ibreader.c mod_ibreader/rdr_doc.c mod_ibreader/rdr_font.c mod_ibreader/rdr_image.c)
+    set_source_files_properties(mod_ibreader/rdr_image.c PROPERTIES COMPILE_OPTIONS -Wno-frame-larger-than)
+    target_include_directories(cartos_mod_ibreader PUBLIC mod_ibreader)
+    target_include_directories(cartos_mod_ibreader SYSTEM PRIVATE ${CARTOS_IBREADER_SRC}/third_party)
+    target_link_libraries(cartos_mod_ibreader
+        PUBLIC cartos_core cartos_module_api cartos_mod_font PRIVATE cartos_ibreader_builtin ibreader::reader)
+    cartos_apply_strict_warnings(cartos_mod_ibreader)
 endif()

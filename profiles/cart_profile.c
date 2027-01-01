@@ -12,9 +12,10 @@
     {"kv",      1u, false, {KIB(64),  false, false}},         \
     {"timer",   1u, false, {KIB(16),  false, false}}
 
-/* System pool: shared fonts and decoded images. */
-#define READER_SERVICES                                       \
-    {"reader",  1u, false, {KIB(2048), true, false}},         \
+/* One document and two pages. A computer has room for illustrations as well.
+ * System pool: shared fonts and decoded images. */
+#define READER_SERVICES(kib)                                  \
+    {"reader",  1u, false, {KIB(kib), true, false}},          \
     {"image",   1u, false, {KIB(1024), true, false}},         \
     {"archive", 1u, false, {KIB(256), false, false}},         \
     {"crypto",  1u, false, {KIB(64),  false, false}}
@@ -25,13 +26,13 @@
 
 static const cart_profile_service_t standard_services[] = {STANDARD_SERVICES};
 static const cart_profile_service_t reader_services[] = {
-    STANDARD_SERVICES, READER_SERVICES, HTTP_SERVICE
+    STANDARD_SERVICES, READER_SERVICES(2048), HTTP_SERVICE
 };
 static const cart_profile_service_t audio_services[] = {
     STANDARD_SERVICES, HTTP_SERVICE, AUDIO_SERVICE
 };
 static const cart_profile_service_t desktop_services[] = {
-    STANDARD_SERVICES, READER_SERVICES, HTTP_SERVICE, AUDIO_SERVICE
+    STANDARD_SERVICES, READER_SERVICES(6144), HTTP_SERVICE, AUDIO_SERVICE
 };
 
 #define LIST(a) .services = (a), .count = (uint8_t)(sizeof(a) / sizeof((a)[0]))

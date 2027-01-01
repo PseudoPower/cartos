@@ -1,0 +1,36 @@
+#ifndef CARTOS_MOD_IBREADER_H
+#define CARTOS_MOD_IBREADER_H
+
+/* reader v1 on ibreader: .ikb books from files or blobs.
+ *
+ * One worker lays out and draws; the main thread only checks, charges and
+ * queues. Every document has one fixed budget for whatever ibreader allocates.
+ * Pages are charged one by one and live until their last reader lets go. */
+#include "cart_file.h"
+#include "cart_font.h"
+#include "cart_host.h"
+#include "cart_work.h"
+
+typedef struct mod_ibreader mod_ibreader_t;
+
+typedef struct {
+    const cart_sys_hal_t *sys;   /* heap and a lock of its own, copied */
+    cart_file_api_t       files; /* open may be NULL: blobs only */
+    cart_font_t          *font;  /* shared; NULL draws everything with ibreader's built-in
+                                    bitmaps, which look the same everywhere */
+    cart_notify_t         notify; /* asks for mod_ibreader_work() */
+    uint32_t              doc_bytes; /* budget of a document: indexes, one chapter with its
+                                        layout, twice that while changing chapters if it
+                                        fits, and image decoding. At least 128 KiB */
+} mod_ibreader_cfg_t;
+
+cart_err_t     mod_ibreader_create(const mod_ibreader_cfg_t *cfg, mod_ibreader_t **out);
+/* CART_ERR_BUSY while a document or page is still alive. */
+cart_err_t     mod_ibreader_destroy(mod_ibreader_t *m);
+cart_service_t mod_ibreader_service(mod_ibreader_t *m);
+/* Worker thread: does one job. CART_WORK_NOW if more wait, else CART_WORK_IDLE. */
+uint32_t       mod_ibreader_work(void *m);
+/* Any thread: something is queued or running. */
+bool           mod_ibreader_busy(mod_ibreader_t *m);
+
+#endif /* CARTOS_MOD_IBREADER_H */

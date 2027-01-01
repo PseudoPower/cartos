@@ -42,5 +42,7 @@ void cart_font_metrics(const cart_font_t *font, uint16_t px, cart_font_metrics_t
  * if dst is given and cap >= width * height; false when it does not fit. */
 bool cart_font_glyph(cart_font_t *font, uint16_t px, uint32_t codepoint, cart_glyph_t *out,
                      uint8_t *dst, size_t cap);
+/* Width alone, for layout. Leaves the cache as it is. */
+bool cart_font_advance(const cart_font_t *font, uint16_t px, uint32_t codepoint, int16_t *out);
 
 #endif /* CARTOS_FONT_H */

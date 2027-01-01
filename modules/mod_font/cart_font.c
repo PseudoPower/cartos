@@ -173,3 +173,14 @@ bool cart_font_glyph(cart_font_t *f, uint16_t px, uint32_t cp, cart_glyph_t *out
     f->sys.unlock_fn(f->sys.ctx);
     return ok;
 }
+
+bool cart_font_advance(const cart_font_t *f, uint16_t px, uint32_t cp, int16_t *out)
+{
+    /* Reads the file and nothing else, so no lock. */
+    const int g = px == 0u || cp > 0x10FFFFu ? 0 : stbtt_FindGlyphIndex(&f->info, (int)cp);
+    if (g == 0) return false;
+    int advance = 0, bearing = 0;
+    stbtt_GetGlyphHMetrics(&f->info, g, &advance, &bearing);
+    *out = (int16_t)floorf((float)advance * scale_of(f, px) + 0.5f);
+    return true;
+}

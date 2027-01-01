@@ -12,6 +12,7 @@
  * Asynchronous, answered by CART_EV_ASYNC_DONE (handle, payload):
  *   OPEN          source:u16 uri_len:u16 blob:u32 uri
  *                 -> CART_TYPE_READER_DOC, chapters:u32 toc_entries:u32
+ *                    FAULT for a damaged file or no book, VERSION for a newer format
  *   LOAD_CHAPTER  doc:u32 chapter:u32
  *                 -> no handle, chapter:u32 length:u32. Optional warm-up, RENDER
  *                    loads what it needs

@@ -1,0 +1,614 @@
+#include "rdr_priv.h"
+
+#include <string.h>
+
+#define JOBS 16u
+
+typedef struct {
+    uint16_t              op;
+    uint32_t              req_id;
+    uint32_t              app_gen;
+    rdr_doc_t            *doc;
+    rdr_page_t           *page;  /* RENDER and PREFETCH draw here */
+    bool                  spare; /* RENDER: the page comes from the PREFETCH before it */
+    bool                  due;   /* PREFETCH: leaves its page behind */
+    rdr_view_t            view;
+    cart_reader_loc_t     at;
+    uint8_t               hint;
+    cart_reader_toc_req_t toc;
+    struct blob          *blob;
+} job_t;
+
+typedef struct blob {
+    cart_blob_desc_t   desc; /* first: the handle points here */
+    mod_ibreader_t    *m;
+    cart_mem_ledger_t *ledger;
+    cart_mem_ticket_t  ticket;
+    size_t             cap;
+    uint8_t            data[];
+} blob_t;
+
+struct mod_ibreader {
+    cart_sys_hal_t     sys;
+    mod_ibreader_cfg_t cfg;
+    atomic_uint        alive; /* documents, pages and blobs */
+    /* Under sys's lock. The host is never called with it held. */
+    job_t              job[JOBS];
+    uint32_t           queued;
+    bool               running;
+    rdr_doc_t         *current; /* of the running job */
+};
+
+static void lock(mod_ibreader_t *m) { m->sys.lock_fn(m->sys.ctx); }
+static void unlock(mod_ibreader_t *m) { m->sys.unlock_fn(m->sys.ctx); }
+
+/* Charged, then allocated. */
+static cart_err_t obtain(mod_ibreader_t *m, cart_mem_ledger_t *ledger, cart_mem_account_t account,
+                         size_t bytes, size_t extra, void **out, cart_mem_ticket_t *ticket)
+{
+    cart_err_t err = cart_mem_reserve(ledger, account, bytes + extra, ticket);
+    if (err != CART_OK) return err;
+    *out = m->sys.alloc_fn(m->sys.ctx, bytes);
+    err = *out ? cart_mem_commit(ledger, *ticket, bytes + extra) : CART_ERR_NOMEM;
+    if (err != CART_OK) {
+        m->sys.free_fn(m->sys.ctx, *out);
+        (void)cart_mem_release(ledger, *ticket);
+        return err;
+    }
+    atomic_fetch_add(&m->alive, 1u);
+    return CART_OK;
+}
+
+static void give_back(mod_ibreader_t *m, cart_mem_ledger_t *ledger, void *p, cart_mem_ticket_t ticket)
+{
+    m->sys.free_fn(m->sys.ctx, p);
+    (void)cart_mem_release(ledger, ticket);
+    atomic_fetch_sub(&m->alive, 1u);
+}
+
+/* ---- Pages ---- */
+
+static void page_retain(const cart_surface_desc_t *s)
+{
+    atomic_fetch_add_explicit(&((rdr_page_t *)(uintptr_t)s)->refs, 1u, memory_order_relaxed);
+}
+
+static void page_release(const cart_surface_desc_t *s)
+{
+    rdr_page_t *p = (rdr_page_t *)(uintptr_t)s;
+    if (atomic_fetch_sub_explicit(&p->refs, 1u, memory_order_acq_rel) == 1u) {
+        give_back(p->m, p->ledger, p, p->ticket);
+    }
+}
+
+static void page_drop(rdr_page_t *p)
+{
+    if (p) page_release(&p->desc);
+}
+
+static void page_dtor(void *ptr, void *ctx)
+{
+    (void)ctx;
+    page_drop((rdr_page_t *)ptr);
+}
+
+static uint32_t stride_of(const rdr_view_t *v)
+{
+    return v->format == CART_PIX_I1 ? (v->width + 7u) / 8u
+         : v->format == CART_PIX_I4 ? (v->width + 1u) / 2u : v->width;
+}
+
+static size_t page_bytes(const rdr_view_t *v)
+{
+    return sizeof(rdr_page_t) + (size_t)stride_of(v) * v->height;
+}
+
+/* A blank page, or an old one of the same size put to new use. */
+static void page_prepare(rdr_page_t *p, const rdr_view_t *v)
+{
+    p->drawn = false;
+    p->desc = (cart_surface_desc_t){
+        .width = v->width, .height = v->height, .stride = (uint16_t)stride_of(v),
+        .fmt = (cart_pixel_fmt_t)v->format, .pixels = p->rows, .pixel_bytes = p->bytes - sizeof(*p),
+        .retain = page_retain, .release = page_release
+    };
+}
+
+static cart_err_t page_new(rdr_doc_t *d, cart_mem_account_t account, const rdr_view_t *v, rdr_page_t **out)
+{
+    void *p = NULL;
+    cart_mem_ticket_t ticket = 0u;
+    cart_mem_ledger_t *ledger = cart_host_memory(d->host);
+    const size_t bytes = page_bytes(v);
+    const cart_err_t err = obtain(d->m, ledger, account, bytes, 0u, &p, &ticket);
+    if (err != CART_OK) return err;
+    rdr_page_t *page = (rdr_page_t *)p;
+    memset(page, 0, sizeof(*page));
+    atomic_init(&page->refs, 1u);
+    page->m = d->m;
+    page->ledger = ledger;
+    page->ticket = ticket;
+    page->bytes = bytes;
+    page_prepare(page, v);
+    *out = page;
+    return CART_OK;
+}
+
+static bool page_shows(const rdr_page_t *p, const rdr_view_t *v, cart_reader_loc_t at)
+{
+    return p->drawn && p->desc.fmt == (cart_pixel_fmt_t)v->format && rdr_view_same(&p->view, v) &&
+           p->meta.start.chapter == at.chapter && at.offset >= p->from && at.offset <= p->last;
+}
+
+/* ---- Documents and blobs ---- */
+
+static void doc_drop(rdr_doc_t *d)
+{
+    if (!d || atomic_fetch_sub_explicit(&d->refs, 1u, memory_order_acq_rel) > 1u) return;
+    mod_ibreader_t *m = d->m;
+    page_drop(d->spare);
+    rdr_doc_close(d);
+    m->sys.free_fn(m->sys.ctx, d->copy);
+    give_back(m, cart_host_memory(d->host), d, d->ticket);
+}
+
+static void doc_dtor(void *ptr, void *ctx)
+{
+    (void)ctx;
+    doc_drop((rdr_doc_t *)ptr);
+}
+
+static void blob_drop(blob_t *b)
+{
+    if (b) give_back(b->m, b->ledger, b, b->ticket);
+}
+
+static void blob_dtor(void *ptr, void *ctx)
+{
+    (void)ctx;
+    blob_drop((blob_t *)ptr);
+}
+
+static cart_err_t doc_new(mod_ibreader_t *m, cart_host_t *host, cart_mem_account_t account,
+                          const cart_reader_source_t *src, rdr_doc_t **out)
+{
+    const cart_blob_desc_t *blob = NULL;
+    if (src->kind == CART_READER_SOURCE_BLOB) {
+        blob = (const cart_blob_desc_t *)cart_handle_get(host, src->blob, CART_TYPE_BLOB);
+        if (!blob) return CART_ERR_NOT_FOUND;
+        if (blob->len == 0u) return CART_ERR_FAULT;
+    } else if (!m->cfg.files.open) {
+        return CART_ERR_DENIED;
+    }
+    const size_t copy = blob ? blob->len : 0u;
+    if (copy > SIZE_MAX - sizeof(rdr_doc_t) - m->cfg.doc_bytes) return CART_ERR_QUOTA;
+    void *p = NULL;
+    cart_mem_ticket_t ticket = 0u;
+    const cart_err_t err = obtain(m, cart_host_memory(host), account, sizeof(rdr_doc_t),
+                                  (m->cfg.doc_bytes - sizeof(rdr_doc_t)) + copy, &p, &ticket);
+    if (err != CART_OK) return err;
+    rdr_doc_t *d = (rdr_doc_t *)p;
+    memset(d, 0, sizeof(*d));
+    atomic_init(&d->refs, 1u);
+    atomic_init(&d->budget.cancelled, false);
+    d->m = m;
+    d->host = host;
+    d->app_gen = account.app_gen;
+    d->ticket = ticket;
+    d->budget.sys = &m->sys;
+    d->budget.limit = m->cfg.doc_bytes - sizeof(rdr_doc_t);
+    d->files = m->cfg.files;
+    d->style = (cart_reader_style_t){
+        .font_px = 32u, .line_percent = 160u, .margin_x = 36u, .margin_y = 40u, .justify = true
+    };
+    d->images = rdr_image_decoder(&d->budget);
+    if (m->cfg.font) rdr_font_init(&d->faces, m->cfg.font, &d->font);
+    else rd_builtin_font_init(&d->plain, &d->font);
+    if (blob) {
+        d->copy = (uint8_t *)m->sys.alloc_fn(m->sys.ctx, copy);
+        if (!d->copy) {
+            doc_drop(d);
+            return CART_ERR_NOMEM;
+        }
+        memcpy(d->copy, blob->data, copy);
+        d->size = copy;
+    } else {
+        memcpy(d->uri, src->uri, src->uri_len);
+        d->uri_len = src->uri_len;
+    }
+    *out = d;
+    return CART_OK;
+}
+
+/* ---- Worker ---- */
+
+static void job_drop(mod_ibreader_t *m, job_t *j)
+{
+    lock(m);
+    if (j->due) j->doc->spare_due = false;
+    if (j->spare) j->doc->spare_taken = false;
+    unlock(m);
+    page_drop(j->page);
+    blob_drop(j->blob);
+    doc_drop(j->doc);
+}
+
+static cart_err_t do_render(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_resource_t *res)
+{
+    rdr_doc_t *d = j->doc;
+    if (j->spare) {
+        lock(m);
+        j->page = d->spare;
+        d->spare = NULL;
+        d->spare_taken = false;
+        j->spare = false;
+        unlock(m);
+    }
+    if (!j->page) return CART_ERR_FAULT; /* cannot happen: jobs run in order */
+    if (!page_shows(j->page, &j->view, j->at)) {
+        page_prepare(j->page, &j->view);
+        const cart_err_t err = rdr_doc_draw(d, &j->view, j->at, j->page);
+        if (err != CART_OK) return err;
+    }
+    j->page->desc.refresh_hint = (cart_refresh_hint_t)j->hint;
+    cart_reader_page_encode(w, &j->page->meta);
+    lock(m);
+    d->shown = true;
+    d->last_view = j->view;
+    d->last_meta = j->page->meta;
+    unlock(m);
+    *res = (cart_async_resource_t){.type_id = CART_TYPE_SURFACE, .ptr = j->page, .dtor = page_dtor};
+    j->page = NULL;
+    return CART_OK;
+}
+
+/* Failing to guess ahead is no error: the page is drawn when it is asked for. */
+static void do_prefetch(mod_ibreader_t *m, job_t *j)
+{
+    if (!j->due) return;
+    rdr_doc_t *d = j->doc;
+    lock(m);
+    const bool wanted = !d->spare_taken && d->shown && (d->last_meta.flags & CART_READER_PAGE_LAST) == 0u;
+    const rdr_view_t view = d->last_view;
+    const cart_reader_loc_t at = d->last_meta.next;
+    unlock(m);
+    if (wanted && page_bytes(&view) == j->page->bytes) {
+        page_prepare(j->page, &view);
+        (void)rdr_doc_draw(d, &view, at, j->page);
+    }
+    lock(m);
+    d->spare_due = false;
+    j->due = false;
+    if (d->spare_taken || j->page->drawn) {
+        d->spare = j->page;
+        j->page = NULL;
+    }
+    unlock(m);
+}
+
+static cart_err_t run(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_resource_t *res)
+{
+    rdr_doc_t *d = j->doc;
+    cart_err_t err = CART_OK;
+    switch (j->op) {
+    case CART_READER_OP_OPEN:
+        err = rdr_doc_open(d);
+        if (err != CART_OK) return err;
+        cart_reader_pair_encode(w, d->index.chapter_count, d->book.hdr.toc_count);
+        atomic_fetch_add_explicit(&d->refs, 1u, memory_order_relaxed);
+        *res = (cart_async_resource_t){.type_id = CART_TYPE_READER_DOC, .ptr = d, .dtor = doc_dtor};
+        return CART_OK;
+    case CART_READER_OP_LOAD_CHAPTER: {
+        uint32_t length = 0u;
+        err = rdr_doc_load(d, j->at.chapter, &length);
+        cart_reader_pair_encode(w, j->at.chapter, length);
+        return err;
+    }
+    case CART_READER_OP_RENDER:
+        return do_render(m, j, w, res);
+    case CART_READER_OP_PREFETCH:
+        do_prefetch(m, j);
+        return CART_OK;
+    default: { /* GET_TOC */
+        cart_reader_toc_head_t head;
+        cart_wr_t entries = cart_wr_init(j->blob->data, j->blob->cap);
+        err = rdr_doc_toc(d, &j->toc, &entries, &head);
+        if (err == CART_OK && entries.bad) err = CART_ERR_FAULT;
+        if (err != CART_OK) return err;
+        cart_reader_toc_head_encode(w, &head);
+        j->blob->desc = (cart_blob_desc_t){j->blob->data, (uint32_t)entries.len};
+        *res = (cart_async_resource_t){.type_id = CART_TYPE_BLOB, .ptr = j->blob, .dtor = blob_dtor};
+        j->blob = NULL;
+        return CART_OK;
+    }
+    }
+}
+
+uint32_t mod_ibreader_work(void *ctx)
+{
+    mod_ibreader_t *m = (mod_ibreader_t *)ctx;
+    lock(m);
+    if (m->queued == 0u) {
+        unlock(m);
+        return CART_WORK_IDLE;
+    }
+    job_t j = m->job[0];
+    --m->queued;
+    memmove(&m->job[0], &m->job[1], m->queued * sizeof(m->job[0]));
+    m->running = true;
+    m->current = j.doc;
+    unlock(m);
+
+    uint8_t payload[CART_READER_PAGE_SIZE];
+    cart_wr_t w = cart_wr_init(payload, sizeof(payload));
+    cart_async_resource_t res = {.type_id = CART_TYPE_NONE};
+    const cart_err_t err = run(m, &j, &w, &res);
+    cart_host_t *host = j.doc->host;
+    lock(m);
+    m->current = NULL; /* an unload from here on has nothing to interrupt */
+    unlock(m);
+    /* STALE if the application is gone; the host then disposes of the result. */
+    (void)cart_complete_async(host, j.app_gen, j.req_id, err, payload, err == CART_OK ? w.len : 0u,
+                              res.type_id != CART_TYPE_NONE ? &res : NULL);
+    job_drop(m, &j);
+    lock(m);
+    m->running = false;
+    const bool more = m->queued != 0u;
+    unlock(m);
+    return more ? CART_WORK_NOW : CART_WORK_IDLE;
+}
+
+bool mod_ibreader_busy(mod_ibreader_t *m)
+{
+    lock(m);
+    const bool busy = m->queued != 0u || m->running;
+    unlock(m);
+    return busy;
+}
+
+/* ---- Service ---- */
+
+static rdr_doc_t *find(cart_host_t *host, cart_handle_t h)
+{
+    return (rdr_doc_t *)cart_handle_get(host, h, CART_TYPE_READER_DOC);
+}
+
+/* The page of a RENDER: what PREFETCH left or is about to leave, else a new one.
+ * So at most two pages exist: the visible one and this. */
+static cart_err_t render_page(mod_ibreader_t *m, cart_mem_account_t account, job_t *j)
+{
+    rdr_doc_t *d = j->doc;
+    const size_t bytes = page_bytes(&j->view);
+    rdr_page_t *old = NULL;
+    lock(m);
+    if (d->spare_due && !d->spare_taken && d->spare_bytes == bytes) {
+        j->spare = d->spare_taken = true;
+    } else if (!d->spare_taken) {
+        old = d->spare;
+        d->spare = NULL;
+    }
+    unlock(m);
+    if (j->spare) return CART_OK;
+    if (old && old->bytes == bytes) {
+        j->page = old;
+        return CART_OK;
+    }
+    page_drop(old);
+    return page_new(d, account, &j->view, &j->page);
+}
+
+static cart_err_t prefetch_page(mod_ibreader_t *m, cart_mem_account_t account, job_t *j)
+{
+    rdr_doc_t *d = j->doc;
+    if (!d->asked) return CART_ERR_INVALID; /* nothing to be after */
+    const size_t bytes = page_bytes(&d->asked_view);
+    lock(m);
+    const bool pending = d->spare_due || d->spare_taken;
+    rdr_page_t *page = pending ? NULL : d->spare;
+    if (!pending) d->spare = NULL;
+    unlock(m);
+    if (pending) return CART_OK; /* one is enough */
+    if (page && page->bytes != bytes) {
+        page_drop(page);
+        page = NULL;
+    }
+    if (!page) {
+        const cart_err_t err = page_new(d, account, &d->asked_view, &page);
+        if (err != CART_OK) return err;
+    }
+    j->page = page;
+    lock(m);
+    d->spare_due = j->due = true;
+    d->spare_bytes = bytes;
+    unlock(m);
+    return CART_OK;
+}
+
+static cart_err_t toc_blob(mod_ibreader_t *m, cart_mem_account_t account, job_t *j)
+{
+    const uint32_t total = j->doc->book.hdr.toc_count;
+    const uint32_t left = j->toc.offset < total ? total - j->toc.offset : 0u;
+    const size_t cap = (size_t)(left < j->toc.limit ? left : j->toc.limit) * CART_READER_TOC_SIZE;
+    void *p = NULL;
+    cart_mem_ticket_t ticket = 0u;
+    cart_mem_ledger_t *ledger = cart_host_memory(j->doc->host);
+    const cart_err_t err = obtain(m, ledger, account, sizeof(blob_t) + cap, 0u, &p, &ticket);
+    if (err != CART_OK) return err;
+    j->blob = (blob_t *)p;
+    *j->blob = (blob_t){.m = m, .ledger = ledger, .ticket = ticket, .cap = cap};
+    return CART_OK;
+}
+
+/* Decodes and obtains everything the job needs. What it took is in j, also on
+ * failure. */
+static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account_t account,
+                          const uint8_t *req, size_t len, job_t *j)
+{
+    cart_handle_t h = CART_HANDLE_INVALID;
+    cart_reader_render_t q;
+    switch (j->op) {
+    case CART_READER_OP_OPEN: {
+        cart_reader_source_t src;
+        if (!cart_reader_source_decode(req, len, &src)) return CART_ERR_INVALID;
+        return doc_new(m, host, account, &src, &j->doc);
+    }
+    case CART_READER_OP_LOAD_CHAPTER:
+        if (!cart_reader_pair_decode(req, len, &h, &j->at.chapter)) return CART_ERR_INVALID;
+        break;
+    case CART_READER_OP_RENDER:
+        if (!cart_reader_render_decode(req, len, &q)) return CART_ERR_INVALID;
+        if (q.format != CART_PIX_I1 && q.format != CART_PIX_I4 && q.format != CART_PIX_L8) return CART_ERR_INVALID;
+        h = q.doc;
+        j->at = q.at;
+        j->hint = q.hint;
+        break;
+    case CART_READER_OP_PREFETCH: {
+        cart_rd_t r = cart_rd_init(req, len);
+        h = cart_rd_u32(&r);
+        if (!cart_rd_done(&r)) return CART_ERR_INVALID;
+        break;
+    }
+    case CART_READER_OP_GET_TOC:
+        if (!cart_reader_toc_req_decode(req, len, &j->toc)) return CART_ERR_INVALID;
+        h = j->toc.doc;
+        break;
+    default:
+        return CART_ERR_INVALID;
+    }
+    rdr_doc_t *d = find(host, h);
+    if (!d) return CART_ERR_NOT_FOUND;
+    if (j->at.chapter >= d->index.chapter_count) return CART_ERR_INVALID;
+    atomic_fetch_add_explicit(&d->refs, 1u, memory_order_relaxed);
+    j->doc = d;
+    if (j->op == CART_READER_OP_GET_TOC) return toc_blob(m, account, j);
+    if (j->op == CART_READER_OP_PREFETCH) return prefetch_page(m, account, j);
+    if (j->op != CART_READER_OP_RENDER) return CART_OK;
+
+    lock(m);
+    j->view = (rdr_view_t){.width = q.width, .height = q.height, .format = q.format, .style = d->style};
+    unlock(m);
+    if (!rdr_view_ok(&j->view)) return CART_ERR_INVALID;
+    const cart_err_t err = render_page(m, account, j);
+    if (err == CART_OK) {
+        d->asked = true;
+        d->asked_view = j->view;
+    }
+    return err;
+}
+
+static cart_err_t call_async(void *ctx, cart_host_t *host, cart_mem_account_t account, uint32_t req_id,
+                             uint16_t op, const uint8_t *req, size_t len)
+{
+    mod_ibreader_t *m = (mod_ibreader_t *)ctx;
+    lock(m);
+    const bool full = m->queued == JOBS; /* only this thread adds */
+    unlock(m);
+    if (full) return CART_ERR_BUSY;
+    job_t j = {.op = op, .req_id = req_id, .app_gen = account.app_gen};
+    const cart_err_t err = prepare(m, host, account, req, len, &j);
+    if (err != CART_OK) {
+        if (j.doc) job_drop(m, &j);
+        return err;
+    }
+    lock(m);
+    m->job[m->queued++] = j;
+    unlock(m);
+    cart_notify(&m->cfg.notify);
+    return CART_OK;
+}
+
+static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t account, uint16_t op,
+                            const uint8_t *req, size_t len, uint8_t *resp, size_t *resp_len)
+{
+    (void)account;
+    mod_ibreader_t *m = (mod_ibreader_t *)ctx;
+    cart_wr_t w = cart_wr_init(resp, resp && resp_len ? *resp_len : 0u);
+    cart_handle_t h = CART_HANDLE_INVALID;
+    rdr_doc_t *d = NULL;
+    if (op == CART_READER_OP_SET_STYLE) {
+        cart_reader_style_t style;
+        if (!cart_reader_style_decode(req, len, &h, &style)) return CART_ERR_INVALID;
+        d = find(host, h);
+        if (!d) return CART_ERR_NOT_FOUND;
+        lock(m);
+        d->style = style;
+        unlock(m);
+    } else if (op == CART_READER_OP_GET_PROGRESS) {
+        cart_rd_t r = cart_rd_init(req, len);
+        h = cart_rd_u32(&r);
+        if (!cart_rd_done(&r)) return CART_ERR_INVALID;
+        d = find(host, h);
+        if (!d) return CART_ERR_NOT_FOUND;
+        lock(m);
+        const cart_reader_page_t at = d->last_meta; /* the beginning until something is shown */
+        unlock(m);
+        cart_reader_loc_encode(&w, at.start);
+        cart_wr_u32(&w, rdr_doc_parts(d, &at));
+    } else if (op == CART_READER_OP_RESOLVE) {
+        uint32_t parts = 0u;
+        if (!cart_reader_pair_decode(req, len, &h, &parts) || parts > CART_READER_PARTS) return CART_ERR_INVALID;
+        d = find(host, h);
+        if (!d) return CART_ERR_NOT_FOUND;
+        cart_reader_loc_encode(&w, rdr_doc_resolve(d, parts));
+    } else {
+        return CART_ERR_INVALID;
+    }
+    if (w.bad) return CART_ERR_OVERFLOW;
+    if (resp_len) *resp_len = w.len;
+    return CART_OK;
+}
+
+static void on_unload(void *ctx, cart_host_t *host, uint32_t app_gen)
+{
+    (void)host;
+    mod_ibreader_t *m = (mod_ibreader_t *)ctx;
+    lock(m);
+    if (m->current && m->current->app_gen == app_gen) atomic_store(&m->current->budget.cancelled, true);
+    unlock(m);
+    for (;;) {
+        job_t j;
+        bool found = false;
+        lock(m);
+        for (uint32_t i = 0u; i < m->queued && !found; ++i) {
+            if (m->job[i].app_gen != app_gen) continue;
+            found = true;
+            j = m->job[i];
+            --m->queued;
+            memmove(&m->job[i], &m->job[i + 1u], (m->queued - i) * sizeof(j));
+        }
+        unlock(m);
+        if (!found) return;
+        job_drop(m, &j);
+    }
+}
+
+cart_service_t mod_ibreader_service(mod_ibreader_t *m)
+{
+    return (cart_service_t){
+        .name = CART_READER_SERVICE, .version = CART_READER_VERSION, .ctx = m,
+        .memory = {.max_app_bytes = UINT32_MAX},
+        .call_sync = call_sync, .call_async = call_async, .on_app_unload = on_unload
+    };
+}
+
+cart_err_t mod_ibreader_create(const mod_ibreader_cfg_t *cfg, mod_ibreader_t **out)
+{
+    if (!cfg || !cfg->sys || !out || cfg->doc_bytes < 128u * 1024u) return CART_ERR_INVALID;
+    mod_ibreader_t *m = (mod_ibreader_t *)cfg->sys->alloc_fn(cfg->sys->ctx, sizeof(*m));
+    if (!m) return CART_ERR_NOMEM;
+    memset(m, 0, sizeof(*m));
+    m->sys = *cfg->sys;
+    m->cfg = *cfg;
+    m->cfg.sys = &m->sys;
+    atomic_init(&m->alive, 0u);
+    *out = m;
+    return CART_OK;
+}
+
+cart_err_t mod_ibreader_destroy(mod_ibreader_t *m)
+{
+    if (!m) return CART_OK;
+    if (atomic_load(&m->alive) != 0u || mod_ibreader_busy(m)) return CART_ERR_BUSY;
+    m->sys.free_fn(m->sys.ctx, m);
+    return CART_OK;
+}
