@@ -173,6 +173,31 @@ static inline void cart_rd_str(cart_rd_t *r, char *dst, size_t field)
     memcpy(dst, p, field);
 }
 
+/* Strict UTF-8 without NUL: no overlong forms, surrogates or cut sequences, so
+ * a consumer that steps by lead byte cannot run past the end. */
+static inline bool cart_utf8_valid(const uint8_t *s, size_t n)
+{
+    size_t i = 0u;
+    while (i < n) {
+        const uint32_t c = s[i++];
+        if (c == 0u) return false;
+        if (c < 0x80u) continue;
+        const uint32_t more = c >= 0xF0u ? 3u : c >= 0xE0u ? 2u : 1u;
+        if (c < 0xC2u || c > 0xF4u || more > n - i) return false;
+        uint32_t cp = c & (0x3Fu >> more);
+        for (uint32_t k = 0u; k < more; ++k) {
+            const uint32_t t = s[i++];
+            if ((t & 0xC0u) != 0x80u) return false;
+            cp = (cp << 6u) | (t & 0x3Fu);
+        }
+        if ((more == 2u && cp < 0x800u) || (more == 3u && (cp < 0x10000u || cp > 0x10FFFFu)) ||
+            (cp >= 0xD800u && cp <= 0xDFFFu)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static inline bool cart_rd_done(const cart_rd_t *r) { return !r->bad && r->pos == r->len; }
 
 #endif /* CARTOS_ABI_WIRE_H */

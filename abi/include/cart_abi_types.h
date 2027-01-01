@@ -26,12 +26,14 @@ typedef enum {
 typedef uint32_t cart_handle_t;
 #define CART_HANDLE_INVALID ((cart_handle_t)0u)
 
-/* Built-in cross-module handle types; domain modules allocate from CART_TYPE_USER */
+/* Every handle type in use, built-in or domain. Domain types start at
+ * CART_TYPE_USER and are registered here so that modules never collide. */
 enum {
     CART_TYPE_NONE    = 0,
     CART_TYPE_SURFACE = 1, /* cart_surface_desc_t: engine -> UI zero-copy frame */
     CART_TYPE_BLOB    = 2, /* cart_blob_desc_t: host read-only buffer for blob_read */
-    CART_TYPE_USER    = 0x0100
+    CART_TYPE_USER    = 0x0100,
+    CART_TYPE_READER_DOC = CART_TYPE_USER /* reader v1 document session */
 };
 
 /* Zero-copy data plane shared between any rendering engine and UI backend. */

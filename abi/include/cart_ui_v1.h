@@ -1,0 +1,399 @@
+#ifndef CARTOS_UI_V1_H
+#define CARTOS_UI_V1_H
+
+/* ui.tree v1: a retained widget tree changed by batches of records.
+ *
+ * APPLY_BATCH request: records, each 4-byte aligned, at most 4 KiB in all.
+ *   op:u8 reserved:u8 size:u16 node_id:u32, then by op
+ *     CREATE    kind:u16 reserved:u16 parent_id:u32   appended as last child
+ *     SET_PROP  prop:u16 len:u16 value, zero padded to 4 bytes
+ *     REMOVE    (nothing)                             the whole subtree
+ *     MOVE      parent_id:u32 index:u32               CART_UI_INDEX_END appends
+ *     COMMIT    hint:u16 reserved:u16                 node_id 0, once, last
+ *   size counts the whole record. Node IDs are chosen by the app, never 0.
+ *   A batch applies completely or not at all; the first error is returned.
+ *   No response.
+ *
+ * GET_METRICS: empty request, response
+ *   width:u16 height:u16 dpi:u16 reserved:u16 caps:u32                   12 B
+ *
+ * Exactly one Screen may exist. It is the only node with parent 0. To replace
+ * it, REMOVE the old one and CREATE the new one in a single batch.
+ *
+ * Handles in SURFACE / BLOB stay owned by the app. The backend takes its own
+ * reference to a surface before the call returns, and copies or decodes a blob,
+ * so the app may drop either one right after a successful batch. */
+#include "cart_abi_wire.h"
+
+#define CART_UI_SERVICE "ui.tree"
+#define CART_UI_VERSION 1u
+
+enum { CART_UI_OP_APPLY_BATCH = 1, CART_UI_OP_GET_METRICS = 2 };
+
+#define CART_UI_BATCH_MAX 4096u
+#define CART_UI_TEXT_MAX  1024u /* bytes of UTF-8, no NUL on the wire */
+#define CART_UI_INDEX_END UINT32_MAX
+
+typedef enum {
+    CART_UI_CREATE = 1, CART_UI_SET_PROP = 2, CART_UI_REMOVE = 3, CART_UI_MOVE = 4,
+    CART_UI_COMMIT = 5
+} cart_ui_cmd_op_t;
+
+typedef enum {
+    CART_UI_SCREEN = 1, CART_UI_TOP_BAR = 2, CART_UI_COLUMN = 3, CART_UI_ROW = 4,
+    CART_UI_BOTTOM_SHEET = 5, CART_UI_MODAL_CARD = 6,
+    CART_UI_TEXT = 7, CART_UI_ROW_BTN = 8, CART_UI_SWITCH_ROW = 9, CART_UI_PILL_GROUP = 10,
+    CART_UI_IMAGE = 11, CART_UI_CANVAS = 12,
+    CART_UI_LIST_VIEW = 13
+} cart_ui_kind_t;
+
+typedef enum {
+    CART_UI_PROP_TEXT       = 1,  /* UTF-8: label or title */
+    CART_UI_PROP_DETAIL     = 2,  /* UTF-8: secondary text of a row */
+    CART_UI_PROP_OPTIONS    = 3,  /* UTF-8: pill labels separated by '\n' */
+    CART_UI_PROP_VALUE      = 4,  /* switch 0/1, selected pill index */
+    CART_UI_PROP_SURFACE    = 5,  /* CART_TYPE_SURFACE handle, 0 clears */
+    CART_UI_PROP_BLOB       = 6,  /* CART_TYPE_BLOB handle of an encoded image, 0 clears */
+    CART_UI_PROP_ITEM_COUNT = 7,  /* list: logical number of items */
+    CART_UI_PROP_PAGE_SIZE  = 8,  /* list: items asked for at a time, 1..64 */
+    CART_UI_PROP_ITEM_INDEX = 9,  /* child of a list: the item it shows */
+    CART_UI_PROP_VISIBLE    = 10, /* 0/1, default 1 */
+    CART_UI_PROP_ENABLED    = 11, /* 0/1, default 1 */
+    CART_UI_PROP_GAP        = 12, /* logical pixels between children, up to 255 */
+    CART_UI_PROP_PADDING    = 13, /* logical pixels, up to 255 */
+    CART_UI_PROP_WEIGHT     = 14, /* share of free space in the parent, up to 255 */
+    CART_UI_PROP_ALIGN      = 15, /* 0 start, 1 center, 2 end */
+    CART_UI_PROP_STYLE      = 16  /* text: 0 body, 1 title, 2 caption */
+} cart_ui_prop_t;
+
+/* One decoded record. Unused fields are zero. */
+typedef struct {
+    cart_ui_cmd_op_t op;
+    uint32_t         node_id;
+    uint32_t         parent_id; /* CREATE, MOVE */
+    uint32_t         index;     /* MOVE */
+    uint16_t         kind;      /* CREATE: cart_ui_kind_t */
+    uint16_t         prop;      /* SET_PROP: cart_ui_prop_t */
+    uint32_t         value;     /* SET_PROP numbers and handles, COMMIT hint */
+    const uint8_t   *text;      /* SET_PROP text, borrowed, not terminated */
+    uint16_t         text_len;
+} cart_ui_cmd_t;
+
+static inline bool cart_ui_prop_is_text(uint32_t prop)
+{
+    return prop >= CART_UI_PROP_TEXT && prop <= CART_UI_PROP_OPTIONS;
+}
+
+static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
+{
+    switch (prop) {
+    case CART_UI_PROP_VALUE:
+    case CART_UI_PROP_GAP:
+    case CART_UI_PROP_PADDING:
+    case CART_UI_PROP_WEIGHT:     return value <= 255u;
+    case CART_UI_PROP_SURFACE:
+    case CART_UI_PROP_BLOB:
+    case CART_UI_PROP_ITEM_COUNT:
+    case CART_UI_PROP_ITEM_INDEX: return true;
+    case CART_UI_PROP_PAGE_SIZE:  return value >= 1u && value <= 64u;
+    case CART_UI_PROP_VISIBLE:
+    case CART_UI_PROP_ENABLED:    return value <= 1u;
+    case CART_UI_PROP_ALIGN:
+    case CART_UI_PROP_STYLE:      return value <= 2u;
+    default:                      return false;
+    }
+}
+
+/* Rules that need the node's kind, for backends and for building batches. */
+static inline bool cart_ui_is_container(uint32_t kind)
+{
+    return (kind >= CART_UI_SCREEN && kind <= CART_UI_MODAL_CARD) || kind == CART_UI_LIST_VIEW;
+}
+
+static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
+{
+    switch (prop) {
+    case CART_UI_PROP_TEXT:
+        return kind == CART_UI_TOP_BAR || kind == CART_UI_BOTTOM_SHEET ||
+               kind == CART_UI_MODAL_CARD || (kind >= CART_UI_TEXT && kind <= CART_UI_PILL_GROUP);
+    case CART_UI_PROP_DETAIL:     return kind == CART_UI_ROW_BTN || kind == CART_UI_SWITCH_ROW;
+    case CART_UI_PROP_OPTIONS:    return kind == CART_UI_PILL_GROUP;
+    case CART_UI_PROP_VALUE:      return kind == CART_UI_SWITCH_ROW || kind == CART_UI_PILL_GROUP;
+    case CART_UI_PROP_SURFACE:    return kind == CART_UI_CANVAS || kind == CART_UI_IMAGE;
+    case CART_UI_PROP_BLOB:       return kind == CART_UI_IMAGE;
+    case CART_UI_PROP_ITEM_COUNT:
+    case CART_UI_PROP_PAGE_SIZE:  return kind == CART_UI_LIST_VIEW;
+    case CART_UI_PROP_GAP:
+    case CART_UI_PROP_PADDING:    return cart_ui_is_container(kind);
+    case CART_UI_PROP_ALIGN:
+        return cart_ui_is_container(kind) || kind == CART_UI_TEXT;
+    case CART_UI_PROP_STYLE:      return kind == CART_UI_TEXT;
+    case CART_UI_PROP_ITEM_INDEX:
+    case CART_UI_PROP_VISIBLE:
+    case CART_UI_PROP_ENABLED:
+    case CART_UI_PROP_WEIGHT:     return kind != CART_UI_SCREEN;
+    default:                      return false;
+    }
+}
+
+/* ---- Writing ---------------------------------------------------------- */
+
+static inline void cart_ui_put_head(cart_wr_t *w, cart_ui_cmd_op_t op, size_t size, uint32_t node_id)
+{
+    cart_wr_u8(w, (uint8_t)op);
+    cart_wr_u8(w, 0u);
+    cart_wr_u16(w, (uint16_t)size);
+    cart_wr_u32(w, node_id);
+}
+
+static inline void cart_ui_put_create(cart_wr_t *w, uint32_t node_id, cart_ui_kind_t kind,
+                                      uint32_t parent_id)
+{
+    cart_ui_put_head(w, CART_UI_CREATE, 16u, node_id);
+    cart_wr_u16(w, (uint16_t)kind);
+    cart_wr_u16(w, 0u);
+    cart_wr_u32(w, parent_id);
+}
+
+static inline void cart_ui_put_value(cart_wr_t *w, uint32_t node_id, cart_ui_prop_t prop,
+                                     uint32_t value)
+{
+    cart_ui_put_head(w, CART_UI_SET_PROP, 16u, node_id);
+    cart_wr_u16(w, (uint16_t)prop);
+    cart_wr_u16(w, 4u);
+    cart_wr_u32(w, value);
+}
+
+static inline void cart_ui_put_text(cart_wr_t *w, uint32_t node_id, cart_ui_prop_t prop,
+                                    const char *text, size_t len)
+{
+    if (len > CART_UI_TEXT_MAX) {
+        w->bad = true;
+        return;
+    }
+    const size_t pad = (4u - len % 4u) % 4u;
+    cart_ui_put_head(w, CART_UI_SET_PROP, 12u + len + pad, node_id);
+    cart_wr_u16(w, (uint16_t)prop);
+    cart_wr_u16(w, (uint16_t)len);
+    cart_wr_bytes(w, text, len);
+    cart_wr_zero(w, pad);
+}
+
+static inline void cart_ui_put_remove(cart_wr_t *w, uint32_t node_id)
+{
+    cart_ui_put_head(w, CART_UI_REMOVE, 8u, node_id);
+}
+
+static inline void cart_ui_put_move(cart_wr_t *w, uint32_t node_id, uint32_t parent_id,
+                                    uint32_t index)
+{
+    cart_ui_put_head(w, CART_UI_MOVE, 16u, node_id);
+    cart_wr_u32(w, parent_id);
+    cart_wr_u32(w, index);
+}
+
+static inline void cart_ui_put_commit(cart_wr_t *w, cart_refresh_hint_t hint)
+{
+    cart_ui_put_head(w, CART_UI_COMMIT, 12u, 0u);
+    cart_wr_u16(w, (uint16_t)hint);
+    cart_wr_u16(w, 0u);
+}
+
+/* ---- Reading ---------------------------------------------------------- */
+
+/* Decodes one record and checks everything that needs no tree. False latches
+ * r->bad. Call while r->pos < r->len. */
+static inline bool cart_ui_cmd_next(cart_rd_t *r, cart_ui_cmd_t *out)
+{
+    *out = (cart_ui_cmd_t){.op = CART_UI_COMMIT};
+    const uint32_t op = cart_rd_u8(r);
+    cart_rd_zero(r, 1u);
+    const uint32_t size = cart_rd_u16(r);
+    out->node_id = cart_rd_u32(r);
+    if (r->bad || size < 8u || size % 4u != 0u) {
+        r->bad = true;
+        return false;
+    }
+    const uint8_t *data = cart_rd_take(r, size - 8u);
+    if (r->bad) return false;
+    cart_rd_t b = cart_rd_init(data, size - 8u);
+
+    bool ok = true;
+    switch (op) {
+    case CART_UI_CREATE:
+        out->op = CART_UI_CREATE;
+        out->kind = cart_rd_u16(&b);
+        cart_rd_zero(&b, 2u);
+        out->parent_id = cart_rd_u32(&b);
+        ok = out->kind >= CART_UI_SCREEN && out->kind <= CART_UI_LIST_VIEW &&
+             (out->kind == CART_UI_SCREEN) == (out->parent_id == 0u) &&
+             out->parent_id != out->node_id;
+        break;
+    case CART_UI_SET_PROP: {
+        out->op = CART_UI_SET_PROP;
+        out->prop = cart_rd_u16(&b);
+        const uint16_t len = cart_rd_u16(&b);
+        if (cart_ui_prop_is_text(out->prop)) {
+            out->text = cart_rd_take(&b, len);
+            out->text_len = len;
+            cart_rd_zero(&b, (4u - (size_t)len % 4u) % 4u);
+            ok = !b.bad && len <= CART_UI_TEXT_MAX && (len == 0u || cart_utf8_valid(out->text, len));
+        } else {
+            out->value = cart_rd_u32(&b);
+            ok = len == 4u && cart_ui_value_ok(out->prop, out->value);
+        }
+        break;
+    }
+    case CART_UI_REMOVE:
+        out->op = CART_UI_REMOVE;
+        break;
+    case CART_UI_MOVE:
+        out->op = CART_UI_MOVE;
+        out->parent_id = cart_rd_u32(&b);
+        out->index = cart_rd_u32(&b);
+        ok = out->parent_id != 0u && out->parent_id != out->node_id;
+        break;
+    case CART_UI_COMMIT:
+        out->value = cart_rd_u16(&b);
+        cart_rd_zero(&b, 2u);
+        ok = out->value <= CART_REFRESH_FULL;
+        break;
+    default:
+        ok = false;
+        break;
+    }
+    if (!ok || !cart_rd_done(&b) || (out->node_id == 0u) != (op == CART_UI_COMMIT)) r->bad = true;
+    return !r->bad;
+}
+
+/* First pass of every backend: the whole batch is well formed and ends in its
+ * only COMMIT. What depends on the current tree is the second pass. */
+static inline cart_err_t cart_ui_batch_check(const uint8_t *buf, size_t len)
+{
+    if (len > CART_UI_BATCH_MAX) return CART_ERR_OVERFLOW;
+    cart_rd_t r = cart_rd_init(buf, len);
+    cart_ui_cmd_t c = {.op = CART_UI_CREATE};
+    while (!r.bad && r.pos < r.len) {
+        if (!cart_ui_cmd_next(&r, &c)) break;
+        if (c.op == CART_UI_COMMIT && r.pos != r.len) return CART_ERR_INVALID;
+    }
+    return !r.bad && c.op == CART_UI_COMMIT ? CART_OK : CART_ERR_INVALID;
+}
+
+/* ---- Metrics ---------------------------------------------------------- */
+
+#define CART_UI_METRICS_SIZE 12u
+
+enum { /* neither GRAY nor COLOR: monochrome */
+    CART_UI_CAP_GRAY = 1u << 0, CART_UI_CAP_COLOR = 1u << 1, CART_UI_CAP_TOUCH = 1u << 2,
+    CART_UI_CAP_KEYS = 1u << 3, CART_UI_CAP_FRONTLIGHT = 1u << 4, CART_UI_CAP_HAPTIC = 1u << 5
+};
+
+typedef struct {
+    uint16_t width;  /* logical pixels */
+    uint16_t height;
+    uint16_t dpi;
+    uint32_t caps;
+} cart_ui_metrics_t;
+
+static inline void cart_ui_metrics_encode(cart_wr_t *w, const cart_ui_metrics_t *m)
+{
+    cart_wr_u16(w, m->width);
+    cart_wr_u16(w, m->height);
+    cart_wr_u16(w, m->dpi);
+    cart_wr_u16(w, 0u);
+    cart_wr_u32(w, m->caps);
+}
+
+/* Unknown capability bits are kept: a newer host may have more hardware. */
+static inline bool cart_ui_metrics_decode(const uint8_t *buf, size_t len, cart_ui_metrics_t *out)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    out->width = cart_rd_u16(&r);
+    out->height = cart_rd_u16(&r);
+    out->dpi = cart_rd_u16(&r);
+    cart_rd_zero(&r, 2u);
+    out->caps = cart_rd_u32(&r);
+    return cart_rd_done(&r) && out->width != 0u && out->height != 0u;
+}
+
+/* ---- Events ----------------------------------------------------------- */
+
+/* CART_EV_UI: arg0 = node_id, arg1 = value, payload = kind:u16 reserved:u16,
+ * and for LIST_REQUEST_RANGE also start:u32 count:u32 (count > 0). */
+typedef enum {
+    CART_UI_EV_CLICK = 1,
+    CART_UI_EV_LONG_PRESS = 2,
+    CART_UI_EV_TOGGLE_CHANGED = 3,     /* value 0/1 */
+    CART_UI_EV_PILL_SELECTED = 4,      /* value = index */
+    CART_UI_EV_SWIPE_PAGE = 5,         /* value = -1 back, 1 forward */
+    CART_UI_EV_SHEET_DISMISSED = 6,
+    CART_UI_EV_LIST_REQUEST_RANGE = 7  /* only the latest range per list is kept */
+} cart_ui_event_kind_t;
+
+typedef struct {
+    cart_ui_event_kind_t kind;
+    uint32_t             node_id;
+    int32_t              value;
+    uint32_t             start; /* LIST_REQUEST_RANGE */
+    uint32_t             count;
+} cart_ui_event_t;
+
+static inline bool cart_ui_event_value_ok(uint32_t kind, int32_t value)
+{
+    switch (kind) {
+    case CART_UI_EV_TOGGLE_CHANGED: return value == 0 || value == 1;
+    case CART_UI_EV_PILL_SELECTED:  return value >= 0;
+    case CART_UI_EV_SWIPE_PAGE:     return value == -1 || value == 1;
+    case CART_UI_EV_CLICK:
+    case CART_UI_EV_LONG_PRESS:
+    case CART_UI_EV_SHEET_DISMISSED:
+    case CART_UI_EV_LIST_REQUEST_RANGE: return value == 0;
+    default: return false;
+    }
+}
+
+/* Backend side. Clicks never coalesce; range requests do, per list. */
+static inline cart_event_t cart_ui_event_encode(const cart_ui_event_t *e, uint16_t svc_id,
+                                                uint32_t app_gen)
+{
+    const bool range = e->kind == CART_UI_EV_LIST_REQUEST_RANGE;
+    cart_event_t ev = {
+        .type = CART_EV_UI, .source_svc_id = svc_id, .target_app_gen = app_gen,
+        .coalesce_key = range ? e->node_id : 0u, .arg0 = e->node_id, .arg1 = e->value
+    };
+    cart_wr_t w = cart_wr_init(ev.payload, sizeof(ev.payload));
+    cart_wr_u16(&w, (uint16_t)e->kind);
+    cart_wr_u16(&w, 0u);
+    if (range) {
+        cart_wr_u32(&w, e->start);
+        cart_wr_u32(&w, e->count);
+    }
+    ev.payload_len = (uint16_t)w.len;
+    return ev;
+}
+
+/* False for anything that is not a well-formed ui.tree event from svc_id. */
+static inline bool cart_ui_event_decode(const cart_event_t *ev, uint16_t svc_id, cart_ui_event_t *out)
+{
+    *out = (cart_ui_event_t){.kind = CART_UI_EV_CLICK};
+    if (ev->type != CART_EV_UI || ev->source_svc_id != svc_id || ev->arg0 == 0u ||
+        ev->payload_len > CART_EVENT_INLINE_MAX) {
+        return false;
+    }
+    cart_rd_t r = cart_rd_init(ev->payload, ev->payload_len);
+    const uint16_t kind = cart_rd_u16(&r);
+    cart_rd_zero(&r, 2u);
+    if (r.bad || !cart_ui_event_value_ok(kind, ev->arg1)) return false;
+    out->kind = (cart_ui_event_kind_t)kind;
+    out->node_id = ev->arg0;
+    out->value = ev->arg1;
+    if (kind == CART_UI_EV_LIST_REQUEST_RANGE) {
+        out->start = cart_rd_u32(&r);
+        out->count = cart_rd_u32(&r);
+        if (out->count == 0u || out->count > UINT32_MAX - out->start) return false;
+    }
+    return cart_rd_done(&r);
+}
+
+#endif /* CARTOS_UI_V1_H */
