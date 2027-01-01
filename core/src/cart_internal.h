@@ -46,6 +46,7 @@ void       cart_handle_reap_scope(cart_host_t *host, cart_scope_t scope);
 
 void       cart_event_filter_non_system_locked(cart_host_t *host);
 bool       cart_event_has_queued_locked(const cart_host_t *host);
+bool       cart_event_peek_locked(const cart_host_t *host, cart_event_t *out);
 bool       cart_event_pop_locked(cart_host_t *host, cart_event_t *out);
 
 cart_err_t cart_async_reserve_slot(cart_host_t *host,
@@ -58,7 +59,8 @@ void       cart_async_rollback_slot(cart_host_t *host,
                                     uint32_t app_gen,
                                     uint32_t req_id);
 bool       cart_async_has_ready_locked(const cart_host_t *host);
-bool       cart_async_pop_ready(cart_host_t *host, cart_event_t *out_ev);
+bool       cart_async_prepare_ready(cart_host_t *host, cart_event_t *out_ev, uint32_t *out_idx);
+bool       cart_async_commit_ready(cart_host_t *host, uint32_t idx, cart_event_t *out_ev);
 void       cart_async_reap_all(cart_host_t *host);
 
 cart_err_t cart_service_check_dep(const cart_host_t *host,

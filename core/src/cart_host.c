@@ -248,8 +248,6 @@ static void unload_active(cart_host_t *host, bool keep_pending, bool is_shutdown
 
     host->launch_fail_slot = (cart_event_t){0};
     host->cur_event = (cart_event_t){0};
-    host->held_regular = false;
-    host->held_pick = CART_PICK_NONE;
     host->event_clock = (cart_event_clock_t){0};
     host->pause_insns_left = 0u;
     host->active_grant_bytes = 0u;
@@ -553,24 +551,8 @@ static bool step_event(cart_host_t *host,
     return true;
 }
 
-static bool dispatch_held_regular(cart_host_t *host, uint32_t insn_budget, uint64_t pump_deadline)
-{
-    const uint64_t before = cart_now_us(host);
-    if (pump_deadline && before >= pump_deadline) return false;
-
-    if (host->held_pick != CART_PICK_NONE) host->last_pick = host->held_pick;
-    host->held_regular = false;
-    host->held_pick = CART_PICK_NONE;
-    run_event_step(host, &host->cur_event, false, insn_budget, pump_deadline, before);
-    return true;
-}
-
 static bool dispatch_regular(cart_host_t *host, uint32_t insn_budget, uint64_t pump_deadline)
 {
-    if (host->held_regular) {
-        return dispatch_held_regular(host, insn_budget, pump_deadline);
-    }
-
     const uint64_t now = cart_now_us(host);
     if (pump_deadline && now >= pump_deadline) return false;
 
@@ -587,12 +569,36 @@ static bool dispatch_regular(cart_host_t *host, uint32_t insn_budget, uint64_t p
         if (pick == CART_PICK_NONE) return false;
     }
 
-    /* Take the event only after this deadline check. Until then it stays in
-     * its own slot, where coalescing, switch, shutdown and BUSY rules apply. */
+    /* Prepare without leaving the original slot. Coalescing, capacity, switch,
+     * shutdown and BUSY still see an undelivered event as queued. */
     const uint64_t before = cart_now_us(host);
     if (pump_deadline && before >= pump_deadline) return false;
 
     bool got = false;
+    uint32_t ready_idx = 0u;
+    cart_event_t prepared = {0};
+    if (has_fail) {
+        got = (host->live_app_gen != 0u &&
+               host->live_app_gen == host->launch_fail_slot.target_app_gen);
+        if (got) prepared = host->launch_fail_slot;
+    } else if (pick == CART_PICK_FIFO) {
+        cart_lock(host);
+        got = cart_event_peek_locked(host, &prepared);
+        cart_unlock(host);
+    } else {
+        got = cart_async_prepare_ready(host, &prepared, &ready_idx);
+    }
+    if (!got) {
+        if (has_fail) host->launch_fail_slot = (cart_event_t){0};
+        return false;
+    }
+
+    /* Lock waits and READY resource handling, including a full-table destructor,
+     * finish before this read. An expired pump dispatches nothing; the next
+     * pump reruns priority and rotation. cur_event is written only below. */
+    const uint64_t ready_at = cart_now_us(host);
+    if (pump_deadline && ready_at >= pump_deadline) return false;
+
     if (has_fail) {
         got = cart_take_launch_failure(&host->launch_fail_slot, host->live_app_gen, &host->cur_event);
     } else if (pick == CART_PICK_FIFO) {
@@ -600,26 +606,17 @@ static bool dispatch_regular(cart_host_t *host, uint32_t insn_budget, uint64_t p
         got = cart_event_pop_locked(host, &host->cur_event);
         cart_unlock(host);
     } else {
-        got = cart_async_pop_ready(host, &host->cur_event);
+        got = cart_async_commit_ready(host, ready_idx, &host->cur_event);
     }
     if (!got) return false;
 
-    /* Taking READY may wait on the HAL lock and run a destructor outside it.
-     * Re-read immediately before the first step so that host time is not
-     * charged to the app and an expired pump does not start a slice. */
-    const uint64_t ready_at = cart_now_us(host);
-    if (pump_deadline && ready_at >= pump_deadline) {
-        if (has_fail) {
-            host->launch_fail_slot = host->cur_event;
-        } else {
-            host->held_regular = true;
-            host->held_pick = pick;
-        }
-        return false;
-    }
-
     if (!has_fail) host->last_pick = pick;
-    run_event_step(host, &host->cur_event, false, insn_budget, pump_deadline, ready_at);
+
+    /* Re-read immediately before the first step so the commit lock wait is not
+     * charged to the app. The expiry gate above already kept the event queued
+     * if the pump had ended after prepare. */
+    const uint64_t step_at = cart_now_us(host);
+    run_event_step(host, &host->cur_event, false, insn_budget, pump_deadline, step_at);
     return true;
 }
 
@@ -643,8 +640,8 @@ static void fill_pump_flags(cart_host_t *host, cart_pump_result_t *res)
         host->state == CART_STATE_STARTING || host->state == CART_STATE_STARTING_SLICE ||
         host->state == CART_STATE_RUNNING_SLICE;
 
-    bool has_regular = host->held_regular;
-    if (!has_regular && host->state == CART_STATE_RUNNING) {
+    bool has_regular = false;
+    if (host->state == CART_STATE_RUNNING) {
         cart_lock(host);
         has_regular = cart_event_has_queued_locked(host) || cart_async_has_ready_locked(host);
         cart_unlock(host);

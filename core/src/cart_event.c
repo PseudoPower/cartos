@@ -103,6 +103,13 @@ bool cart_event_has_queued_locked(const cart_host_t *host)
     return host->event_count > 0u;
 }
 
+bool cart_event_peek_locked(const cart_host_t *host, cart_event_t *out)
+{
+    if (host->event_count == 0u) return false;
+    *out = host->events[host->event_head];
+    return true;
+}
+
 bool cart_event_pop_locked(cart_host_t *host, cart_event_t *out)
 {
     if (host->event_count == 0u) return false;

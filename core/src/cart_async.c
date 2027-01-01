@@ -133,38 +133,76 @@ bool cart_async_has_ready_locked(const cart_host_t *host)
     return false;
 }
 
-bool cart_async_pop_ready(cart_host_t *host, cart_event_t *out_ev)
+static void fill_ready_event(const cart_async_slot_t *s, cart_event_t *out_ev)
+{
+    *out_ev = (cart_event_t){
+        .type           = CART_EV_ASYNC_DONE,
+        .source_svc_id  = s->source_svc,
+        .target_app_gen = s->app_gen,
+        .arg0           = s->req_id,
+        .arg1           = (int32_t)s->status,
+        .handle         = CART_HANDLE_INVALID,
+        .payload_len    = s->payload_len,
+        .flags          = CART_EV_FLAG_NONE
+    };
+    if (s->payload_len > 0u) {
+        memcpy(out_ev->payload, s->payload, s->payload_len);
+    }
+}
+
+/* Keep the READY slot until commit. A full handle table is converted in place
+ * to a resource-free NOMEM result so a later deadline miss does not lose it. */
+bool cart_async_prepare_ready(cart_host_t *host, cart_event_t *out_ev, uint32_t *out_idx)
+{
+    cart_async_resource_t res = {0};
+    uint32_t idx = 0u;
+    bool found = false;
+    bool need_dtor = false;
+
+    cart_lock(host);
+    if (host->live_app_gen != 0u) {
+        for (uint32_t k = 0; k < host->async_cap; ++k) {
+            idx = (host->async_cursor + k) % host->async_cap;
+            cart_async_slot_t *s = &host->async_slots[idx];
+            if (s->state != CART_ASYNC_READY || s->app_gen != host->live_app_gen) {
+                continue;
+            }
+            found = true;
+            if (s->resource.type_id != CART_TYPE_NONE &&
+                s->resource.ptr != NULL &&
+                host->handle_free_head == CART_HANDLE_FREE_NONE) {
+                res = s->resource;
+                s->resource = (cart_async_resource_t){0};
+                s->status = CART_ERR_NOMEM;
+                need_dtor = true;
+            }
+            fill_ready_event(s, out_ev);
+            break;
+        }
+    }
+    cart_unlock(host);
+
+    if (!found) return false;
+    *out_idx = idx;
+    if (need_dtor) cart_drop_async_resource(&res);
+    return true;
+}
+
+bool cart_async_commit_ready(cart_host_t *host, uint32_t idx, cart_event_t *out_ev)
 {
     cart_async_resource_t res = {0};
     bool found = false;
 
     cart_lock(host);
-    if (host->live_app_gen != 0u) {
-        for (uint32_t k = 0; k < host->async_cap; ++k) {
-            const uint32_t idx = (host->async_cursor + k) % host->async_cap;
-            cart_async_slot_t *s = &host->async_slots[idx];
-            if (s->state != CART_ASYNC_READY || s->app_gen != host->live_app_gen) {
-                continue;
-            }
-            *out_ev = (cart_event_t){
-                .type           = CART_EV_ASYNC_DONE,
-                .source_svc_id  = s->source_svc,
-                .target_app_gen = s->app_gen,
-                .arg0           = s->req_id,
-                .arg1           = (int32_t)s->status,
-                .handle         = CART_HANDLE_INVALID,
-                .payload_len    = s->payload_len,
-                .flags          = CART_EV_FLAG_NONE
-            };
-            if (s->payload_len > 0u) {
-                memcpy(out_ev->payload, s->payload, s->payload_len);
-            }
+    if (idx < host->async_cap && host->live_app_gen != 0u) {
+        cart_async_slot_t *s = &host->async_slots[idx];
+        if (s->state == CART_ASYNC_READY && s->app_gen == host->live_app_gen) {
+            fill_ready_event(s, out_ev);
             res = s->resource;
             *s = (cart_async_slot_t){0};
             if (host->async_used > 0u) --host->async_used;
             host->async_cursor = (idx + 1u) % host->async_cap;
             found = true;
-            break;
         }
     }
     cart_unlock(host);
@@ -172,8 +210,8 @@ bool cart_async_pop_ready(cart_host_t *host, cart_event_t *out_ev)
     if (!found) return false;
 
     if (res.type_id != CART_TYPE_NONE && res.ptr != NULL) {
-        cart_handle_t h = cart_handle_create(host, res.type_id, CART_SCOPE_APP,
-                                             res.ptr, res.dtor, res.dtor_ctx);
+        const cart_handle_t h = cart_handle_create(host, res.type_id, CART_SCOPE_APP,
+                                                   res.ptr, res.dtor, res.dtor_ctx);
         if (h == CART_HANDLE_INVALID) {
             cart_drop_async_resource(&res);
             out_ev->arg1 = (int32_t)CART_ERR_NOMEM;
