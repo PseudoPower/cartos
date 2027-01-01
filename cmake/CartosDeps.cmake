@@ -1,0 +1,68 @@
+# External sources of the desktop build, pinned. Nothing is copied into this
+# repository. Point CARTOS_LVGL_DIR / CARTOS_IBREADER_DIR at a local tree to
+# work offline or against a change of your own.
+if(CMAKE_VERSION VERSION_LESS 3.18)
+    message(FATAL_ERROR "The desktop build needs CMake 3.18. CARTOS_BUILD_HEADLESS works with 3.16.")
+endif()
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+include(FetchContent)
+
+set(CARTOS_LVGL_DIR "" CACHE PATH "LVGL 9.5 source tree, downloaded when empty")
+set(CARTOS_IBREADER_DIR "" CACHE PATH "ibreader source tree with its inkbook submodule, downloaded when empty")
+
+# ---- LVGL v9.5.0, the version eink-firmware ships ----
+if(CARTOS_LVGL_DIR)
+    set(lvgl_src ${CARTOS_LVGL_DIR})
+else()
+    FetchContent_Declare(cartos_lvgl
+        URL https://github.com/lvgl/lvgl/archive/85aa60d18b3d5e5588d7b247abf90198f07c8a63.tar.gz
+        URL_HASH SHA256=b32747cf6568d86a5cb9d30f53970bec1c7a322cb624c4158d4b0e348324146b
+        SOURCE_SUBDIR cartos-does-not-build-it-this-way
+    )
+    FetchContent_MakeAvailable(cartos_lvgl)
+    set(lvgl_src ${cartos_lvgl_SOURCE_DIR})
+endif()
+if(NOT EXISTS ${lvgl_src}/src/lv_init.c)
+    message(FATAL_ERROR "No LVGL sources in '${lvgl_src}'")
+endif()
+# Its own CMake files want C++ and build demos. The C sources are all we need;
+# what lv_conf.h switches off compiles to nothing.
+file(GLOB_RECURSE lvgl_sources ${lvgl_src}/src/*.c)
+add_library(lvgl STATIC ${lvgl_sources})
+target_include_directories(lvgl SYSTEM PUBLIC ${lvgl_src} ${CMAKE_CURRENT_SOURCE_DIR}/modules/ui_lvgl/conf)
+target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
+target_compile_options(lvgl PRIVATE -w ${CARTOS_SAN_FLAGS})
+
+# ---- ibreader, with inkbook as its submodule ----
+# Their own frame limit does not hold in instrumented code; this switches it off.
+set(IBR_SANITIZE OFF)
+if(CARTOS_SAN_FLAGS)
+    set(IBR_SANITIZE ON)
+endif()
+set(IBR_SANITIZE ${IBR_SANITIZE} CACHE BOOL "" FORCE)
+set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+set(IBR_BUILD_APPS OFF)
+set(IBR_BUILD_TESTS OFF)
+set(IKB_BUILD_TOOLS OFF)
+set(IKB_BUILD_TESTS OFF)
+if(CARTOS_IBREADER_DIR)
+    set(ibreader_src ${CARTOS_IBREADER_DIR})
+    add_subdirectory(${ibreader_src} ${CMAKE_BINARY_DIR}/_deps/ibreader-build EXCLUDE_FROM_ALL)
+else()
+    FetchContent_Declare(cartos_ibreader
+        GIT_REPOSITORY https://github.com/PseudoPower/ibreader.git
+        GIT_TAG bf5bbbaea97fbe8496b90443897743c9399c7568
+        SOURCE_SUBDIR cartos-adds-it-below
+    )
+    FetchContent_MakeAvailable(cartos_ibreader)
+    set(ibreader_src ${cartos_ibreader_SOURCE_DIR})
+    add_subdirectory(${ibreader_src} ${CMAKE_BINARY_DIR}/_deps/ibreader-build EXCLUDE_FROM_ALL)
+endif()
+foreach(t reader ikb)
+    target_compile_options(${t} PRIVATE ${CARTOS_SAN_FLAGS})
+    get_target_property(inc ${t} INTERFACE_INCLUDE_DIRECTORIES)
+    set_target_properties(${t} PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${inc}")
+endforeach()
+set(CARTOS_IBREADER_SRC ${ibreader_src})

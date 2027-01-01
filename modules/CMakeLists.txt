@@ -1,3 +1,8 @@
+# Interfaces a port implements for modules. Headers only.
+add_library(cartos_module_api INTERFACE)
+target_include_directories(cartos_module_api INTERFACE include)
+target_link_libraries(cartos_module_api INTERFACE cartos_abi)
+
 add_library(cartos_mod_catalog STATIC mod_catalog/mod_catalog.c)
 target_include_directories(cartos_mod_catalog PUBLIC mod_catalog)
 target_link_libraries(cartos_mod_catalog PUBLIC cartos_native_runtime)

@@ -8,8 +8,9 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
 option(CARTOS_BUILD_CORE_ONLY "Build only zero-dependency CartOS Core; M1 tests follow BUILD_TESTING" OFF)
-option(CARTOS_BUILD_HEADLESS "Add the M2 ABI, native runtime, catalog, profiles, SDK and headless tests" OFF)
+option(CARTOS_BUILD_HEADLESS "Stop at the M2 tree: ABI, native runtime, catalog, profiles, SDK and headless tests, no external sources" OFF)
 option(CARTOS_CHECK_FRAMES "Enable -Wframe-larger-than=512 on Core and tests" OFF)
+option(CARTOS_WITH_SDL "Give the desktop host a window and sound through SDL2" ON)
 set(CARTOS_SANITIZER "" CACHE STRING "Sanitizer preset: empty/none, address-undefined, thread")
 
 if(CARTOS_BUILD_CORE_ONLY AND CARTOS_BUILD_HEADLESS)
@@ -53,8 +54,8 @@ endfunction()
 add_subdirectory(abi)
 add_subdirectory(core)
 
-# CARTOS_BUILD_CORE_ONLY keeps the tree limited to Core. Headless parts are
-# opt-in; M3 adds modules, ports and hosts for the default desktop build.
+# CARTOS_BUILD_CORE_ONLY ends here, CARTOS_BUILD_HEADLESS after the M2 layers.
+# The default goes on to the desktop host and fetches what CartosDeps lists.
 
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
@@ -94,13 +95,22 @@ if(BUILD_TESTING)
     add_test(NAME test_core COMMAND test_core)
 endif()
 
-if(CARTOS_BUILD_HEADLESS)
+if(NOT CARTOS_BUILD_CORE_ONLY)
     include(cmake/CartosManifest.cmake)
     add_subdirectory(sdk)
     add_subdirectory(runtime)
+    if(NOT CARTOS_BUILD_HEADLESS)
+        include(cmake/CartosDeps.cmake)
+    endif()
     add_subdirectory(modules)
     add_subdirectory(profiles)
     if(BUILD_TESTING)
         add_subdirectory(tests/headless)
+    endif()
+    if(NOT CARTOS_BUILD_HEADLESS)
+        add_subdirectory(ports)
+        if(BUILD_TESTING)
+            add_subdirectory(tests/desktop)
+        endif()
     endif()
 endif()

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Dependency boundaries: Core stays standalone, applications see only abi/ and sdk/.
+# Dependency boundaries: Core stays standalone, applications see only abi/ and sdk/,
+# modules no operating system.
 # The fixtures in tests/boundaries prove that each rule still catches a violation.
 set -eu
 cd "$(dirname "$0")/.."
@@ -34,6 +35,8 @@ sdk_incs=$(find sdk -type d -name include 2>/dev/null | sort -u | sed 's/^/-I/' 
 core_headers=$(ls core/include core/src | grep '\.h$' | tr '\n' '|' | sed 's/|$//; s/\./\\./g')
 std='stdbool\.h|stddef\.h|stdint\.h|string\.h'
 
+# Modules own no thread, file or window: those come from ports/.
+module_source_ok() { includes_ok "$1" "$std|stdlib\.h|limits\.h|math\.h" "[^/\"]+\.h"; }
 core_source_ok() { includes_ok "$1" "$std" "$abi_headers|$core_headers"; }
 
 app_header_ok() {
@@ -111,10 +114,13 @@ expect_reject 'include not allowed' app_unit_ok tests/boundaries/multi_bad_hdr
 expect_reject 'symbol not allowed' app_source_ok tests/boundaries/app_bad_symbol.c
 expect_reject 'writable global' app_source_ok tests/boundaries/app_bad_global.c
 expect_reject 'include not allowed' core_source_ok tests/boundaries/core_bad_include.c
+expect_reject 'include not allowed' module_source_ok tests/boundaries/module_bad_include.c
 echo "Boundary self-test passed"
 
 for f in core/src/*.[ch] core/include/*.h; do core_source_ok "$f"; done
 for f in abi/include/*.h; do includes_ok "$f" "$std" "$abi_headers"; done
+
+for f in $(find modules -name '*.[ch]' | sort); do module_source_ok "$f"; done
 
 # SDK sources may call each other; applications may call the SDK.
 app_unit_ok sdk ""
