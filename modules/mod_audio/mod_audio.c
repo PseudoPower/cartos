@@ -150,11 +150,14 @@ static void settle(mod_audio_t *m)
         buf = m->buf;
         m->buf = NULL;
     }
+    /* PLAY can install the next buffer and host as soon as we unlock.
+     * Keep the owner of this ticket together with the detached buffer. */
+    cart_host_t *host = m->host;
     const cart_mem_ticket_t ticket = m->ticket;
     unlock(m);
     if (!buf) return;
     m->sys.free_fn(m->sys.ctx, buf);
-    (void)cart_mem_release(cart_host_memory(m->host), ticket);
+    (void)cart_mem_release(cart_host_memory(host), ticket);
 }
 
 /* One look at the track that should be playing. */
