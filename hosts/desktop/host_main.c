@@ -1,0 +1,310 @@
+#include "host_main.h"
+
+#include "desk.h"
+#include "replay.h"
+#if CARTOS_WITH_SDL
+#include "window.h"
+#endif
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct {
+    const char *command; /* services, inspect, check or NULL */
+    const char *app;
+    const char *args;
+    const char *replay;
+    bool        launcher;
+    desk_cfg_t  desk;
+    char        folder[1024]; /* of the file given to --open */
+} options_t;
+
+static int usage(const char *problem, const char *detail)
+{
+    if (problem) (void)fprintf(stderr, "cartos-host: %s%s\n\n", problem, detail);
+    (void)fputs("cartos-host --launcher | --app ID [-- ARGUMENT]\n"
+                "cartos-host services | inspect ID | check ID\n"
+                "  --library DIR     what applications may read, default: current directory\n"
+                "  --open FILE.ikb   start with this book\n"
+                "  --font FILE       TrueType or OpenType, default: a Chinese font of the system,\n"
+                "                    \"none\" for ASCII only\n"
+                "  --size 680x1212   --dpi 300   --format i1|i4|l8\n"
+                "  --headless-replay SCRIPT\n", problem ? stderr : stdout);
+    return problem ? EXIT_USAGE : EXIT_FINE;
+}
+
+static const char *system_font(void)
+{
+    static const char *const known[] = {
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"
+    };
+    for (size_t i = 0u; i < sizeof(known) / sizeof(known[0]); ++i) {
+        if (access(known[i], R_OK) == 0) return known[i];
+    }
+    (void)fputs("cartos-host: no Chinese font found, use --font\n", stderr);
+    return NULL;
+}
+
+static bool number(const char **at, uint16_t *out, unsigned long max)
+{
+    char *end = NULL;
+    const unsigned long v = strtoul(*at, &end, 10);
+    if (end == *at || v == 0u || v > max) return false;
+    *at = end;
+    *out = (uint16_t)v;
+    return true;
+}
+
+static bool parse_size(const char *s, desk_cfg_t *d)
+{
+    return number(&s, &d->width, 4096u) && *s++ == 'x' && number(&s, &d->height, 4096u) && *s == '\0';
+}
+
+static bool parse_format(const char *s, desk_cfg_t *d)
+{
+    if (strcmp(s, "i1") == 0) d->fmt = CART_PIX_I1;
+    else if (strcmp(s, "i4") == 0) d->fmt = CART_PIX_I4;
+    else if (strcmp(s, "l8") == 0) d->fmt = CART_PIX_L8;
+    else return false;
+    return true;
+}
+
+/* A book outside the library brings its folder along. */
+static bool parse_open(options_t *o, const char *path, const host_product_t *product)
+{
+    o->app = product->reader;
+    o->args = path;
+    if (o->desk.library) return true;
+    const char *slash = strrchr(path, '/');
+    if (!slash) return true;
+    const size_t n = slash == path ? 1u : (size_t)(slash - path);
+    if (n >= sizeof(o->folder)) return false;
+    memcpy(o->folder, path, n);
+    o->folder[n] = '\0';
+    o->desk.library = o->folder;
+    o->args = slash + 1;
+    return true;
+}
+
+/* EXIT_FINE or the code to leave with. */
+static int parse(int argc, char **argv, const host_product_t *product, options_t *o)
+{
+    const char *open_path = NULL;
+    for (int i = 1; i < argc; ++i) {
+        const char *a = argv[i];
+        const char *v = i + 1 < argc ? argv[i + 1] : NULL;
+        if (strcmp(a, "--launcher") == 0) {
+            o->launcher = true;
+            continue;
+        }
+        if (strcmp(a, "services") == 0 && !o->command) {
+            o->command = a;
+            continue;
+        }
+        if (!v) return usage("incomplete or unknown: ", a);
+        ++i;
+        if (strcmp(a, "--") == 0) {
+            o->args = v;
+            if (i + 1 < argc) return usage("one argument only after --", "");
+        } else if ((strcmp(a, "inspect") == 0 || strcmp(a, "check") == 0) && !o->command) {
+            o->command = a;
+            o->app = v;
+        } else if (strcmp(a, "--app") == 0) {
+            o->app = v;
+        } else if (strcmp(a, "--library") == 0) {
+            o->desk.library = v;
+        } else if (strcmp(a, "--open") == 0) {
+            open_path = v;
+        } else if (strcmp(a, "--font") == 0) {
+            o->desk.font = v;
+        } else if (strcmp(a, "--headless-replay") == 0) {
+            o->replay = v;
+        } else if (strcmp(a, "--size") == 0) {
+            if (!parse_size(v, &o->desk)) return usage("not a size: ", v);
+        } else if (strcmp(a, "--dpi") == 0) {
+            if (!number(&v, &o->desk.dpi, 1200u) || *v != '\0') return usage("not a resolution: ", v);
+        } else if (strcmp(a, "--format") == 0) {
+            if (!parse_format(v, &o->desk)) return usage("not a format: ", v);
+        } else {
+            return usage("unknown: ", a);
+        }
+    }
+    if (open_path) {
+        if (o->app || o->args || o->command) return usage("--open chooses the application itself", "");
+        if (!parse_open(o, open_path, product)) return usage("path too long: ", open_path);
+    } else if (o->launcher && o->app) {
+        return usage("--launcher and --app exclude each other", "");
+    }
+    if (!o->command && !o->launcher && !o->app) return usage("nothing to start", "");
+    if (o->args && strlen(o->args) > CART_LAUNCH_ARGS_MAX) return usage("more than 64 bytes: ", o->args);
+    return EXIT_FINE;
+}
+
+/* ---- Looking without starting ---- */
+
+static int list_services(const desk_t *d)
+{
+    (void)printf("%-10s v%u  built in\n", d->catalog.name, d->catalog.version);
+    for (uint32_t i = 0u; i < cart_profile_desktop.count; ++i) {
+        const cart_profile_service_t *s = &cart_profile_desktop.services[i];
+        if ((d->missing >> i & 1u) != 0u) {
+            (void)printf("%-10s v%u  not in this build\n", s->name, s->version);
+        } else {
+            (void)printf("%-10s v%u  %u KiB per application%s%s\n", s->name, s->version,
+                         s->memory.max_app_bytes / 1024u, s->memory.allow_system ? ", system" : "",
+                         s->memory.allow_background ? ", background" : "");
+        }
+    }
+    return EXIT_FINE;
+}
+
+static void list_deps(const char *title, const cart_svc_dep_t *dep, uint32_t count)
+{
+    for (uint32_t i = 0u; i < count; ++i) {
+        (void)printf("%-10s %s v%u\n", i == 0u ? title : "", dep[i].name, dep[i].major_ver);
+    }
+}
+
+static int inspect(const cart_static_app_t *app)
+{
+    const cart_manifest_t *m = app->manifest;
+    (void)printf("%-10s %s\n%-10s %s\n%-10s %u, %s\n%-10s %u KiB\n", "id", app->id, "name", app->name, "abi",
+                 m->abi_ver, m->arch == CART_ARCH_NATIVE ? "native" : "rv32im", "ram", m->ram_bytes / 1024u);
+    (void)printf("%-10s %u KiB, prefers %u KiB\n", "host", m->resources.host_memory_min_bytes / 1024u,
+                 m->resources.host_memory_preferred_bytes / 1024u);
+    list_deps("requires", m->requires_svc, m->req_count);
+    list_deps("optional", m->optional_svc, m->opt_count);
+    return EXIT_FINE;
+}
+
+static void print_issue(void *ctx, const cart_preflight_diag_t *g, bool optional)
+{
+    static const char *const names[] = {
+        "ok", "cannot be loaded", "manifest invalid", "ABI version", "architecture", "RAM", "image size",
+        "service missing", "service version", "service denied", "host memory"
+    };
+    (void)ctx;
+    (void)printf("  %s: %s %s needs %u, has %u\n", optional ? "optional" : "blocker", names[g->reason],
+                 g->detail_name, g->expected, g->actual);
+}
+
+static int check(const desk_t *d, const char *id)
+{
+    uint32_t grant = 0u;
+    (void)printf("%s\n", id);
+    const cart_err_t err = cart_registry_check(d->host, d->cfg.apps, id, NULL, print_issue, NULL, &grant);
+    if (err != CART_OK) return EXIT_PREFLIGHT;
+    (void)printf("  can start with up to %u KiB of host memory\n", grant / 1024u);
+    return EXIT_FINE;
+}
+
+/* ---- Running ---- */
+
+static int exit_code(cart_stop_reason_t stop)
+{
+    switch (stop) {
+    case CART_STOP_PREFLIGHT_FAILED: return EXIT_PREFLIGHT;
+    case CART_STOP_LOAD_FAILED:      return EXIT_LOAD;
+    case CART_STOP_APP_FAULT:        return EXIT_FAULT;
+    case CART_STOP_FALLBACK_FAILED:  return EXIT_NO_DESKTOP;
+    default:                         return EXIT_FINE; /* left, closed or still running */
+    }
+}
+
+static int finish(desk_t *d, int code)
+{
+    if (code == EXIT_FINE) code = exit_code(d->stop);
+    if (code == EXIT_PREFLIGHT) {
+        const cart_preflight_diag_t *g = cart_host_last_preflight_diag(d->host);
+        if (g && g->reason != CART_PF_OK) {
+            (void)fprintf(stderr, "cartos-host: %s cannot start\n", g->app_id);
+            print_issue(NULL, g, false);
+        }
+    }
+    /* A leak is a defect of the host, whatever the application did. */
+    return desk_destroy(d) ? code : EXIT_USAGE;
+}
+
+static int replay(const options_t *o, const char *app)
+{
+    replay_t r;
+    replay_init(&r);
+    desk_cfg_t cfg = o->desk;
+    cfg.now_us = replay_now;
+    cfg.ctx = &r;
+    cfg.pcm = cart_sim_pcm_interface(&r.pcm);
+    desk_t *d = desk_create(&cfg);
+    if (!d) return EXIT_USAGE;
+    (void)desk_start(d, app, o->args); /* an error shows as a stop or the desktop */
+    return finish(d, replay_run(&r, d, o->replay) ? EXIT_FINE : EXIT_REPLAY);
+}
+
+static int look(const options_t *o)
+{
+    replay_t r; /* nothing will be heard */
+    replay_init(&r);
+    desk_cfg_t cfg = o->desk;
+    cfg.now_us = replay_now;
+    cfg.ctx = &r;
+    cfg.pcm = cart_sim_pcm_interface(&r.pcm);
+    desk_t *d = desk_create(&cfg);
+    if (!d) return EXIT_USAGE;
+    int code = EXIT_PREFLIGHT;
+    const cart_static_app_t *app = o->app ? cart_registry_find(cfg.apps, o->app) : NULL;
+    if (strcmp(o->command, "services") == 0) code = list_services(d);
+    else if (!app) (void)fprintf(stderr, "cartos-host: no application %s\n", o->app);
+    else code = strcmp(o->command, "inspect") == 0 ? inspect(app) : check(d, o->app);
+    return desk_destroy(d) ? code : EXIT_USAGE;
+}
+
+static int show(const options_t *o, const char *app)
+{
+#if CARTOS_WITH_SDL
+    desk_cfg_t cfg = o->desk;
+    window_t *w = window_open(&cfg);
+    if (!w) return EXIT_USAGE;
+    cfg.threads = true;
+    desk_t *d = desk_create(&cfg);
+    if (!d) {
+        window_close(w);
+        return EXIT_USAGE;
+    }
+    (void)desk_start(d, app, o->args);
+    window_run(w, d);
+    const int code = finish(d, EXIT_FINE);
+    window_close(w);
+    return code;
+#else
+    (void)o;
+    (void)app;
+    return usage("built without a window, use --headless-replay", "");
+#endif
+}
+
+int cartos_host_main(int argc, char **argv, const host_product_t *product)
+{
+    options_t o = {.desk = {.width = 680u, .height = 1212u, .dpi = 300u, .fmt = CART_PIX_I4}};
+    if (argc == 2 && strcmp(argv[1], "--help") == 0) return usage(NULL, "");
+    const int bad = parse(argc, argv, product, &o);
+    if (bad != EXIT_FINE) return bad;
+    if (!o.desk.library) o.desk.library = ".";
+    if (o.desk.font && strcmp(o.desk.font, "none") == 0) o.desk.font = NULL;
+    else if (!o.desk.font && !o.command) o.desk.font = system_font();
+    o.desk.apps = product->apps;
+    o.desk.max_alloc = product->max_alloc;
+    if (o.command) {
+        o.desk.home = NULL;
+        return look(&o);
+    }
+    if (o.launcher) o.desk.home = product->home;
+    const char *app = o.app ? o.app : product->home;
+    return o.replay ? replay(&o, app) : show(&o, app);
+}

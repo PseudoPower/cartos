@@ -184,6 +184,8 @@ static cart_err_t produce(stub_reader_t *s, stub_reader_job_t *j, cart_wr_t *pay
         s->last_width = q.width;
         s->last_height = q.height;
         assert(pthread_mutex_unlock(&s->mu) == 0);
+    } else if (j->op == CART_READER_OP_PREFETCH) {
+        atomic_fetch_add(&s->prefetches, 1u);
     } else if (j->op == CART_READER_OP_GET_TOC) {
         cart_reader_toc_req_t q;
         assert(cart_reader_toc_req_decode(j->input, j->input_len, &q));
@@ -406,6 +408,7 @@ void stub_reader_init(stub_reader_t *s, hl_env_t *env, uint16_t version)
     atomic_init(&s->pages_made, 0u);
     atomic_init(&s->pages_freed, 0u);
     atomic_init(&s->docs_live, 0u);
+    atomic_init(&s->prefetches, 0u);
     assert(pthread_mutex_init(&s->mu, NULL) == 0);
     s->svc = (cart_service_t){
         .name = CART_READER_SERVICE, .version = version, .ctx = s,

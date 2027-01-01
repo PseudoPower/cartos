@@ -1,0 +1,5 @@
+{
+  "id": "launcher", "name": "桌面",
+  "runtime": { "abi": 1, "ram_bytes": 24576 },
+  "requires": { "ui.tree": 1, "catalog": 1 }
+}

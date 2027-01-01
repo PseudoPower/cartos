@@ -1,0 +1,86 @@
+# Desktop, book, music and back, with sound all the way.
+app launcher
+see 继续阅读
+see 音乐
+tap 继续阅读
+app inkbook_reader
+mark
+key prev
+same
+swipe left
+changed
+key prev
+same
+
+# Settings lay the page out again under the menu.
+tap 340 600
+see 字号
+see 已读 0%
+tap 特大
+tap 两端对齐
+key back
+miss 字号
+changed
+tap 340 600
+tap 中
+tap 两端对齐
+key back
+same
+
+# The table of contents, second page, then a chapter.
+key menu
+tap 目录
+see 第一章
+see 本章
+key next
+see 第十二章
+miss 第一章
+tap 第十一章
+miss 第十一章
+changed
+key menu
+see 已读
+miss 已读 0%
+tap 退出阅读
+app launcher
+
+tap 音乐
+app music
+see 未播放
+tap 播放
+audio playing
+see 正在播放
+wait 3000
+see 0:03 / 0:30
+tap 前进 10 秒
+wait 1000
+see 0:14
+tap 增大音量
+see 音量 80
+tap 暂停
+audio paused
+see 已暂停
+wait 5000
+see 0:14
+tap 播放
+key home
+app launcher
+audio playing
+tap 继续阅读
+app inkbook_reader
+swipe left
+wait 4000
+swipe left
+key back
+tap 音乐
+see 正在播放
+see 暂停
+no-gaps
+wait 20000
+audio ended
+see 播放结束
+tap 播放
+audio playing
+tap 停止
+audio idle
+see 未播放

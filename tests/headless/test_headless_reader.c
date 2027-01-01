@@ -41,15 +41,19 @@ static void finish(void)
     stub_reader_deinit(&reader);
 }
 
-/* Lets the reader finish everything asked for so far and what follows from it. */
+static uint32_t prefetches(void) { return atomic_load(&reader.prefetches); }
+
+/* Lets the reader finish everything asked for so far and what follows from it.
+ * Preparing the next page is counted apart. */
 static uint32_t work(void)
 {
+    const uint32_t before = prefetches();
     uint32_t n = 0u;
     while (stub_reader_run_one(&reader)) {
         ++n;
         (void)hl_settle(&env);
     }
-    return n;
+    return n - (prefetches() - before);
 }
 
 static void swipe(int32_t dir)
@@ -121,6 +125,26 @@ static void test_turning_pages(void)
     assert(work() == 1u && reader.last_height == 800u && live() == 1u);
     key(READER_KEY_TOGGLE_BAR);
     assert(work() == 1u && reader.last_height == 800u - STUB_UI_TOP_BAR_HEIGHT && live() == 1u);
+    finish();
+}
+
+static void test_looking_ahead(void)
+{
+    boot();
+    (void)work();
+    assert(prefetches() == 1u); /* behind the first page */
+    swipe(1);
+    swipe(1);
+    assert(work() == 2u && prefetches() == 2u); /* only where the reader stops */
+    swipe(-1);
+    assert(work() == 1u && prefetches() == 2u); /* not when going back */
+    swipe(1);
+    assert(stub_reader_run_one(&reader)); /* the page; its successor is under way */
+    (void)hl_settle(&env);
+    swipe(1);
+    assert(work() == 1u && prefetches() == 4u);
+    key(READER_KEY_LAST_PAGE);
+    assert(work() == 1u && prefetches() == 4u); /* nothing follows */
     finish();
 }
 
@@ -244,6 +268,7 @@ static void test_worker_thread(void)
 int main(void)
 {
     test_turning_pages();
+    test_looking_ahead();
     test_failures_keep_the_page();
     test_first_render_failure_drops_doc();
     test_close_and_reopen();

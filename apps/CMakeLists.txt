@@ -1,0 +1,21 @@
+# The reference applications, built from abi/ and sdk/ alone.
+cartos_add_app(app_launcher_ref launcher/launcher.c)
+cartos_add_app(app_inkbook_reader inkbook_reader/inkbook_reader.c)
+cartos_add_app(app_music music/music.c)
+cartos_add_manifests(cartos_ref_manifests
+    launcher/launcher.json inkbook_reader/inkbook_reader.json music/music.json)
+
+# One table of all of them, for the host and the tests.
+add_library(cartos_ref_apps STATIC ../hosts/common/ref_apps.c)
+target_include_directories(cartos_ref_apps PUBLIC ../hosts/common)
+target_link_libraries(cartos_ref_apps PUBLIC
+    app_launcher_ref app_inkbook_reader app_music cartos_ref_manifests cartos_native_runtime)
+cartos_apply_strict_warnings(cartos_ref_apps)
+
+if(CARTOS_RISCV_CC)
+    cartos_add_cart(launcher_cart ENTRY app_desktop MANIFEST launcher/launcher.json
+        SOURCES launcher/launcher.c)
+    cartos_add_cart(inkbook_reader_cart ENTRY app_inkbook_reader MANIFEST inkbook_reader/inkbook_reader.json
+        SOURCES inkbook_reader/inkbook_reader.c)
+    cartos_add_cart(music_cart ENTRY app_music MANIFEST music/music.json SOURCES music/music.c)
+endif()

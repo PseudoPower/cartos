@@ -5,11 +5,11 @@
 #include "cart_ui.h"
 
 /* One document on one Canvas: opens it, shows a page, turns pages on swipes and
- * lets go of the page it replaced. Settings sheet and contents drawer follow
- * with the real backends.
+ * lets go of the page it replaced. While the reader looks at a page the next one
+ * is prepared. cart_reader_menu.h adds settings and the table of contents.
  *
  * Lives in the app's state. Pass every event to cart_reader_ui_event first.
- * At most one request is in flight; swipes made meanwhile are carried out in
+ * At most one page is asked for at a time; swipes made meanwhile are carried out in
  * turn, and a later go_to or style replaces an earlier one still waiting. */
 typedef enum {
     CART_READER_UI_CLOSED = 0,
@@ -27,9 +27,13 @@ typedef struct {
     uint8_t                 format;
     int8_t                  turns;    /* swipes waiting, forward positive */
     bool                    has_goal;
+    bool                    look_ahead; /* the page shown has not been followed up yet */
     cart_reader_ui_status_t status;
     cart_err_t              err;      /* last failure; a READY page stays up */
     uint32_t                request;  /* in flight, 0 = none */
+    uint32_t                ahead;    /* preparation in flight, 0 = none */
+    uint32_t                chapters; /* these two since OPEN was answered */
+    uint32_t                toc_entries;
     cart_reader_loc_t       goal;     /* where to go next */
     cart_reader_loc_t       asked;    /* what the render in flight will show */
     cart_handle_t           doc;

@@ -1,0 +1,93 @@
+#ifndef CARTOS_DESK_H
+#define CARTOS_DESK_H
+
+/* A whole CartOS device in one process: built-in applications, LVGL on a panel
+ * in memory, books, sound. A window, a script or a test stands in front of it
+ * and supplies input, time and sound output. */
+#include "cart_audio_v1.h"
+#include "cart_font.h"
+#include "cart_pcm.h"
+#include "cart_posix.h"
+#include "cart_profile.h"
+#include "cart_registry.h"
+#include "cart_soft_panel.h"
+#include "cart_ui_lvgl.h"
+#include "mod_audio.h"
+#include "mod_ibreader.h"
+#include "native_runner.h"
+#include "static_loader.h"
+
+#include <stdatomic.h>
+
+#define DESK_IDLE UINT32_MAX
+#define DESK_SERVICES 3u
+
+/* CART_KEY_* and the one key that stays with the host. */
+enum { DESK_KEY_HOME = 100 };
+
+typedef struct {
+    const cart_registry_t *apps;
+    const char            *home;     /* launcher mode, also the fallback; NULL = single application */
+    const char            *library;  /* directory applications may read */
+    const char            *font;     /* NULL = ASCII only */
+    uint16_t               width, height, dpi;
+    cart_pixel_fmt_t       fmt;
+    cart_pcm_api_t         pcm;
+    bool                   threads;  /* workers of their own; otherwise desk_step() does their work */
+    uint64_t             (*now_us)(void *ctx); /* NULL = the real clock */
+    void                 (*wake)(void *ctx);   /* any thread: call desk_step() soon */
+    void                  *ctx;      /* of now_us and wake */
+    size_t                 max_alloc; /* larger requests fail, 0 = no limit */
+} desk_cfg_t;
+
+typedef struct desk desk_t;
+
+/* Each part gets a lock of its own over the same counted heap. */
+typedef struct {
+    cart_posix_hal_t posix;
+    desk_t          *desk;
+} desk_sys_t;
+
+struct desk {
+    desk_cfg_t           cfg;
+    atomic_uint          live_allocs;
+    atomic_uint          fail_allocs; /* tests: refuse this many */
+    atomic_bool          woken;
+    atomic_bool          audio_poked;
+    uint64_t             audio_at;    /* without threads */
+    desk_sys_t           sys[4];      /* host, font, reader, audio */
+    const uint8_t       *font_data;
+    size_t               font_size;
+    cart_font_t         *font;
+    cart_mem_ticket_t    font_ticket;
+    cart_posix_files_t   files;
+    cart_soft_panel_t    panel;
+    cart_ui_lvgl_t      *ui;
+    mod_ibreader_t      *reader;
+    mod_audio_t         *audio;
+    cart_worker_t        worker[2];   /* reader, audio */
+    cart_native_runner_t runner;
+    cart_static_loader_t loader;
+    cart_service_t       catalog;
+    cart_service_t       service[DESK_SERVICES];
+    uint32_t             missing;     /* services of the profile not built, by bit */
+    cart_host_t         *host;
+    cart_stop_reason_t   stop;
+};
+
+/* NULL after an explanation on stderr. */
+desk_t *desk_create(const desk_cfg_t *cfg);
+/* False if anything was still in use or leaked, with an explanation. */
+bool desk_destroy(desk_t *d);
+
+cart_err_t desk_start(desk_t *d, const char *app_id, const char *args);
+/* One round: events, drawing and, without threads, the work behind them.
+ * Returns milliseconds until the next is due, 0 for at once. */
+uint32_t desk_step(desk_t *d);
+void desk_key(desk_t *d, uint32_t key);
+/* "" while none is loaded. */
+const char *desk_foreground(const desk_t *d);
+/* What an application would be told. */
+bool desk_audio(desk_t *d, cart_audio_state_t *out);
+
+#endif /* CARTOS_DESK_H */

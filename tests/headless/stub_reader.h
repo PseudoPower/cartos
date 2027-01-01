@@ -37,6 +37,7 @@ typedef struct {
     atomic_uint       pages_made;
     atomic_uint       pages_freed;
     atomic_uint       docs_live;
+    atomic_uint       prefetches;
     uint16_t          last_width;
     uint16_t          last_height;
 } stub_reader_t;

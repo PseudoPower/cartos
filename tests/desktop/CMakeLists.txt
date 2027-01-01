@@ -36,3 +36,29 @@ cartos_desktop_test(test_ibreader
 target_compile_definitions(test_ibreader PRIVATE BOOK_DIR="${books}" BOOK="book.ikb")
 add_dependencies(test_ibreader cartos_books)
 cartos_desktop_test(test_audio cartos_test_driver cartos_mod_audio cartos_port_posix)
+
+# The host as a whole. The library of the tour has a book and 30 s of music.
+cartos_add_app(app_bad apps/app_bad.c)
+cartos_desktop_test(test_host app_bad app_launcher_ref cartos_ref_manifests cartos_desk)
+
+set(library ${CMAKE_CURRENT_BINARY_DIR}/library)
+add_executable(make_wav make_wav.c)
+cartos_apply_test_warnings(make_wav)
+add_custom_command(OUTPUT ${library}/book.ikb ${library}/music.wav
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${library}
+    COMMAND ${CMAKE_COMMAND} -E copy ${books}/book.ikb ${library}/book.ikb
+    COMMAND make_wav ${library}/music.wav
+    DEPENDS ${books}/book.ikb make_wav VERBATIM)
+add_custom_target(cartos_library ALL DEPENDS ${library}/music.wav)
+add_dependencies(cartos_library cartos_books)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/broken)
+configure_file(${books}/junk.ikb ${CMAKE_CURRENT_BINARY_DIR}/broken/book.ikb COPYONLY)
+
+function(cartos_replay name)
+    add_test(NAME replay_${name} COMMAND cartos-host ${ARGN} --font none
+        --headless-replay ${CMAKE_CURRENT_SOURCE_DIR}/replay/${name}.txt)
+    set_tests_properties(replay_${name} PROPERTIES TIMEOUT 120)
+endfunction()
+cartos_replay(tour --launcher --library ${library})
+cartos_replay(broken_files --launcher --library ${CMAKE_CURRENT_BINARY_DIR}/broken)
+cartos_replay(one_book --open ${library}/book.ikb --format i1)

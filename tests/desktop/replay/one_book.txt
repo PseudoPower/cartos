@@ -1,0 +1,8 @@
+app inkbook_reader
+mark
+key next
+changed
+key home
+app inkbook_reader
+key back
+stopped exited

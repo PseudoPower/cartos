@@ -4,6 +4,7 @@ add_library(cartos_app_sdk STATIC
     catalog/cart_catalog.c
     ui_builder/cart_ui.c
     reader_ui/cart_reader_ui.c
+    reader_ui/cart_reader_menu.c
 )
 target_include_directories(cartos_app_sdk PUBLIC
     catalog/include ui_builder/include reader_ui/include)
