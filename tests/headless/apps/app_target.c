@@ -27,4 +27,4 @@ static cart_app_result_t on_event(void *state, const cart_event_t *ev)
                ? CART_APP_WAIT : CART_APP_FAIL;
 }
 
-const cart_native_app_entry_t app_target = {sizeof(state_t), on_event};
+const cart_app_entry_t app_target = {sizeof(state_t), on_event};

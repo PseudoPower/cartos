@@ -122,7 +122,7 @@ cartos/
    - `catalog.v1` 返回静态授予值与降级标记。SDK 从 START 的 `arg0` 读取实际额度并保留原 payload，支持 `CART_ERR_QUOTA`，不暴露账本、账户 ID 或原生票据。
    - `abi/include/cart_guest.h`：面向卡带开发者的统一入口（Phase 0 `native_runner` 经线程局部或上下文指针转发到 `cart_guest_ops_t`，Phase 1 改为 RV32IM `ecall` 桩，**卡带源码零改动**）。
 2. **`runtime/native/` 与 `runtime/static_loader/`**：
-   - `native_runner`：通过 `cart_native_app_entry_t` 注册受信任 C 卡带，支持协同多拍状态机，直接调用 `cart_guest_ops_t`。
+   - `native_runner`：通过 `cart_app_entry_t` 注册受信任 C 卡带，支持协同多拍状态机，直接调用 `cart_guest_ops_t`。
    - `static_loader`：从与目录服务共用的静态应用表（注册 ID、展示名、清单、入口）提供 `cart_manifest_t`（`is_xip = true`）与入口描述符，完全符合两段式 `cart_app_loader_t` 接口。
 3. **`profiles/`**：
    - 提供 `Minimal`、`Standard`、`Reader`、`Audio`、`Desktop` 五份构建预设与模块注册辅助函数。采用参考 Launcher 时额外注册 `catalog.v1`，无头 CI 用测试替身覆盖后续阶段服务。

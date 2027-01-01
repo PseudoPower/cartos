@@ -1,5 +1,6 @@
 #!/bin/sh
-# Run from any directory. Set RISCV_CC to the ESP GCC executable to check codegen.
+# Run from any directory. Set RISCV_CC to the ESP GCC executable to check codegen,
+# and CARTVM_DIR to a cartvm source tree to include the VM runner.
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cartos-check.XXXXXXXX")
@@ -36,9 +37,14 @@ if [ -n "${RISCV_CC:-}" ] || command -v riscv32-esp-elf-gcc >/dev/null 2>&1; the
     done
     for src in runtime/*/*.c modules/*/*.c profiles/*.c sdk/*/*.c; do
         "${RISCV_CC:-riscv32-esp-elf-gcc}" "$@" -Iruntime/native -Iruntime/static_loader \
-            -Imodules/mod_catalog -Iprofiles -Isdk/catalog/include -Isdk/ui_builder/include \
+            -Iruntime/cart_loader -Imodules/include -Imodules/mod_catalog -Iprofiles \
+            -Isdk/catalog/include -Isdk/ui_builder/include \
             -Isdk/reader_ui/include -c "$src" -o "$tmp/rv32-$(basename "$src").o"
     done
+    if [ -n "${CARTVM_DIR:-}" ]; then
+        "${RISCV_CC:-riscv32-esp-elf-gcc}" "$@" -Iruntime/cart_loader -I"$CARTVM_DIR/include" \
+            -c runtime/runners/rv32vm/rv32vm_runner.c -o "$tmp/rv32-rv32vm_runner.o"
+    fi
     echo "RV32IM ILP32 Core, runtime, catalog, profile and SDK objects, frames and sizes passed"
 else
     clang --target=riscv32-unknown-elf -DCARTOS_CONTRACTS_OBJ_ONLY "$@" -fsyntax-only tests/test_contracts.c

@@ -13,5 +13,5 @@ static cart_app_result_t on_event(void *state, const cart_event_t *ev)
     return ev && cart_launch_app("next", s->seen, 4u) == CART_OK ? CART_APP_EXIT : CART_APP_WAIT;
 }
 
-extern const cart_native_app_entry_t app_good;
-const cart_native_app_entry_t app_good = {sizeof(state_t), on_event};
+extern const cart_app_entry_t app_good;
+const cart_app_entry_t app_good = {sizeof(state_t), on_event};

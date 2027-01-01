@@ -262,7 +262,7 @@ Profile 是宿主的构建预设，位于 `profiles/`。产品选择一个预设
 
 - `id` 是用于加载的稳定应用标识，含结尾 NUL 不超过 `CART_APP_ID_MAX` 字节。`version` 是应用发布版本，与应用 ABI 和服务版本分别管理。
 - `runtime.abi` 必须在宿主支持的应用 ABI 列表中。`arch` 标识执行器目标，`rv32im` 指 Guest 指令集，编入宿主的应用使用 `native`。
-- **`arch` 和 `image_bytes` 属于某次构建，不写进 JSON**，写了会被当作未知字段拒绝。生成器从必填的 `--arch` 和可选的 `--image-bytes` 取值，写入最终清单。CMake 函数 `cartos_add_manifests` 固定生成 `native`。Phase 1 的打包器应从 ELF 段布局算出镜像大小。上例的 `.cart` 构建假定为 131,072 B。
+- **`arch` 和 `image_bytes` 属于某次构建，不写进 JSON**，写了会被当作未知字段拒绝。生成器从必填的 `--arch` 和可选的 `--image-bytes` 取值，写入最终清单。CMake 函数 `cartos_add_manifests` 固定生成 `native`。`.cart` 的这两项由加载器根据文件得出。上例的 `.cart` 构建假定为 131,072 B。
 - `ram_bytes` 包含可写段、BSS、全部 Guest 栈和堆。`image_bytes` 是复制到 RAM 的只读代码和常量大小。XIP 必须为 0，需复制的镜像必须大于 0。Native 代码从不复制，只有加载器报告 `is_xip` 且该值为 0 时清单才合法。`max_app_ram_bytes` 和 `max_app_image_bytes` 分别限制这两项，配置值 0 均表示不限，等于上限可通过。只允许 XIP 的产品由加载器单独限制。预检按切换后可复用的单槽预算检查，实际装载还要核对段布局和可分配空间（§5.1）。
 - `resources` 单独声明 APP 通过宿主服务占用的内存，包含同时存活的请求、文档、UI 和页面。它不重复计算 `ram_bytes` 或 `image_bytes`。缺失的字段按 0 处理，具体含义见 §3.7。
 - `requires` 和 `optional` 按服务名声明协议主版本，二者不得重叠。`"reader": 1` 表示需要精确的 v1 契约。只有 v2 实现时，须显式注册 v1 兼容适配器才能满足请求。Manifest 不授予权限，宿主仍通过 `authorize_svc` 策略钩子按应用身份执行访问控制。
@@ -679,7 +679,7 @@ VM 的内存布局、调用接口、`.cart` 格式和工具链见 [cartvm 设计
 
 ### 7.3 原生与 VM 应用混用
 
-同一份应用源码可以编成两种形态，同一宿主也可以同时运行两种形态的应用，例如原生 Launcher 启动 SD 卡上的 `weread.cart`。Core 与原生侧已实现并用两个模拟执行器验证，VM 执行器和文件加载器随 Phase 1 交付。
+同一份应用源码可以编成两种形态，同一宿主也可以同时运行两种形态的应用，例如原生 Launcher 启动 SD 卡上的 `weread.cart`。执行器、文件加载器和打包工具均已实现。全部无头测试应用都以两种形态运行同一套测试，并核对两边与宿主交换的数据完全相同。`.cart` 的构建和装配方法见 [`sdk/cart/README.md`](../sdk/cart/README.md)。
 
 | | 内置原生应用 | `.cart` |
 |---|---|---|
@@ -696,11 +696,11 @@ VM 的内存布局、调用接口、`.cart` 格式和工具链见 [cartvm 设计
 2. 预检拒绝未标记 `is_xip` 的 `native` 清单。从 SD 卡复制到内存的镜像在卸载前台之前就会被拦下。
 3. `native_runner` 初始化时取得内置应用表，`load` 只接受表中某个入口的原始地址，不读取其他地址的内容。即使前两道遗漏，也不会跳转到外部数据。
 
-内置应用表只放原生应用，装配时拒绝 `arch` 不是 `native` 的记录，避免把 C 入口交给 VM。内嵌 Flash 的 `.cart` 由 Phase 1 的加载器处理。
+内置应用表只放原生应用，装配时拒绝 `arch` 不是 `native` 的记录，避免把 C 入口交给 VM。内嵌 Flash 的 `.cart` 由 `runtime/cart_loader/` 原地执行。
 
-**加载器仍只有一个。** 混用产品需要一个组合加载器，按应用 ID 转给静态加载器或文件加载器。同一 ID 两边都有时必须有固定的优先级，且外部文件不得顶替 `fallback_app_id`。组合加载器随 Phase 1 的文件加载器一起实现。
+**加载器仍只有一个。** 混用产品用 `cart_loader_pair_t` 把静态加载器和文件加载器合成一个。它先问第一个，答复“未找到”时才问第二个。把内置应用表放在第一个，外部文件就无法顶替任何内置应用，包括 `fallback_app_id`。
 
-**目录与加载器共用同一个应用来源。** 该来源合并内置应用表和已扫描的 `.cart`，按上述优先级为每个 ID 只保留一条记录，供 `catalog.v1`、启动前检查和组合加载器查询。这样 Launcher 列出的应用就是实际会启动的应用。
+**目录与加载器共用同一个应用来源（尚未实现）。** 目前目录只列出内置应用表。该来源合并内置应用表和已扫描的 `.cart`，按上述优先级为每个 ID 只保留一条记录，供 `catalog.v1`、启动前检查和组合加载器查询。这样 Launcher 列出的应用就是实际会启动的应用。
 
 - `.cart` 记录只含 ID、展示名、清单和是否 XIP，不含原生入口。内置应用表仍只放原生应用，`native_runner` 也仍只认这张表。
 - 目录按记录中的 `is_xip` 调用 `cart_host_check_manifest`，不能像现在的 `cart_registry_check` 那样固定传 `true`，否则需复制的 `.cart` 会被误报为清单非法。
@@ -721,7 +721,7 @@ VM 的内存布局、调用接口、`.cart` 格式和工具链见 [cartvm 设计
    - `modules/` 使用注入的平台接口。具体系统和硬件依赖留在 `ports/`，产品装配与策略留在 `hosts/` 或产品固件中。
    - `apps/` 下的系统 APP 和业务 APP 可以链接面向 Guest 的私有库。它们及其传递依赖都只能通过 `abi/` 和 `sdk/` 客户端访问宿主。不得直接链接宿主原生库，也不得引用内核、执行器、原生模块、LVGL、平台或驱动的私有头文件。
 3. **拆仓触发条件**
-   - **独立 VM 仓 [`PseudoPower/cartvm`](https://github.com/PseudoPower/cartvm)**：已建仓，目前只有[设计](https://github.com/PseudoPower/cartvm/blob/main/docs/2026-12-31-cartvm-design.md)。极小 RV32IM 解释器在 Phase 1 实现，作为通用沙箱组件引入 `runtime/runners/rv32vm/`。
+   - **独立 VM 仓 [`PseudoPower/cartvm`](https://github.com/PseudoPower/cartvm)**：RV32IM 解释器，见其[设计](https://github.com/PseudoPower/cartvm/blob/main/docs/2026-12-31-cartvm-design.md)。CMake 按固定提交下载，适配层在 `runtime/runners/rv32vm/`。
    - **独立应用仓（如 `PseudoPower/cartos-apps`）**：待 `abi/` 冻结至 `v1.0` 且真机稳定运行 SD 卡 `.cart` 后，通过 `git subtree split` 将 `apps/` 拆出并面向社区卡带开发开放。
 
 ### 8.2 分阶段实施路线与验收标准
@@ -756,6 +756,8 @@ VM 的内存布局、调用接口、`.cart` 格式和工具链见 [cartvm 设计
 - [ ] **架构与真机边界**：`apps/` 零宿主/LVGL/引擎私有依赖；连续切换卡带 100 次后 ESP32 PSRAM 与内部 RAM 无净增长；切入阅读器后后台音频持续播放不卡顿。
 
 #### Phase 1：接入极小 RV32IM VM（真机免刷机多卡带）
+
+**进展**：解释器、适配层、`.cart` 打包器和加载器已完成。真机测速、统一应用来源、`cartos check`、热推工具和参考应用尚未开始。
 
 **交付内容**：
 - 独立起仓实现极小 RV32IM 解释器（访存越界检查、指令 Gas + `deadline_us` 双预算、`ecall` 路由与 `yield` 挂起），接入 `runtime/runners/rv32vm/`。

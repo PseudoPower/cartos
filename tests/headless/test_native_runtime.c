@@ -1,4 +1,4 @@
-/* Native Runner, registry and static loader against the real Core. */
+/* Runner, registry and loader against the real Core, native and as .cart. */
 #include "apps/app_script.h"
 #include "cart_abi_wire.h"
 #include "hl_env.h"
@@ -27,7 +27,9 @@ static void boot(void)
     hl_probe_init(&probe);
     hl_register(&env, &probe.svc, NULL);
     hl_start(&env, "home");
+#if !HL_CART
     assert(env.runner.entry == &app_script);
+#endif
 }
 
 static void key(uint32_t cmd)
@@ -36,13 +38,7 @@ static void key(uint32_t cmd)
     (void)hl_settle(&env);
 }
 
-static const char *foreground(void)
-{
-    for (uint32_t i = 0u; i < CART_STATIC_LOADER_SLOTS; ++i) {
-        if (env.loader.slots[i].load_id) return env.loader.slots[i].app->id;
-    }
-    return "";
-}
+static const char *foreground(void) { return hl_foreground(&env); }
 
 static void test_results_and_state(void)
 {
@@ -81,7 +77,8 @@ static void test_state_alloc_failure_falls_back(void)
 {
     boot();
     hl_post(&env, CART_EV_KEY, SCRIPT_LAUNCH_B, 0);
-    env.fail_allocs = 1u; /* the next allocation is b's state */
+    env.pass_allocs = HL_ALLOCS_BEFORE_STATE;
+    env.fail_allocs = 1u; /* b's state */
     (void)hl_settle(&env);
     assert(env.fail_allocs == 0u && strcmp(foreground(), "fallback") == 0);
     hl_finish(&env);
@@ -128,6 +125,22 @@ static void test_log(void)
     hl_finish(&env);
 }
 
+/* A broken pointer is the one thing the two kinds treat differently. */
+static void test_log_bad_pointer(void)
+{
+    hl_trace_enabled = false;
+    boot();
+    key(SCRIPT_LOG_BAD_POINTER);
+#if HL_CART
+    assert(strcmp(foreground(), "fallback") == 0 && env.vm.fault.what == NULL); /* reset by load */
+#else
+    assert(strcmp(foreground(), "home") == 0); /* Core ignored the call */
+#endif
+    hl_finish(&env);
+    hl_trace_enabled = true;
+}
+
+#if !HL_CART
 static void test_guest_calls_outside_step(void)
 {
     uint16_t id = 7u;
@@ -144,7 +157,7 @@ static void test_guest_calls_outside_step(void)
 
 static void test_runner_rejects_bad_images(void)
 {
-    static const cart_native_app_entry_t no_code = {4u, NULL};
+    static const cart_app_entry_t no_code = {4u, NULL};
     const uint8_t *good = (const uint8_t *)(const void *)&app_script;
     hl_init(&env, &reg, "home", "fallback");
     const cart_runner_t r = env.cfg.runners[CART_ARCH_NATIVE];
@@ -152,7 +165,7 @@ static void test_runner_rejects_bad_images(void)
     assert(r.load(r.ctx, good, sizeof(app_script) - 1u) == CART_ERR_INVALID);
     assert(r.load(r.ctx, (const uint8_t *)(const void *)&no_code, sizeof(no_code)) == CART_ERR_INVALID);
     /* A perfect copy of a trusted entry is still not the trusted entry. */
-    const cart_native_app_entry_t forged = app_script;
+    const cart_app_entry_t forged = app_script;
     assert(r.load(r.ctx, (const uint8_t *)(const void *)&forged, sizeof(forged)) == CART_ERR_INVALID);
     assert(env.live_allocs == 0u);
     assert(r.step(r.ctx, NULL, NULL, NULL, 1u, 0u) == CART_STEP_FAULT);
@@ -202,14 +215,19 @@ static void test_registry_rules(void)
     assert(cart_registry_validate(&r, NULL, NULL, &bad) == CART_OK);
 }
 
+#endif /* !HL_CART */
+
 int main(void)
 {
     test_results_and_state();
     test_state_alloc_failure_falls_back();
     test_hundred_switches();
     test_log();
+    test_log_bad_pointer();
+#if !HL_CART
     test_guest_calls_outside_step();
     test_runner_rejects_bad_images();
     test_registry_rules();
+#endif
     return 0;
 }

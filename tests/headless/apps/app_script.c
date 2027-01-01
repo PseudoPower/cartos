@@ -41,10 +41,12 @@ static cart_app_result_t on_event(void *state, const cart_event_t *ev)
         cart_log_msg(CART_LOG_WARN, "hi", 2u);
         for (size_t i = 0u; i < sizeof(s->fill); ++i) s->fill[i] = (uint8_t)"\xE4\xB8\x80"[i % 3u];
         cart_log_msg(CART_LOG_INFO, (const char *)s->fill, sizeof(s->fill));
+        return CART_APP_WAIT;
+    case SCRIPT_LOG_BAD_POINTER:
         cart_log_msg(CART_LOG_INFO, NULL, 5u);
         return CART_APP_WAIT;
     default: return CART_APP_WAIT;
     }
 }
 
-const cart_native_app_entry_t app_script = {sizeof(state_t), on_event};
+const cart_app_entry_t app_script = {sizeof(state_t), on_event};

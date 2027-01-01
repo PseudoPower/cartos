@@ -1,5 +1,5 @@
 /* Phase 0 implementation of cart_guest.h: forward to the host bound for the
- * current step. Phase 1 replaces this file with RV32IM ecall stubs. */
+ * current step. A .cart gets sdk/cart/calls.S instead. */
 #include "native_runner.h"
 
 static _Thread_local cart_guest_ctx_t current;

@@ -3,11 +3,11 @@
 #include <string.h>
 
 /* Compares addresses only; an unknown image is never read. */
-static const cart_native_app_entry_t *trusted_entry(const cart_registry_t *reg,
+static const cart_app_entry_t *trusted_entry(const cart_registry_t *reg,
                                                     const uint8_t *image)
 {
     for (uint16_t i = 0u; reg && i < reg->count; ++i) {
-        const cart_native_app_entry_t *entry = reg->apps[i].entry;
+        const cart_app_entry_t *entry = reg->apps[i].entry;
         if (entry && (const void *)entry == (const void *)image) return entry;
     }
     return NULL;
@@ -17,9 +17,9 @@ static cart_err_t native_load(void *ctx, const uint8_t *image, size_t image_len)
 {
     cart_native_runner_t *r = (cart_native_runner_t *)ctx;
     if (r->entry) return CART_ERR_BUSY;
-    if (!image || image_len != sizeof(cart_native_app_entry_t)) return CART_ERR_INVALID;
+    if (!image || image_len != sizeof(cart_app_entry_t)) return CART_ERR_INVALID;
 
-    const cart_native_app_entry_t *entry = trusted_entry(r->reg, image);
+    const cart_app_entry_t *entry = trusted_entry(r->reg, image);
     if (!entry || !entry->on_event) return CART_ERR_INVALID;
 
     if (entry->state_bytes != 0u) {
