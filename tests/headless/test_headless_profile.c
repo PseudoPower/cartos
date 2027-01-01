@@ -160,10 +160,10 @@ static void test_presets(void)
 {
     static const cart_profile_t *const all[] = {
         &cart_profile_minimal, &cart_profile_standard, &cart_profile_reader,
-        &cart_profile_audio, &cart_profile_desktop, &cart_profile_player
+        &cart_profile_audio, &cart_profile_desktop, &cart_profile_player, &cart_profile_paper
     };
-    static const uint8_t counts[] = {0u, 5u, 10u, 8u, 12u, 7u};
-    for (size_t i = 0u; i < 6u; ++i) {
+    static const uint8_t counts[] = {0u, 5u, 10u, 8u, 12u, 7u, 14u};
+    for (size_t i = 0u; i < 7u; ++i) {
         const cart_profile_t *p = all[i];
         assert(p->count == counts[i]);
         assert(p->memory.max_app_host_bytes <= p->memory.app_pool_bytes);

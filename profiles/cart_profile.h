@@ -36,6 +36,7 @@ extern const cart_profile_t cart_profile_reader;
 extern const cart_profile_t cart_profile_audio;
 extern const cart_profile_t cart_profile_desktop;
 extern const cart_profile_t cart_profile_player;
+extern const cart_profile_t cart_profile_paper;
 
 /* Registers the implementations a product has, under the profile's memory
  * policies (the one inside each impl is ignored). Nothing is registered unless

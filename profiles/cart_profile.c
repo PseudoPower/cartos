@@ -50,6 +50,13 @@ static const cart_profile_service_t player_services[] = {
     {"power",   1u, false, {KIB(1), false, false}}
 };
 
+/* A reader with electronic paper and external memory, which also plays music. */
+static const cart_profile_service_t paper_services[] = {
+    STANDARD_SERVICES, READER_SERVICES(2048), HTTP_SERVICE, AUDIO_SERVICES,
+    {"settings", 1u, false, {KIB(1), false, false}},
+    {"disk",    1u, false, {KIB(1), false, false}}
+};
+
 #define LIST(a) .services = (a), .count = (uint8_t)(sizeof(a) / sizeof((a)[0]))
 
 /* memory: one app, all apps, system, background */
@@ -69,6 +76,9 @@ const cart_profile_t cart_profile_desktop = {
 };
 const cart_profile_t cart_profile_player = {
     .name = "player", .memory = {KIB(48), KIB(48), 0u, KIB(40)}, LIST(player_services)
+};
+const cart_profile_t cart_profile_paper = {
+    .name = "paper", .memory = {KIB(3072), KIB(4096), KIB(1024), KIB(256)}, LIST(paper_services)
 };
 
 static bool profile_ok(const cart_profile_t *p)
