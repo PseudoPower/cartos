@@ -794,7 +794,7 @@ static void test_t03_start_before_system_event(void)
     env_destroy(&g_env);
 }
 
-/* R3-5: host-synthesized types never enter the general queue (T03 + T06 invariants). */
+/* R3-5: only ordinary types enter the general queue (T03 + T06 invariants). */
 static void t03_assert_rejected(cart_host_t *host, uint16_t type, uint32_t target_gen,
                                 uint32_t coalesce_key)
 {
@@ -811,10 +811,11 @@ static void t03_assert_rejected(cart_host_t *host, uint16_t type, uint32_t targe
     assert(g_env.wake_calls == wakes && g_runner.log_count == logged);
 }
 
-static void test_t03_t06_post_rejects_host_events(void)
+static void test_t03_t06_post_accepts_ordinary_only(void)
 {
-    static const uint16_t host_only[] = {
-        CART_EV_APP_START, CART_EV_APP_PAUSE, CART_EV_ASYNC_DONE, CART_EV_LAUNCH_FAILED
+    static const uint16_t rejected[] = {
+        CART_EV_APP_START, CART_EV_APP_PAUSE, CART_EV_ASYNC_DONE, CART_EV_LAUNCH_FAILED,
+        0u, CART_EV_LAUNCH_FAILED + 1u, UINT16_MAX /* none, first undefined, field maximum */
     };
     static const uint16_t ordinary[] = {
         CART_EV_UI, CART_EV_SERVICE, CART_EV_KEY, CART_EV_TIMER
@@ -837,13 +838,12 @@ static void test_t03_t06_post_rejects_host_events(void)
     /* Empty, partly filled and full FIFO: rejected before coalescing, stale and capacity checks */
     for (uint32_t queued = 0u; queued <= 2u; ++queued) {
         if (queued > 0u) assert(post_ev(host, CART_EV_KEY, 1u, gen, queued, queued, 0) == CART_OK);
-        for (size_t i = 0; i < sizeof(host_only) / sizeof(host_only[0]); ++i) {
-            t03_assert_rejected(host, host_only[i], gen, 0u);
-            t03_assert_rejected(host, host_only[i], gen, 1u);
-            t03_assert_rejected(host, host_only[i], gen + 99u, 0u);
-            t03_assert_rejected(host, host_only[i], CART_APP_GEN_SYSTEM, 0u);
+        for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i) {
+            t03_assert_rejected(host, rejected[i], gen, 0u);
+            t03_assert_rejected(host, rejected[i], gen, 1u);
+            t03_assert_rejected(host, rejected[i], gen + 99u, 0u);
+            t03_assert_rejected(host, rejected[i], CART_APP_GEN_SYSTEM, 0u);
         }
-        t03_assert_rejected(host, 0u, gen, 0u);
     }
     pump_until_running(host, 8u);
     assert(g_runner.log_count == 2u);
@@ -2099,7 +2099,7 @@ static test_fn_t volatile g_test_suite[] = {
     test_t01_guest_drop_app_scope_only,
     test_t02_stale_async_and_worker_input,
     test_t03_start_before_system_event,
-    test_t03_t06_post_rejects_host_events,
+    test_t03_t06_post_accepts_ordinary_only,
     test_t04_deadline_slow_load_and_r2_2,
     test_t05_multi_service_coalesce,
     test_t06_async_full_fifo_and_fairness,

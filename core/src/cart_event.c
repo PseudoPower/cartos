@@ -18,27 +18,23 @@ static void copy_event_clean(cart_event_t *dst, const cart_event_t *src)
     }
 }
 
-/* No default case: -Wswitch then forces every new cart_event_type_t to be classified. */
-static bool is_host_synthesized(uint16_t type)
+/* Allow-list, so an event type added later stays host-only until listed here. */
+static bool is_postable(uint16_t type)
 {
-    switch ((cart_event_type_t)type) {
-    case CART_EV_APP_START:
-    case CART_EV_APP_PAUSE:
-    case CART_EV_ASYNC_DONE:
-    case CART_EV_LAUNCH_FAILED:
-        return true;
+    switch (type) {
     case CART_EV_UI:
     case CART_EV_SERVICE:
     case CART_EV_KEY:
     case CART_EV_TIMER:
+        return true;
+    default:
         return false;
     }
-    return false;
 }
 
 cart_err_t cart_post_event(cart_host_t *host, const cart_event_t *ev)
 {
-    if (!host || !ev || ev->type == 0u || is_host_synthesized(ev->type)) return CART_ERR_INVALID;
+    if (!host || !ev || !is_postable(ev->type)) return CART_ERR_INVALID;
     if (ev->payload_len > CART_EVENT_INLINE_MAX) return CART_ERR_OVERFLOW;
 
     cart_err_t err = CART_OK;
