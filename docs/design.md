@@ -654,6 +654,8 @@ UI 在主线程校验句柄和布局后，绑定前 `retain(surface)`。替换�
 
 ### 7.1 为什么选择极小 RV32IM 解释器（参考 `Free-Ink/dessen` 思路）
 
+VM 的内存布局、调用接口、`.cart` 格式和工具链见 [cartvm 设计](https://github.com/PseudoPower/cartvm/blob/main/docs/2026-12-31-cartvm-design.md)。
+
 | 维度 | RV32IM 软解释器（推荐） | 轻量脚本（Berry / Lua 5.4） | 原生 ELF 插件 |
 |---|---|---|---|
 | **固件 Flash 开销** | **极小（~10–15 KB）** | 中等（~70–120 KB） | 中等（符号表 + 重定位） |
@@ -665,7 +667,9 @@ UI 在主线程校验句柄和布局后，绑定前 `retain(surface)`。替换�
 > **关键说明：即便 ESP32-S31 本身就是 RISC-V，仍坚持使用软解释器执行 `.cart`**。原因有三：
 > 1. 保证严格沙箱边界（访存检查 + Gas/时钟双预算），彻底隔绝插件越界与死循环；
 > 2. 让 ESP32-S3、ESP32-S31、树莓派和 macOS 复用同一份卡带字节码，各平台分别构建原生宿主；
-> 3. 控制面每次点击/状态迁移仅执行数千条指令，在 240 MHz MCU 上解释耗时 `< 0.2 ms`，对交互完全无感。
+> 3. 控制面每次点击/状态迁移仅执行数千条指令。按 ESP32-S31（320 MHz）每秒解释约 400–700 万条粗估，耗时约 1 ms，对交互无感。该估算来自指令计数，未经真机测量，也未计入 PSRAM 和 Flash 延迟。
+>
+> 大段协议解析不属于这种情况：100 ms 约合 40–70 万条指令，大响应必须拆成多个事件处理。
 
 ### 7.2 开发体验与长期扩展性
 
@@ -717,7 +721,7 @@ UI 在主线程校验句柄和布局后，绑定前 `retain(surface)`。替换�
    - `modules/` 使用注入的平台接口。具体系统和硬件依赖留在 `ports/`，产品装配与策略留在 `hosts/` 或产品固件中。
    - `apps/` 下的系统 APP 和业务 APP 可以链接面向 Guest 的私有库。它们及其传递依赖都只能通过 `abi/` 和 `sdk/` 客户端访问宿主。不得直接链接宿主原生库，也不得引用内核、执行器、原生模块、LVGL、平台或驱动的私有头文件。
 3. **拆仓触发条件**
-   - **独立 VM 仓（如 `PseudoPower/cartvm`）**：进入 Phase 1 实现极小 RV32IM 解释器时独立建仓，作为通用沙箱组件引入 `runtime/runners/rv32vm/`。
+   - **独立 VM 仓 [`PseudoPower/cartvm`](https://github.com/PseudoPower/cartvm)**：已建仓，目前只有[设计](https://github.com/PseudoPower/cartvm/blob/main/docs/2026-12-31-cartvm-design.md)。极小 RV32IM 解释器在 Phase 1 实现，作为通用沙箱组件引入 `runtime/runners/rv32vm/`。
    - **独立应用仓（如 `PseudoPower/cartos-apps`）**：待 `abi/` 冻结至 `v1.0` 且真机稳定运行 SD 卡 `.cart` 后，通过 `git subtree split` 将 `apps/` 拆出并面向社区卡带开发开放。
 
 ### 8.2 分阶段实施路线与验收标准
