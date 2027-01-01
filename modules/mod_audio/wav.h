@@ -15,7 +15,6 @@ typedef struct {
 /* CART_ERR_FAULT if this is no WAV file, CART_ERR_VERSION for an encoding we
  * do not play, or the error of the file. */
 cart_err_t wav_open(const cart_file_api_t *files, void *file, uint64_t size, wav_t *out);
-/* volume 0..256 */
-void wav_convert(const wav_t *w, const uint8_t *in, int16_t *out, size_t frames, int32_t volume);
+void wav_convert(const wav_t *w, const uint8_t *in, int16_t *out, size_t frames);
 
 #endif /* CARTOS_WAV_H */

@@ -1,27 +1,24 @@
 #include "mod_audio.h"
 
 #include "cart_audio_v1.h"
-#include "wav.h"
+#include "decoder.h"
 
 #include <string.h>
 
-#define QUEUE_MS    300u /* kept in the output */
 #define CHECK_US    50000u
 #define RETRY_US    20000u
 #define PROGRESS_US 1000000u
-#define FRAMES      2048u
 #define NEWS        8u
 
-typedef struct {
-    uint8_t in[FRAMES * 6u];
-    int16_t out[FRAMES * 2u];
-} buffers_t;
+_Static_assert(sizeof(decoder_buf_t) <= MOD_AUDIO_MIN_BYTES, "what a track is charged");
 
 struct mod_audio {
     cart_sys_hal_t  sys;
     cart_file_api_t files;
     cart_pcm_api_t  pcm;
     cart_notify_t   notify;
+    uint32_t        bytes;
+    uint32_t        queue_ms;
 
     /* Under sys's lock. Posting events takes the host's lock inside ours; the
      * host never calls a service with its own held. */
@@ -29,7 +26,7 @@ struct mod_audio {
     uint16_t           svc_id;
     cart_audio_state_t state;
     bool               seeking; /* the worker has yet to follow state.position_ms */
-    buffers_t         *buf;     /* set by PLAY, taken back by the worker when nothing plays */
+    decoder_buf_t         *buf;     /* set by PLAY, taken back by the worker when nothing plays */
     cart_mem_ticket_t  ticket;
     cart_audio_state_t news[NEWS]; /* state events the worker still has to post */
     uint32_t           news_count;
@@ -39,8 +36,10 @@ struct mod_audio {
     /* Worker only. */
     uint32_t loaded; /* track whose file and output are open, 0 = none */
     void    *file;
-    wav_t    wav;
-    uint32_t next;   /* frame to read */
+    decoder_t dec;
+    uint32_t next;    /* frame to hand to the output */
+    size_t   pending; /* decoded, the output had no room yet */
+    bool     at_end;  /* of the file */
     bool     paused;
     uint64_t progress_at;
     uint8_t  open_uri[CART_AUDIO_URI_MAX];
@@ -49,6 +48,8 @@ struct mod_audio {
 static void lock(mod_audio_t *m) { m->sys.lock_fn(m->sys.ctx); }
 static void unlock(mod_audio_t *m) { m->sys.unlock_fn(m->sys.ctx); }
 static uint64_t now(const mod_audio_t *m) { return m->sys.now_us(m->sys.ctx); }
+
+static uint32_t to_ms(const mod_audio_t *m, uint64_t frames) { return (uint32_t)(frames * 1000u / m->dec.rate); }
 
 static bool is_loaded(const cart_audio_state_t *s)
 {
@@ -94,18 +95,20 @@ static void close_track(mod_audio_t *m)
     m->loaded = 0u;
 }
 
-static void open_track(mod_audio_t *m, uint32_t track, size_t uri_len)
+static void open_track(mod_audio_t *m, uint32_t track, size_t uri_len, decoder_buf_t *buf)
 {
     uint64_t size = 0u;
     cart_err_t err = m->files.open(m->files.ctx, (const char *)m->open_uri, uri_len, &m->file, &size);
     if (err == CART_OK) {
-        err = wav_open(&m->files, m->file, size, &m->wav);
-        if (err == CART_OK) err = m->pcm.open(m->pcm.ctx, m->wav.rate, m->wav.channels);
+        err = decoder_open(&m->dec, &m->files, m->file, size, buf);
+        if (err == CART_OK) err = m->pcm.open(m->pcm.ctx, m->dec.rate, m->dec.channels);
         if (err != CART_OK) m->files.close(m->files.ctx, m->file);
     }
     if (err == CART_OK) {
         m->loaded = track;
         m->next = 0u;
+        m->pending = 0u;
+        m->at_end = false;
         m->paused = false;
         m->progress_at = now(m) + PROGRESS_US;
     }
@@ -113,31 +116,34 @@ static void open_track(mod_audio_t *m, uint32_t track, size_t uri_len)
     if (m->state.track == track && m->state.status == CART_AUDIO_LOADING) { /* still wanted */
         m->state.error = (int32_t)err;
         if (err == CART_OK) {
-            m->state.duration_ms = (uint32_t)((uint64_t)m->wav.frames * 1000u / m->wav.rate);
+            m->state.duration_ms = to_ms(m, m->dec.frames);
         }
         enter(m, err == CART_OK ? CART_AUDIO_PLAYING : CART_AUDIO_ERROR);
     }
     unlock(m);
 }
 
-/* Reads ahead until enough is queued. */
-static cart_err_t fill(mod_audio_t *m, buffers_t *buf, int32_t volume)
+/* Decodes until enough is queued. Damaged stretches end a round early, so that
+ * a command never waits for the end of a broken file. */
+static cart_err_t fill(mod_audio_t *m, decoder_buf_t *buf, int32_t volume)
 {
-    const size_t enough = (size_t)m->wav.rate * QUEUE_MS / 1000u;
+    const size_t enough = (size_t)((uint64_t)m->dec.rate * m->queue_ms / 1000u);
     size_t queued = m->pcm.queued(m->pcm.ctx);
-    while (queued < enough && m->next < m->wav.frames) {
-        size_t n = m->wav.frames - m->next;
-        if (n > FRAMES) n = FRAMES;
-        cart_err_t err = m->files.read_at(m->files.ctx, m->file,
-                                          m->wav.data + (uint64_t)m->next * m->wav.frame_bytes, buf->in,
-                                          n * m->wav.frame_bytes);
-        if (err != CART_OK) return err;
-        wav_convert(&m->wav, buf->in, buf->out, n, volume);
-        err = m->pcm.write(m->pcm.ctx, buf->out, n);
+    while (queued < enough && !m->at_end) {
+        if (m->pending == 0u) {
+            const cart_err_t err = decoder_read(&m->dec, buf, &m->pending, &m->at_end);
+            if (err != CART_OK) return err;
+            if (m->pending == 0u) return CART_OK;
+            for (size_t i = 0u; i < m->pending * m->dec.channels; ++i) {
+                buf->out[i] = (int16_t)(buf->out[i] * volume / 256);
+            }
+        }
+        const cart_err_t err = m->pcm.write(m->pcm.ctx, buf->out, m->pending);
         if (err == CART_ERR_BUSY) return CART_OK;
         if (err != CART_OK) return err;
-        m->next += (uint32_t)n;
-        queued += n;
+        m->next += (uint32_t)m->pending;
+        queued += m->pending;
+        m->pending = 0u;
     }
     return CART_OK;
 }
@@ -167,22 +173,25 @@ static uint32_t play(mod_audio_t *m)
     const cart_audio_state_t want = m->state;
     const bool seeking = m->seeking;
     m->seeking = false;
-    buffers_t *buf = m->buf; /* ours while the track is loaded: only this thread frees it */
+    decoder_buf_t *buf = m->buf; /* ours while the track is loaded: only this thread frees it */
     const size_t uri_len = m->uri_len;
     if (want.status == CART_AUDIO_LOADING) memcpy(m->open_uri, m->uri, uri_len);
     unlock(m);
 
     if (want.status == CART_AUDIO_LOADING || !is_loaded(&want) || m->loaded != want.track) close_track(m);
     if (want.status == CART_AUDIO_LOADING) {
-        open_track(m, want.track, uri_len);
+        open_track(m, want.track, uri_len, buf);
         return CART_WORK_NOW;
     }
     if (m->loaded == 0u) return CART_WORK_IDLE;
 
     if (seeking) {
         m->pcm.clear(m->pcm.ctx);
-        const uint64_t frame = (uint64_t)want.position_ms * m->wav.rate / 1000u;
-        m->next = frame < m->wav.frames ? (uint32_t)frame : m->wav.frames;
+        const uint64_t frame = (uint64_t)want.position_ms * m->dec.rate / 1000u;
+        m->next = frame < m->dec.frames ? (uint32_t)frame : m->dec.frames;
+        m->pending = 0u;
+        m->at_end = false;
+        decoder_seek(&m->dec, buf, m->next);
     }
     const bool pause = want.status == CART_AUDIO_PAUSED;
     if (pause != m->paused) {
@@ -194,9 +203,8 @@ static uint32_t play(mod_audio_t *m)
     const int32_t volume = (int32_t)want.volume * want.volume * 256 / 10000; /* closer to the ear */
     const cart_err_t err = fill(m, buf, volume);
     const size_t queued = m->pcm.queued(m->pcm.ctx);
-    const bool ended = m->next >= m->wav.frames && queued == 0u;
-    const uint32_t position =
-        (uint32_t)((uint64_t)(m->next - (queued < m->next ? queued : m->next)) * 1000u / m->wav.rate);
+    const bool ended = m->at_end && m->pending == 0u && queued == 0u;
+    const uint32_t position = to_ms(m, m->next - (queued < m->next ? queued : m->next));
     uint32_t wait = CHECK_US;
     lock(m);
     if (m->state.track == want.track && is_loaded(&m->state) && !m->seeking) {
@@ -209,7 +217,8 @@ static uint32_t play(mod_audio_t *m)
             enter(m, CART_AUDIO_ENDED);
             wait = CART_WORK_NOW;
         } else {
-            m->state.position_ms = position;
+            /* The length may be an estimate that was too short. */
+            m->state.position_ms = position < m->state.duration_ms ? position : m->state.duration_ms;
             if (now(m) >= m->progress_at) {
                 m->progress_at = now(m) + PROGRESS_US;
                 const cart_event_t ev = cart_audio_event_encode(CART_AUDIO_EV_PROGRESS, &m->state, m->svc_id);
@@ -219,7 +228,7 @@ static uint32_t play(mod_audio_t *m)
     }
     unlock(m);
     if (wait != CART_WORK_NOW) {
-        const uint64_t left_us = (uint64_t)queued * 1000000u / m->wav.rate;
+        const uint64_t left_us = (uint64_t)queued * 1000000u / m->dec.rate;
         if (left_us < wait) wait = left_us > 2000u ? (uint32_t)left_us : 2000u; /* the last bit */
     }
     return wait;
@@ -243,7 +252,7 @@ uint32_t mod_audio_work(void *ctx)
 static cart_err_t start_track(mod_audio_t *m, cart_host_t *host, uint16_t svc_id, const uint8_t *uri,
                               uint16_t len, uint32_t *out_track)
 {
-    buffers_t *buf = NULL;
+    decoder_buf_t *buf = NULL;
     cart_mem_ticket_t ticket = 0u;
     for (;;) {
         lock(m);
@@ -269,10 +278,10 @@ static cart_err_t start_track(mod_audio_t *m, cart_host_t *host, uint16_t svc_id
         /* Only this thread adds buffers, so these will be used. */
         cart_mem_ledger_t *mem = cart_host_memory(host);
         const cart_mem_account_t account = {.svc_id = svc_id, .pool = CART_MEM_BACKGROUND};
-        cart_err_t err = cart_mem_reserve(mem, account, MOD_AUDIO_BYTES, &ticket);
+        cart_err_t err = cart_mem_reserve(mem, account, m->bytes, &ticket);
         if (err != CART_OK) return err;
-        buf = (buffers_t *)m->sys.alloc_fn(m->sys.ctx, sizeof(*buf));
-        err = buf ? cart_mem_commit(mem, ticket, MOD_AUDIO_BYTES) : CART_ERR_NOMEM;
+        buf = (decoder_buf_t *)m->sys.alloc_fn(m->sys.ctx, sizeof(*buf));
+        err = buf ? cart_mem_commit(mem, ticket, m->bytes) : CART_ERR_NOMEM;
         if (err != CART_OK) {
             m->sys.free_fn(m->sys.ctx, buf);
             (void)cart_mem_release(mem, ticket);
@@ -337,6 +346,10 @@ static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t acc
     case CART_AUDIO_OP_GET_STATE:
         cart_audio_state_encode(&w, s);
         break;
+    case CART_AUDIO_OP_GET_URI:
+        if (s->track == 0u) err = CART_ERR_NOT_FOUND;
+        else cart_audio_play_encode(&w, (const char *)m->uri, m->uri_len);
+        break;
     default:
         err = CART_ERR_INVALID;
         break;
@@ -345,7 +358,7 @@ static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t acc
     if (err != CART_OK) return err;
     if (w.bad) return CART_ERR_OVERFLOW;
     if (resp_len) *resp_len = w.len;
-    if (op != CART_AUDIO_OP_GET_STATE) cart_notify(&m->notify);
+    if (op != CART_AUDIO_OP_GET_STATE && op != CART_AUDIO_OP_GET_URI) cart_notify(&m->notify);
     return CART_OK;
 }
 
@@ -359,7 +372,8 @@ cart_service_t mod_audio_service(mod_audio_t *m)
 
 cart_err_t mod_audio_create(const mod_audio_cfg_t *cfg, mod_audio_t **out)
 {
-    if (!cfg || !cfg->sys || !cfg->files.open || !cfg->pcm.open || !out || cfg->volume > 100u) {
+    if (!cfg || !cfg->sys || !cfg->files.open || !cfg->pcm.open || !out || cfg->volume > 100u ||
+        (cfg->bytes != 0u && cfg->bytes < MOD_AUDIO_MIN_BYTES)) {
         return CART_ERR_INVALID;
     }
     mod_audio_t *m = (mod_audio_t *)cfg->sys->alloc_fn(cfg->sys->ctx, sizeof(*m));
@@ -369,6 +383,8 @@ cart_err_t mod_audio_create(const mod_audio_cfg_t *cfg, mod_audio_t **out)
     m->files = cfg->files;
     m->pcm = cfg->pcm;
     m->notify = cfg->notify;
+    m->bytes = cfg->bytes != 0u ? cfg->bytes : MOD_AUDIO_BYTES;
+    m->queue_ms = cfg->queue_ms != 0u ? cfg->queue_ms : MOD_AUDIO_QUEUE_MS;
     m->state.volume = cfg->volume;
     *out = m;
     return CART_OK;

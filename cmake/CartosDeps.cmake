@@ -1,6 +1,6 @@
 # External sources of the desktop build, pinned. Nothing is copied into this
-# repository. Point CARTOS_LVGL_DIR / CARTOS_IBREADER_DIR at a local tree to
-# work offline or against a change of your own.
+# repository. Point CARTOS_LVGL_DIR, CARTOS_IBREADER_DIR and CARTOS_MINIMP3_DIR
+# at local trees to work offline or against a change of your own.
 if(CMAKE_VERSION VERSION_LESS 3.18)
     message(FATAL_ERROR "The desktop build needs CMake 3.18. CARTOS_BUILD_HEADLESS works with 3.16.")
 endif()
@@ -11,6 +11,24 @@ include(FetchContent)
 
 set(CARTOS_LVGL_DIR "" CACHE PATH "LVGL 9.5 source tree, downloaded when empty")
 set(CARTOS_IBREADER_DIR "" CACHE PATH "ibreader source tree with its inkbook submodule, downloaded when empty")
+
+set(CARTOS_MINIMP3_DIR "" CACHE PATH "Directory with minimp3.h, downloaded when empty")
+
+# ---- minimp3, CC0, one header ----
+if(CARTOS_MINIMP3_DIR)
+    set(CARTOS_MINIMP3_SRC ${CARTOS_MINIMP3_DIR})
+else()
+    FetchContent_Declare(cartos_minimp3
+        URL https://raw.githubusercontent.com/lieff/minimp3/e73087afd1ffbdb66ae22598d419fee8ec667163/minimp3.h
+        URL_HASH SHA256=7fa06966651dba06002c0f71a9adc395475b440b2b2e0e473b0c52fafeb359e6
+        DOWNLOAD_NO_EXTRACT TRUE
+    )
+    FetchContent_MakeAvailable(cartos_minimp3)
+    set(CARTOS_MINIMP3_SRC ${cartos_minimp3_SOURCE_DIR})
+endif()
+if(NOT EXISTS ${CARTOS_MINIMP3_SRC}/minimp3.h)
+    message(FATAL_ERROR "No minimp3.h in '${CARTOS_MINIMP3_SRC}'")
+endif()
 
 # ---- LVGL v9.5.0, the version eink-firmware ships ----
 if(CARTOS_LVGL_DIR)

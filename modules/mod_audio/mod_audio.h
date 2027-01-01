@@ -1,10 +1,12 @@
 #ifndef CARTOS_MOD_AUDIO_H
 #define CARTOS_MOD_AUDIO_H
 
-/* audio v1: plays PCM WAV files (8, 16 or 24 bit, mono or stereo). The worker
- * keeps 300 ms queued in the output, so a switch of applications, which only
- * occupies the main thread, is not heard. Memory is charged to BACKGROUND from
- * PLAY until the track stops, ends or fails. */
+/* audio v1: plays MP3 and PCM WAV files (8, 16 or 24 bit, mono or stereo). The
+ * worker keeps some sound queued in the output, so a switch of applications,
+ * which only occupies the main thread, is not heard. Reading and decoding share
+ * the worker: a read that takes longer than the queue lasts is heard, so a port
+ * with slow storage reads ahead on its own. Memory is charged to BACKGROUND from
+ * PLAY until the track stops, ends or fails. The worker needs 20 KiB of stack. */
 #include "cart_file.h"
 #include "cart_host.h"
 #include "cart_pcm.h"
@@ -13,7 +15,9 @@
 typedef struct mod_audio mod_audio_t;
 
 /* Buffers of the module and of the output together. */
-#define MOD_AUDIO_BYTES (128u * 1024u)
+#define MOD_AUDIO_BYTES     (128u * 1024u)
+#define MOD_AUDIO_MIN_BYTES (20u * 1024u) /* the module alone */
+#define MOD_AUDIO_QUEUE_MS  300u
 
 typedef struct {
     const cart_sys_hal_t *sys; /* heap, clock and a lock of its own, copied */
@@ -21,6 +25,8 @@ typedef struct {
     cart_pcm_api_t        pcm;
     cart_notify_t         notify; /* asks for mod_audio_work() */
     uint8_t               volume; /* at the start, 0..100 */
+    uint32_t              bytes;    /* charged per track, 0 = MOD_AUDIO_BYTES */
+    uint32_t              queue_ms; /* kept in the output, 0 = MOD_AUDIO_QUEUE_MS */
 } mod_audio_cfg_t;
 
 cart_err_t     mod_audio_create(const mod_audio_cfg_t *cfg, mod_audio_t **out);

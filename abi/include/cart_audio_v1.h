@@ -11,6 +11,10 @@
  *   GET_STATE   (empty)                               -> state            20 B
  *     state: track:u32 position_ms:u32 duration_ms:u32 error:i32
  *            status:u8 volume:u8 reserved:u16
+ *   GET_URI     (empty)                               -> as in PLAY
+ *     what the last PLAY named, CART_ERR_NOT_FOUND before the first. For an
+ *     application that comes back to music it started earlier. Later addition:
+ *     a player without it answers CART_ERR_INVALID.
  *
  * PLAY returning CART_OK means accepted. Whether it opens is told by a state
  * event carrying the same track number. PAUSE, RESUME and SEEK without a loaded
@@ -23,11 +27,12 @@
 enum {
     CART_AUDIO_OP_PLAY = 1, CART_AUDIO_OP_PAUSE = 2, CART_AUDIO_OP_RESUME = 3,
     CART_AUDIO_OP_STOP = 4, CART_AUDIO_OP_SEEK = 5, CART_AUDIO_OP_SET_VOLUME = 6,
-    CART_AUDIO_OP_GET_STATE = 7
+    CART_AUDIO_OP_GET_STATE = 7, CART_AUDIO_OP_GET_URI = 8
 };
 
 #define CART_AUDIO_URI_MAX    512u /* bytes of UTF-8, no NUL on the wire */
 #define CART_AUDIO_STATE_SIZE 20u
+#define CART_AUDIO_PLAY_MAX   (4u + CART_AUDIO_URI_MAX)
 
 typedef enum {
     CART_AUDIO_IDLE = 0, CART_AUDIO_LOADING = 1, CART_AUDIO_PLAYING = 2,

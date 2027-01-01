@@ -36,7 +36,11 @@ cartos_desktop_test(test_ibreader
 target_compile_definitions(test_ibreader PRIVATE BOOK_DIR="${books}" BOOK="book.ikb")
 add_dependencies(test_ibreader cartos_books)
 cartos_desktop_test(test_timer cartos_test_driver cartos_mod_timer)
-cartos_desktop_test(test_audio cartos_test_driver cartos_mod_audio cartos_port_posix)
+add_library(cartos_mp3_gen STATIC mp3_gen.c)
+target_include_directories(cartos_mp3_gen PUBLIC .)
+cartos_apply_test_warnings(cartos_mp3_gen)
+cartos_desktop_test(test_audio cartos_test_driver cartos_mod_audio cartos_port_posix cartos_mp3_gen)
+cartos_desktop_test(fuzz_music cartos_mod_audio cartos_mp3_gen)
 
 # The host as a whole. The library of the tour has a book and 30 s of music.
 cartos_add_app(app_bad apps/app_bad.c)

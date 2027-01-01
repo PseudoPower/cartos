@@ -6,6 +6,7 @@
 #include "cart_sim_pcm.h"
 #include "driver.h"
 #include "mod_audio.h"
+#include "mp3_gen.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,8 +22,9 @@ static mod_audio_t       *mod;
 static cart_service_t     svc;
 static uint16_t           svc_id;
 static char               dir[] = "/tmp/cartos-audio-XXXXXX";
-static int16_t            tape[RATE * 60u];
-static bool               failing;
+static int16_t            tape[48000u * 10u];
+static bool               failing, small;
+static uint8_t            image[2u << 20u];
 
 static uint64_t virtual_now(void *ctx) { (void)ctx; return env.now_us; }
 static void *alloc(void *ctx, size_t n) { (void)ctx; return failing ? NULL : hl_alloc(&env, n); }
@@ -44,7 +46,8 @@ static void boot(uint64_t (*clock)(void *), void *clock_ctx, cart_notify_t notif
     assert(cart_posix_files_init(&files, dir) == CART_OK);
     const mod_audio_cfg_t cfg = {
         .sys = &sys, .files = cart_posix_files_interface(&files), .pcm = cart_sim_pcm_interface(&pcm),
-        .notify = notify, .volume = 100u
+        .notify = notify, .volume = 100u,
+        .bytes = small ? MOD_AUDIO_MIN_BYTES : 0u, .queue_ms = small ? 100u : 0u
     };
     assert(mod_audio_create(&cfg, &mod) == CART_OK);
     svc = mod_audio_service(mod);
@@ -279,6 +282,160 @@ static void test_formats_and_errors(void)
     finish();
 }
 
+static void save(const char *name, size_t n)
+{
+    char path[128];
+    (void)snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "wb");
+    assert(f && fwrite(image, 1u, n, f) == n && fclose(f) == 0);
+}
+
+/* Mean height of ms of the tape from there on, both in the time of the tape. */
+static uint32_t loudness(uint32_t rate, uint32_t channels, uint32_t from_ms, uint32_t ms)
+{
+    const size_t from = (size_t)rate * from_ms / 1000u * channels, n = (size_t)rate * ms / 1000u * channels;
+    assert(from + n <= pcm.tape_len);
+    uint64_t sum = 0u;
+    for (size_t i = from; i < from + n; ++i) sum += (uint64_t)abs(tape[i]);
+    return (uint32_t)(sum / n);
+}
+
+static bool near(uint32_t a, uint32_t b, uint32_t by) { return a <= b + by && b <= a + by; }
+
+/* Every kind of file: 4 s, loud from 2 to 3 s. */
+static void test_mp3(void)
+{
+    static const gen_mp3_t cases[] = {
+        {.rate = 44100u, .channels = 2u, .kbps = 128u},
+        {.rate = 44100u, .channels = 2u, .kbps = 64u, .kbps_loud = 320u, .index = GEN_XING, .id3v2 = 70000u},
+        {.rate = 48000u, .channels = 1u, .kbps = 64u, .kbps_loud = 192u, .index = GEN_VBRI, .id3v1 = true},
+        {.rate = 32000u, .channels = 2u, .kbps = 320u, .reservoir = true, .ape = true, .id3v1 = true},
+        {.rate = 24000u, .channels = 1u, .kbps = 80u, .crc = true, .id3v2 = 1u},
+        {.rate = 22050u, .channels = 2u, .kbps = 64u, .index = GEN_XING_BARE, .reservoir = true},
+        {.rate = 8000u, .channels = 1u, .kbps = 64u, .index = GEN_XING, .crc = true}
+    };
+    boot_virtual();
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        gen_mp3_t g = cases[i];
+        const uint32_t per = gen_frame_samples(&g);
+        g.frames = 4u * g.rate / per;
+        g.loud_from = g.frames / 2u;
+        g.loud_to = g.frames * 3u / 4u;
+        save("song.mp3", gen_mp3(&g, image, sizeof(image)));
+        const uint32_t ms = (uint32_t)((uint64_t)g.frames * per * 1000u / g.rate);
+        uint32_t track = 0u;
+        pcm.tape_len = 0u;
+        assert(play("song.mp3", &track) == CART_OK);
+        pass(ms + 400u, true);
+        cart_audio_state_t s = state();
+        assert(s.status == CART_AUDIO_ENDED && near(s.duration_ms, ms, 2u));
+        assert(pcm.rate == 0u && pcm.channels == g.channels && atomic_load(&pcm.gaps) == 0u);
+        assert(pcm.tape_len == (size_t)g.frames * per * g.channels); /* all of it, tags unheard */
+        assert(loudness(g.rate, g.channels, 1000u, 800u) == 0u && loudness(g.rate, g.channels, 2200u, 600u) > 500u);
+        assert(loudness(g.rate, g.channels, 3300u, 400u) == 0u);
+
+        /* Into the loud part and out of it again. */
+        assert(play("song.mp3", &track) == CART_OK);
+        pass(100u, true);
+        pcm.tape_len = 0u;
+        assert(seek(2500u) == CART_OK);
+        pass(200u, true);
+        assert(near(state().position_ms, 2700u, 20u) && loudness(g.rate, g.channels, 100u, 150u) > 500u);
+        pcm.tape_len = 0u;
+        assert(seek(500u) == CART_OK);
+        pass(200u, true);
+        assert(loudness(g.rate, g.channels, 100u, 150u) == 0u);
+        assert(seek(ms - 200u) == CART_OK);
+        pass(500u, true);
+        s = state();
+        assert(s.status == CART_AUDIO_ENDED && s.position_ms == s.duration_ms);
+    }
+    finish();
+}
+
+/* What is broken is skipped and the music goes on. */
+static void test_broken_mp3(void)
+{
+    gen_mp3_t g = {.rate = 44100u, .channels = 2u, .frames = 150u, .loud_from = 100u, .loud_to = 150u, .kbps = 128u};
+    const size_t size = gen_mp3(&g, image, sizeof(image));
+    uint32_t track = 0u;
+    boot_virtual();
+    for (size_t i = 20000u; i < 30000u; ++i) image[i] = (uint8_t)(i * 151u >> 3u);
+    save("song.mp3", size);
+    assert(play("song.mp3", &track) == CART_OK);
+    pass(4500u, true);
+    assert(state().status == CART_AUDIO_ENDED && atomic_load(&pcm.gaps) == 0u);
+    const size_t whole = (size_t)g.frames * 1152u * 2u;
+    assert(pcm.tape_len < whole && pcm.tape_len > whole * 8u / 10u);
+    assert(loudness(44100u, 2u, (uint32_t)(pcm.tape_len / 2u * 1000u / 44100u) - 900u, 800u) > 500u);
+
+    /* Cut off in the middle, with a header that promises more. */
+    g.index = GEN_XING;
+    const size_t full = gen_mp3(&g, image, sizeof(image));
+    save("song.mp3", full / 2u);
+    pcm.tape_len = 0u;
+    assert(play("song.mp3", &track) == CART_OK);
+    pass(3000u, true);
+    assert(state().status == CART_AUDIO_ENDED && pcm.tape_len > whole * 4u / 10u && pcm.tape_len < whole * 6u / 10u);
+
+    /* One frame is a file. A megabyte of nothing behind it ends, too. */
+    g = (gen_mp3_t){.rate = 44100u, .channels = 1u, .frames = 1u, .kbps = 128u};
+    save("song.mp3", gen_mp3(&g, image, sizeof(image)));
+    pcm.tape_len = 0u;
+    assert(play("song.mp3", &track) == CART_OK);
+    pass(100u, true);
+    assert(state().status == CART_AUDIO_ENDED && pcm.tape_len == 1152u);
+    g.frames = 20u;
+    (void)gen_mp3(&g, image, sizeof(image));
+    save("song.mp3", 1u << 20u);
+    pcm.tape_len = 0u;
+    assert(play("song.mp3", &track) == CART_OK);
+    pass(4000u, true);
+    assert(state().status == CART_AUDIO_ENDED && pcm.tape_len >= 19u * 1152u);
+
+    /* Nothing but a tag, or a tag longer than the file. */
+    g.id3v2 = 3000u;
+    (void)gen_mp3(&g, image, sizeof(image));
+    for (size_t n = 3010u; n >= 1505u; n -= 1505u) {
+        save("song.mp3", n);
+        assert(play("song.mp3", &track) == CART_OK);
+        pass(50u, true);
+        assert(state().status == CART_AUDIO_ERROR && state().error == CART_ERR_FAULT && background() == 0u);
+    }
+    finish();
+}
+
+/* The budget of a small device, and a service that remembers what it plays. */
+static void test_small_budget(void)
+{
+    boot_virtual();
+    static uint8_t resp[CART_AUDIO_PLAY_MAX];
+    size_t len = sizeof(resp);
+    assert(drv_call(CART_AUDIO_OP_GET_URI, NULL, 0u, resp, &len) == CART_ERR_NOT_FOUND);
+    uint32_t track = 0u;
+    assert(play("five.wav", &track) == CART_OK);
+    len = sizeof(resp);
+    assert(drv_call(CART_AUDIO_OP_GET_URI, NULL, 0u, resp, &len) == CART_OK);
+    const uint8_t *uri;
+    uint16_t n;
+    assert(cart_audio_play_decode(resp, len, &uri, &n) && n == 8u && memcmp(uri, "five.wav", 8u) == 0);
+    len = 8u;
+    assert(drv_call(CART_AUDIO_OP_GET_URI, NULL, 0u, resp, &len) == CART_ERR_OVERFLOW);
+    finish();
+
+    cart_sys_hal_t sys = {0};
+    mod_audio_cfg_t cfg = {.sys = &sys, .files = cart_posix_files_interface(&files),
+                           .pcm = cart_sim_pcm_interface(&pcm), .bytes = MOD_AUDIO_MIN_BYTES - 1u};
+    assert(mod_audio_create(&cfg, &mod) == CART_ERR_INVALID);
+    small = true;
+    boot(virtual_now, NULL, (cart_notify_t){0}, MOD_AUDIO_MIN_BYTES);
+    assert(play("five.wav", &track) == CART_OK && background() == MOD_AUDIO_MIN_BYTES);
+    pass(1000u, true);
+    assert(pcm.queue >= RATE / 20u && pcm.queue <= RATE / 10u + 1152u && atomic_load(&pcm.gaps) == 0u);
+    small = false;
+    finish();
+}
+
 /* A busy application loses no state change: the news waits for room. */
 static void test_full_queue(void)
 {
@@ -334,7 +491,7 @@ static void test_switching(void)
 int main(void)
 {
     static const char *const names[] = {"five.wav", "late.wav", "junk.wav", "float.wav", "empty.wav", "b8.wav",
-                                        "b24.wav", "stream.wav"};
+                                        "b24.wav", "stream.wav", "song.mp3"};
     assert(mkdtemp(dir));
     wav(names[0], 5u * RATE, 16u, 1u, 10u * RATE);
     wav(names[1], 5u * RATE, 16u, 1u, 10u * RATE);
@@ -351,6 +508,9 @@ int main(void)
     test_a_track();
     test_controls();
     test_formats_and_errors();
+    test_mp3();
+    test_broken_mp3();
+    test_small_budget();
     test_full_queue();
     test_switching();
 

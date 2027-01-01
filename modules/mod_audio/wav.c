@@ -51,7 +51,7 @@ cart_err_t wav_open(const cart_file_api_t *files, void *file, uint64_t size, wav
     return CART_ERR_FAULT;
 }
 
-void wav_convert(const wav_t *w, const uint8_t *in, int16_t *out, size_t frames, int32_t volume)
+void wav_convert(const wav_t *w, const uint8_t *in, int16_t *out, size_t frames)
 {
     for (size_t i = 0u; i < frames * w->channels; ++i, in += w->sample_bytes) {
         int32_t s;
@@ -61,6 +61,6 @@ void wav_convert(const wav_t *w, const uint8_t *in, int16_t *out, size_t frames,
             s = (int32_t)u16(in + w->sample_bytes - 2u);
             if (s >= 32768) s -= 65536;
         }
-        out[i] = (int16_t)(s * volume / 256);
+        out[i] = (int16_t)s;
     }
 }

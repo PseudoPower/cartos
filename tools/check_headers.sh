@@ -37,6 +37,7 @@ if [ -n "${RISCV_CC:-}" ] || command -v riscv32-esp-elf-gcc >/dev/null 2>&1; the
     done
     # Of the modules those that need nothing but the C library.
     for src in runtime/*/*.c modules/mod_catalog/*.c modules/mod_audio/*.c modules/ui_surface/*.c modules/mod_timer/*.c profiles/*.c sdk/*/*.c; do
+        [ "$src" != modules/mod_audio/mp3_dec.c ] || continue # minimp3 and its large frame
         "${RISCV_CC:-riscv32-esp-elf-gcc}" "$@" -Iruntime/native -Iruntime/static_loader \
             -Iruntime/cart_loader -Imodules/include -Imodules/mod_catalog -Iprofiles \
             -Isdk/catalog/include -Isdk/ui_builder/include \
