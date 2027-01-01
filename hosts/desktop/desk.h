@@ -37,6 +37,7 @@ typedef struct {
     uint64_t             (*now_us)(void *ctx); /* NULL = the real clock */
     void                 (*wake)(void *ctx);   /* any thread: call desk_step() soon */
     void                  *ctx;      /* of now_us and wake */
+    bool                   small;    /* services and memory of a reading device, without audio */
     size_t                 max_alloc; /* larger requests fail, 0 = no limit */
 } desk_cfg_t;
 
@@ -46,16 +47,19 @@ typedef struct desk desk_t;
 typedef struct {
     cart_posix_hal_t posix;
     desk_t          *desk;
+    atomic_uint      live; /* allocations not freed yet */
+    atomic_uint      fail; /* tests: refuse this many allocations ... */
+    atomic_uint      pass; /* ... after this many */
 } desk_sys_t;
+
+enum { DESK_SYS_HOST = 0, DESK_SYS_FONT = 1, DESK_SYS_READER = 2, DESK_SYS_AUDIO = 3, DESK_SYS_COUNT = 4 };
 
 struct desk {
     desk_cfg_t           cfg;
-    atomic_uint          live_allocs;
-    atomic_uint          fail_allocs; /* tests: refuse this many */
     atomic_bool          woken;
     atomic_bool          audio_poked;
     uint64_t             audio_at;    /* without threads */
-    desk_sys_t           sys[4];      /* host, font, reader, audio */
+    desk_sys_t           sys[DESK_SYS_COUNT];
     const uint8_t       *font_data;
     size_t               font_size;
     cart_font_t         *font;

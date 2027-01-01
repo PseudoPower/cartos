@@ -67,3 +67,12 @@ if(CARTOS_WITH_SDL)
     target_compile_definitions(test_window PRIVATE LIBRARY_DIR="${library}")
     add_dependencies(test_window cartos_library)
 endif()
+
+# T23 and the exit conditions of M3.
+cartos_desktop_test(test_acceptance cartos_desk cartos_ref_apps)
+target_compile_definitions(test_acceptance PRIVATE LIBRARY_DIR="${library}")
+add_dependencies(test_acceptance cartos_library)
+add_test(NAME no_heap_of_their_own COMMAND ${CMAKE_COMMAND} -E env NM=${CMAKE_NM}
+    ${PROJECT_SOURCE_DIR}/tools/check_heap.sh $<TARGET_FILE:lvgl> $<TARGET_FILE:reader> $<TARGET_FILE:ikb>
+    $<TARGET_FILE:cartos_mod_ibreader> $<TARGET_FILE:cartos_ui_lvgl> $<TARGET_FILE:cartos_mod_font>
+    $<TARGET_FILE:cartos_mod_audio>)

@@ -2,7 +2,19 @@
 
 CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、macOS 和 Linux 上。开发者可以把它嵌入产品固件，或用同一套源码构建桌面原生程序。应用通过统一的 ABI 调用宿主提供的排版、音频和 UI 等原生服务。
 
-**当前处于 Phase 0。** 内核（M1）以及 ABI、Native Runner 与 Profile（M2）已实现并通过离线回归测试，见 [M2 实施计划](docs/m2-plan.md)。UI、阅读和音频目前只有契约与测试替身，真实服务随 M3 交付。整体安排见[架构设计](docs/design.md)和 [Phase 0 实施计划](docs/phase0-plan.md)。桌面宿主（M3）和真机移植（M4）尚未开始，下文的相关产物、命令和目录是设计目标。RV32IM 执行器与 `.cart` 的打包、加载已提前实现，见 [`sdk/cart/README.md`](sdk/cart/README.md)。
+**当前处于 Phase 0。** 内核（M1）、ABI 与 Native Runner（M2）和桌面宿主（M3）已实现。`cartos-host` 可以在 macOS 和 Linux 上运行桌面、阅读器和音乐三款参考应用，见 [M3 实施计划](docs/m3-plan.md)。真机移植（M4）尚未开始，下文与 ESP32 固件有关的产物和目录是设计目标。RV32IM 执行器与 `.cart` 的打包、加载已提前实现，见 [`sdk/cart/README.md`](sdk/cart/README.md)，但还没有接入 `cartos-host`。整体安排见[架构设计](docs/design.md)和 [Phase 0 实施计划](docs/phase0-plan.md)。
+
+## 在电脑上试用
+
+需要 CMake 3.18、C 编译器和 SDL2（`brew install sdl2` 或 `apt install libsdl2-dev`）。首次配置会下载固定版本的 LVGL（约 100 MB）和 `ibreader`。
+
+```sh
+cmake -S . -B build-desktop -DCMAKE_BUILD_TYPE=Release
+cmake --build build-desktop -j
+./build-desktop/hosts/desktop/cartos-host --launcher --library <目录>
+```
+
+`<目录>` 里放一本 `book.ikb` 和一首 PCM 编码的 `music.wav`，桌面上的三个入口就都能用。鼠标代替触摸，方向键翻页，Esc 返回，M 呼出菜单，Home 或 H 回桌面。`cartos-host --help` 列出其余选项。
 
 ## 内核、系统 APP 与固件
 
@@ -49,10 +61,10 @@ CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、m
 
 ### macOS / Linux 原生运行模式
 
-| 模式 | 规划命令 | 启动和退出 |
+| 模式 | 命令 | 启动和退出 |
 |---|---|---|
 | 整机模式 | `cartos-host --launcher` | 启动桌面，在同一进程中切换卡带。普通应用退出或故障时回到桌面，关闭宿主窗口时结束进程 |
-| 单应用模式 | `cartos-host --app /path/to/weread.cart` | 直接启动指定应用，跳过 Launcher。应用退出或窗口关闭时结束进程，加载失败或应用故障时报告错误并退出 |
+| 单应用模式 | `cartos-host --app inkbook_reader`，日后也接受 `.cart` 路径 | 直接启动指定应用，跳过 Launcher。应用退出或窗口关闭时结束进程，加载失败或应用故障时报告错误并退出 |
 
 在 macOS 上，可以把单应用模式的宿主、卡带和资源打包为 `WeRead.app`。两种模式共用内核与应用 ABI。详见[原生宿主的启动与退出](docs/design.md#54-macos-与-linux-原生宿主)。
 

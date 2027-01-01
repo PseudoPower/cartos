@@ -67,6 +67,42 @@ jobs:
         if: failure()
         run: grep -iE 'error|assert|failed' ci.log | head -20 | sed 's/^/::error::/'
 
+  # The native host with LVGL, ibreader and SDL. The sources they pin are kept
+  # between runs, by the file that names them.
+  desktop:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ubuntu-release, os: ubuntu-latest, flags: "-DCMAKE_C_COMPILER=gcc -DCMAKE_BUILD_TYPE=Release -DCARTOS_CHECK_FRAMES=ON" }
+          - { name: ubuntu-asan-ubsan, os: ubuntu-latest, flags: "-DCMAKE_C_COMPILER=clang -DCARTOS_SANITIZER=address-undefined" }
+          - { name: ubuntu-tsan, os: ubuntu-latest, flags: "-DCMAKE_C_COMPILER=clang -DCARTOS_SANITIZER=thread" }
+          - { name: macos-release, os: macos-latest, flags: "-DCMAKE_BUILD_TYPE=Release -DCARTOS_CHECK_FRAMES=ON" }
+    name: desktop (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v5
+      - name: SDL and a Chinese font
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl vm.mmap_rnd_bits=28
+          sudo apt-get update -q
+          sudo apt-get install -yq libsdl2-dev fonts-wqy-microhei
+      - name: SDL
+        if: runner.os == 'macOS'
+        run: brew install sdl2
+      - uses: actions/cache@v4
+        with:
+          path: deps
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/CartosDeps.cmake') }}
+      - run: cmake -S . -B build-desktop -DFETCHCONTENT_BASE_DIR="$PWD/deps" ${{ matrix.flags }}
+      - run: cmake --build build-desktop -j4 2>&1 | tee ci.log
+      - run: ctest --test-dir build-desktop -j4 --no-tests=error --output-on-failure 2>&1 | tee ci.log
+      - name: Annotate failures
+        if: failure()
+        run: grep -iE 'error|assert|failed' ci.log | head -20 | sed 's/^/::error::/'
+
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
