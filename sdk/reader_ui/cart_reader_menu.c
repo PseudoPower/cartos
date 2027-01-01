@@ -178,6 +178,11 @@ static void restyle(cart_reader_menu_t *m, cart_reader_ui_t *r)
     m->err = cart_reader_ui_style(r, &style);
 }
 
+void cart_reader_menu_restyle(cart_reader_menu_t *m, cart_reader_ui_t *r)
+{
+    if (m && r && (m->ragged || m->pick[SIZE] != 0u || m->pick[LINE] != 0u || m->pick[MARGIN] != 0u)) restyle(m, r);
+}
+
 static bool choose(cart_reader_menu_t *m, cart_ui_t *ui, cart_reader_ui_t *r, uint32_t screen,
                    const cart_ui_event_t *e)
 {

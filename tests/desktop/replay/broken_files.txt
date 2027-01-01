@@ -1,8 +1,14 @@
 # The library holds neither music.wav nor a usable book.ikb.
 tap 阅读
 app inkbook_reader
+tap book
 see 文件已损坏
-tap 退出
+tap 返回
+miss 文件已损坏
+tap book
+see 文件已损坏
+tap 返回
+tap 桌面
 app launcher
 tap 音乐
 tap 播放

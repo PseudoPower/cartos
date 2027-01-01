@@ -2,5 +2,6 @@
   "id": "inkbook_reader", "name": "阅读", "icon": "inkbook_reader.png",
   "runtime": { "abi": 1, "ram_bytes": 24576 },
   "resources": { "host_memory_min_bytes": 1048576, "host_memory_preferred_bytes": 4194304 },
-  "requires": { "ui.tree": 1, "reader": 1 }
+  "requires": { "ui.tree": 1, "reader": 1 },
+  "optional": { "files": 1 }
 }

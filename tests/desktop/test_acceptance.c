@@ -107,6 +107,13 @@ static void key(uint32_t k) { desk_key(d, k); settle(); }
 static bool sees(const char *text) { return cart_ui_lvgl_find(d->ui, text, NULL, NULL); }
 static bool front(const char *id) { return strcmp(desk_foreground(d), id) == 0; }
 
+static void open_book(void)
+{
+    tap("阅读");
+    assert(front("inkbook_reader"));
+    tap("book");
+}
+
 static cart_mem_stats_t mem(void)
 {
     cart_mem_stats_t s;
@@ -159,16 +166,15 @@ static void test_shared_resources(void)
     tap("播放");
     pass(1000u);
     m = mem();
-    assert(total(&m.active) == UI_BYTES + MOD_LIBRARY_BYTES && total(&m.background) == MOD_AUDIO_BYTES);
+    assert(total(&m.active) == UI_BYTES + MOD_FILES_BYTES && total(&m.background) == MOD_AUDIO_BYTES);
 
     /* A page belongs to the reader, the interface and the screen, yet is charged
      * once: one on show and one prepared, whatever is turned. */
     key(DESK_KEY_HOME);
-    tap("阅读");
-    assert(front("inkbook_reader"));
+    open_book();
     m = mem();
     const uint32_t reading = total(&m.active);
-    const uint32_t pages = reading - UI_BYTES - 3072u * 1024u;
+    const uint32_t pages = reading - UI_BYTES - MOD_FILES_BYTES - 3072u * 1024u;
     assert(pages >= 2u * PAGE_BYTES && pages < 2u * PAGE_BYTES + 8192u);
     assert(total(&m.app_pool) == reading);
     for (uint32_t i = 0u; i < 20u; ++i) {
@@ -179,6 +185,10 @@ static void test_shared_resources(void)
     assert(m.app_pool.peak_bytes <= reading + PAGE_BYTES + 65536u);
 
     /* Gone with the application: everything private. Kept: font and music. */
+    key(CART_KEY_BACK);
+    assert(front("inkbook_reader") && sees("当前"));
+    m = mem();
+    assert(total(&m.app_pool) == UI_BYTES + MOD_FILES_BYTES);
     key(CART_KEY_BACK);
     assert(front("launcher"));
     m = mem();
@@ -199,7 +209,7 @@ static void test_reader_out_of_memory(void)
     boot(false);
     settle();
     for (uint32_t i = 0u; i < 2u; ++i) { /* LVGL keeps some things from the first time */
-        tap("阅读");
+        open_book();
         key(DESK_KEY_HOME);
     }
     uint32_t failures = 0u, good = 0u;
@@ -208,8 +218,7 @@ static void test_reader_out_of_memory(void)
         assert(at < 200u);
         atomic_store(&d->sys[DESK_SYS_READER].pass, at);
         atomic_store(&d->sys[DESK_SYS_READER].fail, 1000u);
-        tap("阅读");
-        assert(front("inkbook_reader"));
+        open_book();
         for (uint32_t i = 0u; i < 3u; ++i) key(CART_KEY_NEXT);
         if (sees("无法打开")) {
             assert(sees("内存不足"));
@@ -245,13 +254,16 @@ static void test_hundred_switches(bool with_threads)
     for (uint32_t i = 0u; i < 26u; ++i) {
         tap(i % 2u ? "音乐" : "阅读");
         assert(front(i % 2u ? "music" : "inkbook_reader"));
+        if (i % 2u == 0u) tap("book");
         for (uint32_t k = 0u; k < i % 5u; ++k) key(CART_KEY_NEXT);
+        if (i % 6u == 0u) key(CART_KEY_BACK); /* to the list */
         key(i % 3u ? DESK_KEY_HOME : CART_KEY_BACK);
         assert(front("launcher"));
         /* And straight from one to the other. */
         assert(cart_host_request_switch(d->host, "inkbook_reader", NULL, 0u) == CART_OK);
         settle();
         assert(front("inkbook_reader"));
+        tap("book");
         key(DESK_KEY_HOME);
         if (!threads) pass(200u);
         const cart_mem_stats_t m = mem();
@@ -290,12 +302,13 @@ static void test_small_device(void)
     tap("音乐"); /* no sound here, so the desktop explains */
     assert(front("launcher"));
     tap("知道了");
-    tap("阅读");
-    assert(front("inkbook_reader") && !sees("无法打开"));
+    open_book();
+    assert(!sees("无法打开"));
     const uint32_t there = turn_all(CART_KEY_NEXT), back = turn_all(CART_KEY_PREV);
     assert(there > 50u && there == back);
     const cart_mem_stats_t m = mem();
     assert(m.app_pool.peak_bytes <= cart_profile_reader.memory.app_pool_bytes);
+    key(CART_KEY_BACK);
     key(CART_KEY_BACK);
     assert(front("launcher"));
     assert(desk_destroy(d));

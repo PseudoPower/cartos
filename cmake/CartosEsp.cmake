@@ -16,7 +16,7 @@ macro(cartos_esp_component)
     set(ce_incs abi/include core/include modules/include modules/mod_font modules/ui_lvgl/conf modules/ui_lvgl/font
         runtime/native runtime/static_loader runtime/cart_loader runtime/runners/rv32vm profiles hosts/common)
     set(ce_dirs core/src runtime/native runtime/static_loader runtime/cart_loader runtime/runners/rv32vm profiles
-        modules/ui_lvgl/font sdk/catalog sdk/ui_builder sdk/reader_ui)
+        modules/ui_lvgl/font sdk/catalog sdk/file_picker sdk/ui_builder sdk/reader_ui)
     foreach(m IN LISTS ce_modules)
         list(APPEND ce_dirs modules/${m})
         list(APPEND ce_incs modules/${m})
@@ -40,7 +40,7 @@ macro(cartos_esp_component)
     endif()
     idf_component_register(SRCS ${ce_srcs} INCLUDE_DIRS ${ce_incs} REQUIRES ${ce_requires}
         PRIV_INCLUDE_DIRS ${cartos_root}/core/src ${cartos_root}/sdk/catalog/include
-            ${cartos_root}/sdk/ui_builder/include ${cartos_root}/sdk/reader_ui/include)
+            ${cartos_root}/sdk/file_picker/include ${cartos_root}/sdk/ui_builder/include ${cartos_root}/sdk/reader_ui/include)
 
     include(${cartos_root}/cmake/CartosFetch.cmake)
     file(GLOB_RECURSE ce_lvgl ${lvgl_src}/src/*.c)

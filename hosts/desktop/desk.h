@@ -17,7 +17,7 @@
 #include "cart_ui_lvgl.h"
 #include "mod_audio.h"
 #include "mod_disk.h"
-#include "mod_library.h"
+#include "mod_files.h"
 #include "mod_power.h"
 #include "mod_settings.h"
 #include "mod_timer.h"
@@ -90,7 +90,7 @@ struct desk {
     mod_ibreader_t      *reader; /* NULL in a player */
     mod_audio_t         *audio;
     mod_timer_t         *timer;
-    mod_library_t       *library;
+    mod_files_t         *names;
     mod_settings_t      *settings; /* in a player; nothing outlives the process */
     mod_disk_t           disk;
     mod_power_t          power;

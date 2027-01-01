@@ -1,7 +1,7 @@
 #include "mod_audio.h"
 
 #include "cart_audio_v1.h"
-#include "cart_music_name.h"
+#include "cart_file_name.h"
 #include "decoder.h"
 
 #include <string.h>
@@ -18,8 +18,8 @@ _Static_assert(sizeof(((mod_audio_place_t *)0)->uri) == CART_AUDIO_URI_MAX, "any
 /* The nearest name on one side of another, without a list of them all. */
 typedef struct {
     int    way;
-    char   from[CART_MUSIC_NAME_MAX + 1u];
-    char   best[CART_MUSIC_NAME_MAX + 1u]; /* "" = none yet */
+    char   from[CART_NAME_BYTES_MAX + 1u];
+    char   best[CART_NAME_BYTES_MAX + 1u]; /* "" = none yet */
 } nearest_t;
 
 struct mod_audio {
@@ -113,10 +113,10 @@ static bool look_at(void *to, const char *name, bool is_dir)
 {
     nearest_t *n = (nearest_t *)to;
     const size_t len = strlen(name);
-    if (is_dir || !cart_music_name_ok(name, len) || !cart_is_music(name, len)) return true;
+    if (is_dir || !cart_name_ok(name, len) || !cart_name_is(name, len, CART_AUDIO_TYPES, sizeof(CART_AUDIO_TYPES) - 1u)) return true;
     const uint8_t *u = (const uint8_t *)name;
-    if (cart_music_compare(u, (const uint8_t *)n->from) * n->way <= 0) return true;
-    if (n->best[0] != '\0' && cart_music_compare(u, (const uint8_t *)n->best) * n->way >= 0) return true;
+    if (cart_name_compare(u, (const uint8_t *)n->from) * n->way <= 0) return true;
+    if (n->best[0] != '\0' && cart_name_compare(u, (const uint8_t *)n->best) * n->way >= 0) return true;
     memcpy(n->best, name, len + 1u);
     return true;
 }
@@ -135,7 +135,7 @@ static bool go_on(mod_audio_t *m, uint32_t track, int way, bool by_hand, bool br
     unlock(m);
     size_t dir = len;
     while (dir != 0u && m->open_uri[dir - 1u] != '/') --dir; /* with its slash */
-    if (len - dir > CART_MUSIC_NAME_MAX) return false;
+    if (len - dir > CART_NAME_BYTES_MAX) return false;
     memcpy(n->from, m->open_uri + dir, len - dir);
     const cart_err_t err = m->dirs.scan(m->dirs.ctx, dir != 0u ? (const char *)m->open_uri : "",
                                         dir != 0u ? dir - 1u : 0u, look_at, n);

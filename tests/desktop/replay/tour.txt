@@ -5,6 +5,11 @@ see 阅读
 see 音乐
 tap 阅读
 app inkbook_reader
+# Only what it can open, and not the music next to it.
+see IKB
+miss music
+tap book
+miss IKB
 mark
 key prev
 same
@@ -43,6 +48,9 @@ key menu
 see 已读
 miss 已读 0%
 tap 退出阅读
+app inkbook_reader
+see 当前
+tap 桌面
 app launcher
 
 tap 音乐
@@ -69,10 +77,14 @@ app launcher
 audio playing
 tap 阅读
 app inkbook_reader
+tap book
 swipe left
 wait 4000
 swipe left
 key back
+see 当前
+key back
+app launcher
 tap 音乐
 see 正在播放
 see 暂停

@@ -44,6 +44,7 @@ enum {
     CART_AUDIO_OP_STEP = 10
 };
 
+#define CART_AUDIO_TYPES      "mp3 wav" /* for the files service */
 #define CART_AUDIO_URI_MAX    512u /* bytes of UTF-8, no NUL on the wire */
 #define CART_AUDIO_STATE_SIZE 20u
 #define CART_AUDIO_PLAY_MAX   (4u + CART_AUDIO_URI_MAX)

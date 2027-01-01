@@ -1,5 +1,5 @@
 #include "driver.h"
-#include "mod_library.h"
+#include "mod_files.h"
 
 #include <stdio.h>
 
@@ -10,6 +10,7 @@ static const char *const *names; /* directories end in '/' */
 static uint32_t many;            /* that many made-up names instead */
 static cart_err_t scan_err;
 static char asked[64];
+static const char *types = "mp3 wav";
 
 static cart_err_t scan(void *ctx, const char *uri, size_t len, bool (*each)(void *, const char *, bool), void *to)
 {
@@ -29,33 +30,37 @@ static cart_err_t scan(void *ctx, const char *uri, size_t len, bool (*each)(void
     return scan_err;
 }
 
-static cart_err_t open_dir(const char *uri, cart_library_info_t *info)
+static cart_err_t open_dir(const char *uri, cart_files_info_t *info)
 {
-    uint8_t resp[CART_LIBRARY_INFO_SIZE];
+    uint8_t resp[CART_FILES_INFO_SIZE];
     size_t len = sizeof(resp);
-    const cart_err_t err = drv_call(CART_LIBRARY_OP_OPEN, (const uint8_t *)uri, strlen(uri), resp, &len);
-    assert(err != CART_OK || cart_library_info_decode(resp, len, info));
+    static uint8_t req[CART_FILES_OPEN_MAX];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_files_open_encode(&w, types, uri, strlen(uri));
+    assert(!w.bad);
+    const cart_err_t err = drv_call(CART_FILES_OP_OPEN, req, w.len, resp, &len);
+    assert(err != CART_OK || cart_files_info_decode(resp, len, info));
     return err;
 }
 
 /* Items as one line of text. */
-static cart_err_t list(uint32_t offset, uint16_t limit, size_t cap, cart_library_head_t *h, char *text)
+static cart_err_t list(uint32_t offset, uint16_t limit, size_t cap, cart_files_head_t *h, char *text)
 {
     static uint8_t resp[512];
-    uint8_t req[CART_LIBRARY_REQ_SIZE];
+    uint8_t req[CART_FILES_REQ_SIZE];
     cart_wr_t w = cart_wr_init(req, sizeof(req));
-    cart_library_req_encode(&w, offset, limit);
+    cart_files_req_encode(&w, offset, limit);
     size_t len = cap;
-    const cart_err_t err = drv_call(CART_LIBRARY_OP_LIST, req, sizeof(req), resp, &len);
+    const cart_err_t err = drv_call(CART_FILES_OP_LIST, req, sizeof(req), resp, &len);
     text[0] = '\0';
     if (err != CART_OK) return err;
     cart_rd_t r = cart_rd_init(resp, len);
-    assert(cart_library_head_decode(&r, h) && h->next_offset == offset + h->count);
+    assert(cart_files_head_decode(&r, h) && h->next_offset == offset + h->count);
     for (uint16_t i = 0u; i < h->count; ++i) {
-        cart_library_item_t it;
-        assert(cart_library_item_decode(&r, &it));
+        cart_files_item_t it;
+        assert(cart_files_item_decode(&r, &it));
         const size_t at = strlen(text);
-        (void)snprintf(text + at, 256u - at, "%.*s%s|", it.len, it.name, it.kind == CART_LIBRARY_DIR ? "/" : "");
+        (void)snprintf(text + at, 256u - at, "%.*s%s|", it.len, it.name, it.kind == CART_FILES_DIR ? "/" : "");
     }
     assert(cart_rd_done(&r));
     return CART_OK;
@@ -76,31 +81,70 @@ static void test_order(void)
     };
     names = all;
     char text[256];
-    cart_library_head_t h;
+    cart_files_head_t h;
     assert(list(0u, 1u, 512u, &h, text) == CART_ERR_NOT_FOUND);
     charged(0u);
-    cart_library_info_t info;
+    cart_files_info_t info;
     assert(open_dir("", &info) == CART_OK && asked[0] == '\0' && info.count == 11u && info.flags == 0u);
     charged(BYTES);
-    assert(list(0u, 100u, 512u, &h, text) == CART_OK && h.flags == CART_LIBRARY_PAGE_END);
+    assert(list(0u, 100u, 512u, &h, text) == CART_OK && h.flags == CART_FILES_PAGE_END);
     assert(strcmp(text, "live 2/|Live 11/|z/|2b.mp3|10a.mp3|a.mp3|a.wav|B2.MP3|b002.mp3|b10.mp3|歌.mp3|") == 0);
 
     assert(list(3u, 2u, 512u, &h, text) == CART_OK && h.flags == 0u && strcmp(text, "2b.mp3|10a.mp3|") == 0);
     assert(list(3u, 100u, 8u + 8u + 8u, &h, text) == CART_OK && h.count == 1u && h.flags == 0u);
     assert(list(3u, 1u, 8u + 7u, &h, text) == CART_ERR_OVERFLOW);
     assert(list(3u, 1u, 7u, &h, text) == CART_ERR_OVERFLOW);
-    assert(list(99u, 1u, 512u, &h, text) == CART_OK && h.count == 0u && h.flags == CART_LIBRARY_PAGE_END);
+    assert(list(99u, 1u, 512u, &h, text) == CART_OK && h.count == 0u && h.flags == CART_FILES_PAGE_END);
     assert(list(0u, 0u, 512u, &h, text) == CART_ERR_INVALID);
+}
+
+static cart_err_t find(const char *name, uint32_t *at)
+{
+    uint8_t resp[4];
+    size_t len = sizeof(resp);
+    const cart_err_t err = drv_call(CART_FILES_OP_FIND, (const uint8_t *)name, strlen(name), resp, &len);
+    cart_rd_t r = cart_rd_init(resp, len);
+    if (err == CART_OK) *at = cart_rd_u32(&r);
+    return err;
+}
+
+static void test_types(void)
+{
+    static const char *const all[] = {
+        "a.epub", "b.EPUB", "c.ikb", "d.epub.txt", "epub", ".epub", "x.pub", "e.mp3", "README", "sub/", "sub.epub/",
+        "System Volume Information/", "$RECYCLE.BIN/", NULL
+    };
+    names = all;
+    char text[256];
+    cart_files_head_t h;
+    cart_files_info_t info;
+    types = "epub ikb";
+    assert(open_dir("", &info) == CART_OK && list(0u, 100u, 512u, &h, text) == CART_OK);
+    assert(strcmp(text, "sub/|sub.epub/|a.epub|b.EPUB|c.ikb|") == 0);
+    uint32_t at = 0u;
+    assert(find("b.EPUB", &at) == CART_OK && at == 3u && find("sub", &at) == CART_OK && at == 0u);
+    assert(find("b.epub", &at) == CART_ERR_NOT_FOUND && find("e.mp3", &at) == CART_ERR_NOT_FOUND);
+    assert(find("", &at) == CART_ERR_INVALID);
+    types = "";
+    assert(open_dir("", &info) == CART_OK && info.count == 10u); /* all but the hidden one */
+    types = "mp3 wav";
+    static const char *const bad[] = {" a", "a ", "a  b", ".mp3", "MP3", "a/b", "歌"};
+    for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        uint8_t req[16] = {(uint8_t)strlen(bad[i])}, resp[8];
+        memcpy(req + 1, bad[i], strlen(bad[i]));
+        size_t len = sizeof(resp);
+        assert(drv_call(CART_FILES_OP_OPEN, req, 1u + strlen(bad[i]), resp, &len) == CART_ERR_INVALID);
+    }
 }
 
 static void test_limits(void)
 {
     char text[256];
-    cart_library_head_t h;
-    cart_library_info_t info;
+    cart_files_head_t h;
+    cart_files_info_t info;
     many = 1000u;
     assert(open_dir("a/b", &info) == CART_OK && strcmp(asked, "a/b") == 0);
-    assert(info.flags == CART_LIBRARY_TRUNCATED && info.count > BYTES / 13u && info.count < BYTES / 9u);
+    assert(info.flags == CART_FILES_TRUNCATED && info.count > BYTES / 13u && info.count < BYTES / 9u);
     uint32_t last = 0u;
     for (uint32_t i = 0u; i < info.count; ++i) {
         assert(list(i, 1u, 512u, &h, text) == CART_OK && h.count == 1u);
@@ -113,17 +157,19 @@ static void test_limits(void)
     static const char *const none[] = {NULL};
     names = none;
     assert(open_dir("", &info) == CART_OK && info.count == 0u && info.flags == 0u);
-    assert(list(0u, 1u, 512u, &h, text) == CART_OK && h.flags == CART_LIBRARY_PAGE_END);
+    assert(list(0u, 1u, 512u, &h, text) == CART_OK && h.flags == CART_FILES_PAGE_END);
     scan_err = CART_ERR_IO; /* nothing old remains */
     assert(open_dir("", &info) == CART_ERR_IO && list(0u, 1u, 512u, &h, text) == CART_ERR_NOT_FOUND);
     scan_err = CART_OK;
-    static uint8_t zero[CART_LIBRARY_URI_MAX + 1u];
+    static uint8_t zero[CART_FILES_URI_MAX + 2u];
     size_t len = 8u;
     uint8_t resp[8];
-    assert(drv_call(CART_LIBRARY_OP_OPEN, zero, 1u, resp, &len) == CART_ERR_INVALID);
-    memset(zero, 'a', sizeof(zero));
+    assert(drv_call(CART_FILES_OP_OPEN, zero, 2u, resp, &len) == CART_ERR_INVALID); /* a NUL */
     len = 8u;
-    assert(drv_call(CART_LIBRARY_OP_OPEN, zero, sizeof(zero), resp, &len) == CART_ERR_INVALID);
+    assert(drv_call(CART_FILES_OP_OPEN, zero, 0u, resp, &len) == CART_ERR_INVALID);
+    memset(zero + 1, 'a', sizeof(zero) - 1u);
+    len = 8u;
+    assert(drv_call(CART_FILES_OP_OPEN, zero, sizeof(zero), resp, &len) == CART_ERR_INVALID);
     len = 8u;
     assert(drv_call(9u, NULL, 0u, resp, &len) == CART_ERR_INVALID);
 }
@@ -132,26 +178,27 @@ int main(void)
 {
     hl_init(&env, &drv_registry, "home", "home");
     hl_create(&env);
-    mod_library_t *l;
-    mod_library_cfg_t cfg = {.sys = &env.cfg.sys, .dirs = {NULL, scan}, .bytes = 1000u};
-    assert(mod_library_create(&cfg, &l) == CART_ERR_INVALID);
+    mod_files_t *l;
+    mod_files_cfg_t cfg = {.sys = &env.cfg.sys, .dirs = {NULL, scan}, .bytes = 1000u};
+    assert(mod_files_create(&cfg, &l) == CART_ERR_INVALID);
     cfg.bytes = BYTES;
-    assert(mod_library_create(&cfg, &l) == CART_OK);
-    cart_service_t svc = mod_library_service(l);
+    assert(mod_files_create(&cfg, &l) == CART_OK);
+    cart_service_t svc = mod_files_service(l);
     svc.memory.max_app_bytes = BYTES;
     hl_register(&env, &svc, NULL);
-    drv_begin(&env, CART_LIBRARY_SERVICE);
+    drv_begin(&env, CART_FILES_SERVICE);
     hl_start(&env, "home");
     test_order();
+    test_types();
     test_limits();
     charged(BYTES);
     drv_launch("b"); /* takes nothing over */
     charged(0u);
-    cart_library_info_t info;
+    cart_files_info_t info;
     assert(open_dir("", &info) == CART_OK);
     charged(BYTES);
     cart_host_shutdown(env.host);
-    mod_library_destroy(l);
+    mod_files_destroy(l);
     hl_finish(&env);
     return 0;
 }

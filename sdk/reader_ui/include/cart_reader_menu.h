@@ -33,6 +33,9 @@ cart_err_t cart_reader_menu_contents(cart_reader_menu_t *m, cart_ui_t *ui, const
                                      uint32_t screen);
 void       cart_reader_menu_hide(cart_reader_menu_t *m, cart_ui_t *ui);
 
+/* What was chosen for the last document, for one that is just being opened. */
+void       cart_reader_menu_restyle(cart_reader_menu_t *m, cart_reader_ui_t *r);
+
 /* True if the event was for the menu. Also takes CART_KEY_BACK while shown. */
 bool cart_reader_menu_event(cart_reader_menu_t *m, cart_ui_t *ui, cart_reader_ui_t *r, uint32_t screen,
                             const cart_event_t *ev);

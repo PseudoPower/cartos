@@ -12,7 +12,7 @@
 #include "mod_audio.h"
 #include "mod_catalog.h"
 #include "mod_disk.h"
-#include "mod_library.h"
+#include "mod_files.h"
 #include "mod_power.h"
 #include "mod_settings.h"
 #include "mod_timer.h"
@@ -38,7 +38,7 @@
 #define LENDER        "disk"
 #define SERVICES      7u
 #define AUDIO_BYTES   KIB(40)
-#define LIBRARY_BYTES KIB(12)
+#define NAMES_BYTES KIB(12)
 #define AUDIO_STACK   KIB(24)
 #define REPEAT_AFTER  400 /* ms */
 #define REPEAT_EVERY  120
@@ -71,7 +71,7 @@ static struct {
     cart_esp32_worker_t  worker;
     cart_ui_lvgl_t      *ui;
     mod_audio_t         *audio;
-    mod_library_t       *library;
+    mod_files_t         *names;
     mod_settings_t      *settings;
     mod_timer_t         *timer;
     mod_disk_t           disk;
@@ -119,7 +119,7 @@ static bool authorize(void *ctx, const char *app_id, const char *service, uint16
     (void)ctx;
     (void)version;
     if (strcmp(service, CART_DISK_SERVICE) == 0) return strcmp(app_id, LENDER) == 0;
-    return strcmp(service, CART_LIBRARY_SERVICE) != 0 || strcmp(app_id, PLAYER) == 0;
+    return strcmp(service, CART_FILES_SERVICE) != 0 || strcmp(app_id, PLAYER) == 0;
 }
 
 static bool load_setting(void *ctx, uint32_t id, uint32_t *out)
@@ -231,10 +231,10 @@ static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audi
                    1u << CART_SETTING_VISUAL | 1u << CART_SETTING_SLEEP
     };
     must(mod_settings_create(&settings, &d.settings), "settings");
-    const mod_library_cfg_t library = {
-        .sys = sys, .dirs = cart_esp32_dirs_interface(&d.files), .bytes = LIBRARY_BYTES
+    const mod_files_cfg_t names = {
+        .sys = sys, .dirs = cart_esp32_dirs_interface(&d.files), .bytes = NAMES_BYTES
     };
-    must(mod_library_create(&library, &d.library), "library");
+    must(mod_files_create(&names, &d.names), "files");
     must(mod_timer_create(sys, &d.timer), "timer");
     mod_power_init(&d.power, &(mod_power_cfg_t){.sys = sys, .read = read_supply});
     d.supply.percent = CART_POWER_NO_BATTERY;
@@ -271,7 +271,7 @@ static void create_host(const cart_sys_hal_t *sys)
     d.catalog = cart_mod_catalog_source_service(&d.source);
     must(cart_register_service(d.host, &d.catalog, NULL), "catalog");
     const cart_service_t impls[SERVICES] = {
-        cart_ui_lvgl_service(d.ui), mod_timer_service(d.timer), mod_library_service(d.library),
+        cart_ui_lvgl_service(d.ui), mod_timer_service(d.timer), mod_files_service(d.names),
         mod_settings_service(d.settings), mod_disk_service(&d.disk), mod_power_service(&d.power),
         mod_audio_service(d.audio)
     };

@@ -181,13 +181,14 @@ const cart_profile_t *desk_profile(const desk_t *d)
 
 static uint32_t ui_bytes(const cart_profile_t *p) { return p->services[0].memory.max_app_bytes; }
 
-/* The names of the files on a card are nobody's business but the player's. */
+/* The names of the files on a card are for applications that come with the system. */
 static bool authorize(void *ctx, const char *app_id, const char *service, uint16_t version)
 {
     (void)ctx;
     (void)version;
     if (strcmp(service, CART_DISK_SERVICE) == 0) return strcmp(app_id, "disk") == 0;
-    return strcmp(service, CART_LIBRARY_SERVICE) != 0 || strcmp(app_id, "music") == 0;
+    return strcmp(service, CART_FILES_SERVICE) != 0 || strcmp(app_id, "music") == 0 ||
+           strcmp(app_id, "inkbook_reader") == 0;
 }
 
 static void read_supply(void *ctx, cart_power_state_t *out) { *out = ((desk_t *)ctx)->supply; }
@@ -284,7 +285,7 @@ static bool create_modules(desk_t *d)
         .notify = {poke_audio, d},
         .bytes = c->player ? KIB(40) : 0u, .queue_ms = c->player ? PLAYER_QUEUE_MS : 0u
     };
-    const mod_library_cfg_t library = {
+    const mod_files_cfg_t names = {
         .sys = &ui.sys, .dirs = cart_posix_dirs_interface(&d->files), .bytes = c->player ? KIB(12) : 0u
     };
     if (c->threads) {
@@ -293,8 +294,8 @@ static bool create_modules(desk_t *d)
     }
     err = mod_timer_create(&ui.sys, &d->timer);
     if (err != CART_OK) return complain("cannot start timers", err);
-    err = mod_library_create(&library, &d->library);
-    if (err != CART_OK) return complain("cannot start the library", err);
+    err = mod_files_create(&names, &d->names);
+    if (err != CART_OK) return complain("cannot list files", err);
     if (!c->player) err = mod_ibreader_create(&reader, &d->reader);
     if (err != CART_OK) return complain("cannot start the reader", err);
     err = mod_audio_create(&audio, &d->audio);
@@ -417,10 +418,8 @@ static bool create_host(desk_t *d)
         mod_disk_init(&d->disk, &(mod_disk_port_t){d, disk_state, disk_lend, disk_take_back});
         impls[d->services++] = mod_disk_service(&d->disk);
     }
-    if (!c->small) {
-        impls[d->services++] = mod_library_service(d->library);
-        impls[d->services++] = mod_audio_service(d->audio);
-    }
+    impls[d->services++] = mod_files_service(d->names);
+    if (!c->small) impls[d->services++] = mod_audio_service(d->audio);
     if (err == CART_OK) {
         err = cart_profile_assemble(d->host, profile, impls, d->services,
                                     d->service, DESK_SERVICES, &d->missing);
@@ -481,7 +480,7 @@ bool desk_destroy(desk_t *d)
         cart_worker_deinit(&d->worker[i]);
     }
     mod_timer_destroy(d->timer);
-    mod_library_destroy(d->library);
+    mod_files_destroy(d->names);
     mod_settings_destroy(d->settings);
     mod_audio_destroy(d->audio);
     if (d->reader) {

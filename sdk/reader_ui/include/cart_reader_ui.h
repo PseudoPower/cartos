@@ -27,6 +27,7 @@ typedef struct {
     uint8_t                 format;
     int8_t                  turns;    /* swipes waiting, forward positive */
     bool                    has_goal;
+    bool                    styled;   /* style is set, else the service decides */
     bool                    look_ahead; /* the page shown has not been followed up yet */
     cart_reader_ui_status_t status;
     cart_err_t              err;      /* last failure; a READY page stays up */
@@ -34,6 +35,7 @@ typedef struct {
     uint32_t                ahead;    /* preparation in flight, 0 = none */
     uint32_t                chapters; /* these two since OPEN was answered */
     uint32_t                toc_entries;
+    cart_reader_style_t     style;
     cart_reader_loc_t       goal;     /* where to go next */
     cart_reader_loc_t       asked;    /* what the render in flight will show */
     cart_handle_t           doc;
@@ -46,7 +48,8 @@ typedef struct {
  * ui's pending buffer. Status is OPENING on CART_OK, or FAILED with no held
  * document on failure. start may be NULL for the beginning. CART_ERR_BUSY while
  * a document is open, or after a close until the request it left behind is
- * answered. URIs are limited to 256 bytes here. */
+ * answered. The request needs
+ * up to 520 bytes of free room in ui's buffer. */
 cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, const cart_ui_t *ui, uint32_t canvas,
                                uint16_t reader_svc_id, const cart_reader_source_t *source,
                                const cart_reader_loc_t *start);
@@ -56,7 +59,8 @@ cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, const cart_ui_t *ui, uint32_
 bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev);
 
 cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where);
-/* Applies the style and lays the current page out again. */
+/* Applies the style and lays the current page out again. While the document is
+ * still opening, its first page comes in this style. */
 cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *style);
 /* Re-queries Canvas size and renders again if the laid-out box changed. */
 cart_err_t cart_reader_ui_relayout(cart_reader_ui_t *r);

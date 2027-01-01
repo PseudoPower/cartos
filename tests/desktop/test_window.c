@@ -112,6 +112,8 @@ int main(void)
     UNTIL(sees("阅读"));
     tap("阅读");
     UNTIL(strcmp(desk_foreground(d), "inkbook_reader") == 0);
+    UNTIL(sees("book"));
+    tap("book");
     for (uint32_t i = 0u; !sees("字号"); ++i) { /* ignored until the book is open */
         if (i == 2000u) report();
         desk_key(d, CART_KEY_MENU);

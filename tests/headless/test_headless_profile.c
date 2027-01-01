@@ -162,7 +162,7 @@ static void test_presets(void)
         &cart_profile_minimal, &cart_profile_standard, &cart_profile_reader,
         &cart_profile_audio, &cart_profile_desktop, &cart_profile_player, &cart_profile_paper
     };
-    static const uint8_t counts[] = {0u, 5u, 10u, 8u, 12u, 7u, 14u};
+    static const uint8_t counts[] = {0u, 6u, 11u, 8u, 12u, 7u, 14u};
     for (size_t i = 0u; i < 7u; ++i) {
         const cart_profile_t *p = all[i];
         assert(p->count == counts[i]);
@@ -188,12 +188,12 @@ static void test_assembly_errors(void)
     uint16_t id;
     hl_init(&env, &reg, "launcher", "launcher");
     hl_create(&env);
-    assert(stubs_for(p, impls) == 5u);
+    assert(stubs_for(p, impls) == 6u);
 
     /* ui.tree is services[0]; leaving it out fails and registers nothing. */
     assert(cart_profile_assemble(env.host, p, impls + 1, 2u, storage, 4u, &missing) ==
            CART_ERR_NOT_FOUND);
-    assert(missing == 0x19u);
+    assert(missing == 0x39u);
     assert(cart_bind_service(env.host, "fs", 1u, &id) == CART_ERR_NOT_FOUND);
 
     assert(cart_profile_assemble(env.host, p, impls, 4u, storage, 3u, &missing) == CART_ERR_OVERFLOW);
@@ -209,7 +209,7 @@ static void test_assembly_errors(void)
     /* Optional ones may be absent: reported, never replaced by a shell. */
     impls[0].memory.max_app_bytes = 7u;
     assert(cart_profile_assemble(env.host, p, impls, 1u, storage, 1u, &missing) == CART_OK);
-    assert(missing == 0x1Eu && storage[0].memory.max_app_bytes == 512u * KIB);
+    assert(missing == 0x3Eu && storage[0].memory.max_app_bytes == 512u * KIB);
     assert(cart_bind_service(env.host, "ui.tree", 1u, &id) == CART_OK);
     assert(cart_bind_service(env.host, "kv", 1u, &id) == CART_ERR_NOT_FOUND);
     hl_finish(&env);

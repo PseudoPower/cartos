@@ -79,6 +79,14 @@ static cart_err_t proceed(cart_reader_ui_t *r)
     return err;
 }
 
+static cart_err_t send_style(const cart_reader_ui_t *r)
+{
+    uint8_t req[CART_READER_STYLE_SIZE];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_reader_style_encode(&w, r->doc, &r->style);
+    return cart_svc_call(r->svc_id, CART_READER_OP_SET_STYLE, req, w.len, NULL, NULL);
+}
+
 static void opened(cart_reader_ui_t *r, const cart_event_t *ev)
 {
     r->doc = ev->handle;
@@ -89,6 +97,7 @@ static void opened(cart_reader_ui_t *r, const cart_event_t *ev)
     if (!cart_reader_pair_decode(ev->payload, ev->payload_len, &r->chapters, &r->toc_entries)) {
         r->toc_entries = 0u;
     }
+    if (r->styled) (void)send_style(r); /* or it looks as it does at first */
     (void)proceed(r);
 }
 
@@ -140,10 +149,10 @@ cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, const cart_ui_t *ui, uint32_
     if (err == CART_OK) err = cart_ui_size(ui, canvas, &r->width, &r->height);
     if (err == CART_OK) {
         r->format = (m.caps & (CART_UI_CAP_GRAY | CART_UI_CAP_COLOR)) != 0u ? CART_PIX_I4 : CART_PIX_I1;
-        uint8_t req[8u + CART_READER_URI_MAX / 2u]; /* keeps the guest stack small */
-        cart_wr_t w = cart_wr_init(req, sizeof(req));
+        /* Too long for the stack: behind whatever the builder holds. */
+        cart_wr_t w = cart_wr_init(ui->w.buf + ui->w.len, ui->w.cap - ui->w.len);
         cart_reader_source_encode(&w, source);
-        err = !w.bad ? cart_svc_start(reader_svc_id, CART_READER_OP_OPEN, req, w.len, &r->request)
+        err = !w.bad ? cart_svc_start(reader_svc_id, CART_READER_OP_OPEN, w.buf, w.len, &r->request)
                      : cart_reader_source_ok(source) ? CART_ERR_OVERFLOW : CART_ERR_INVALID;
     }
     r->err = err;
@@ -202,11 +211,13 @@ cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where)
 
 cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *style)
 {
-    if (!r || !style || r->status != CART_READER_UI_READY) return CART_ERR_INVALID;
-    uint8_t req[CART_READER_STYLE_SIZE];
-    cart_wr_t w = cart_wr_init(req, sizeof(req));
-    cart_reader_style_encode(&w, r->doc, style);
-    const cart_err_t err = cart_svc_call(r->svc_id, CART_READER_OP_SET_STYLE, req, w.len, NULL, NULL);
+    if (!r || !style || (r->status != CART_READER_UI_READY && r->status != CART_READER_UI_OPENING)) {
+        return CART_ERR_INVALID;
+    }
+    r->style = *style;
+    r->styled = true;
+    if (r->doc == CART_HANDLE_INVALID) return CART_OK;
+    const cart_err_t err = send_style(r);
     if (err != CART_OK) return err;
     /* Stay on course: a turn already under way must not be undone. */
     if (!r->has_goal) r->goal = r->request != 0u ? r->asked : r->at.start;

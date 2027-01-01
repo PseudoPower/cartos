@@ -54,7 +54,7 @@ add_dependencies(test_ibreader cartos_books)
 cartos_desktop_test(test_timer cartos_test_driver cartos_mod_timer)
 cartos_desktop_test(test_settings cartos_test_driver cartos_mod_settings)
 cartos_desktop_test(test_power cartos_test_driver cartos_mod_power)
-cartos_desktop_test(test_library cartos_test_driver cartos_mod_library)
+cartos_desktop_test(test_files cartos_test_driver cartos_mod_files)
 add_library(cartos_mp3_gen STATIC mp3_gen.c)
 target_include_directories(cartos_mp3_gen PUBLIC .)
 cartos_apply_test_warnings(cartos_mp3_gen)
@@ -156,5 +156,5 @@ endif()
 add_test(NAME no_heap_of_their_own COMMAND ${CMAKE_COMMAND} -E env NM=${CMAKE_NM}
     ${PROJECT_SOURCE_DIR}/tools/check_heap.sh $<TARGET_FILE:lvgl> $<TARGET_FILE:reader> $<TARGET_FILE:ikb>
     $<TARGET_FILE:cartos_mod_ibreader> $<TARGET_FILE:cartos_ui_lvgl> $<TARGET_FILE:cartos_mod_font>
-    $<TARGET_FILE:cartos_mod_timer> $<TARGET_FILE:cartos_mod_library> $<TARGET_FILE:cartos_mod_settings> $<TARGET_FILE:cartos_ui_surface> $<TARGET_FILE:cartos_mod_audio> $<TARGET_FILE:cartos_mod_disk>
+    $<TARGET_FILE:cartos_mod_timer> $<TARGET_FILE:cartos_mod_files> $<TARGET_FILE:cartos_mod_settings> $<TARGET_FILE:cartos_ui_surface> $<TARGET_FILE:cartos_mod_audio> $<TARGET_FILE:cartos_mod_disk>
     $<TARGET_FILE:cartos_mod_power>)
