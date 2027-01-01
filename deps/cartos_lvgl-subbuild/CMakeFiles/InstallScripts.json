@@ -1,7 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/Users/han/projects/cartos/deps/cartos_lvgl-subbuild/cmake_install.cmake"
-	],
-	"Parallel" : false
-}

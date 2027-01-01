@@ -1,3 +1,0 @@
-/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/CMakeFiles/cartos_ibreader-populate.dir
-/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/CMakeFiles/edit_cache.dir
-/Users/han/projects/cartos/deps/cartos_ibreader-subbuild/CMakeFiles/rebuild_cache.dir

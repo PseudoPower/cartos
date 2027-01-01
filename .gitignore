@@ -35,3 +35,6 @@ __pycache__/
 compile_commands.json
 *.swp
 *~
+
+# Downloaded sources (FETCHCONTENT_BASE_DIR, as CI sets it)
+/deps/
