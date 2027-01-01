@@ -55,6 +55,7 @@ typedef enum {
 
 #define CART_APP_ID_MAX       32u /* including NUL terminator */
 #define CART_SVC_NAME_MAX     24u /* including NUL terminator */
+#define CART_APP_NAME_MAX     48u /* UTF-8 display name, including NUL terminator */
 #define CART_EVENT_INLINE_MAX 64u
 #define CART_LAUNCH_ARGS_MAX  CART_EVENT_INLINE_MAX
 
