@@ -330,6 +330,10 @@ typedef struct {
 } cart_async_resource_t;
 
 /* Thread-safe: callable from UI task, audio task, or background workers.
+ * - For ordinary events (UI, SERVICE, KEY, TIMER). Type 0 and the types only
+ *   Host may synthesize (APP_START, APP_PAUSE, ASYNC_DONE, LAUNCH_FAILED) return
+ *   CART_ERR_INVALID before any other check, without queueing or waking Host.
+ *   Async results go through cart_complete_async().
  * - Rejects payload_len > CART_EVENT_INLINE_MAX with CART_ERR_OVERFLOW.
  * - If ev->target_app_gen != CART_APP_GEN_SYSTEM and no matching live app_gen,
  *   drops the event and returns CART_ERR_STALE.

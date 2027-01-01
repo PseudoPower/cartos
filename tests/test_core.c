@@ -1,6 +1,7 @@
 /* Comprehensive M1 offline unit & concurrency regressions for CartOS Core:
  * Covers T00 (OOM rollback/budget), T01-T14 (R1 + R2), and T18-T21 host integration. */
 #include "cart_host.h"
+#include "cart_types_internal.h"
 #include "mock_loader.h"
 #include "mock_runner.h"
 
@@ -787,6 +788,78 @@ static void test_t03_start_before_system_event(void)
     assert(g_runner.log[1].is_resume);
     assert(!g_runner.log[2].is_resume && g_runner.log[2].ev.type == CART_EV_SERVICE &&
            g_runner.log[2].ev.arg0 == 777u);
+
+    cart_host_shutdown(host);
+    cart_host_destroy(host);
+    env_destroy(&g_env);
+}
+
+/* R3-5: host-synthesized types never enter the general queue (T03 + T06 invariants). */
+static void t03_assert_rejected(cart_host_t *host, uint16_t type, uint32_t target_gen,
+                                uint32_t coalesce_key)
+{
+    static cart_event_t before[2];
+    assert(host->event_cap == 2u);
+    memcpy(before, host->events, sizeof(before));
+    const uint32_t head = host->event_head, count = host->event_count, peak = host->event_peak;
+    const uint32_t wakes = g_env.wake_calls, logged = g_runner.log_count;
+
+    assert(post_ev(host, type, 1u, target_gen, coalesce_key, 999u, 0) == CART_ERR_INVALID);
+
+    assert(memcmp(before, host->events, sizeof(before)) == 0);
+    assert(host->event_head == head && host->event_count == count && host->event_peak == peak);
+    assert(g_env.wake_calls == wakes && g_runner.log_count == logged);
+}
+
+static void test_t03_t06_post_rejects_host_events(void)
+{
+    static const uint16_t host_only[] = {
+        CART_EV_APP_START, CART_EV_APP_PAUSE, CART_EV_ASYNC_DONE, CART_EV_LAUNCH_FAILED
+    };
+    static const uint16_t ordinary[] = {
+        CART_EV_UI, CART_EV_SERVICE, CART_EV_KEY, CART_EV_TIMER
+    };
+    env_init(&g_env);
+    mock_runner_init(&g_runner, NULL, NULL);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.event_queue_cap = 2u;
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_request_switch(host, "home", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    const uint32_t gen = cart_host_app_gen(host);
+    mock_runner_clear_log(&g_runner);
+
+    /* Empty, partly filled and full FIFO: rejected before coalescing, stale and capacity checks */
+    for (uint32_t queued = 0u; queued <= 2u; ++queued) {
+        if (queued > 0u) assert(post_ev(host, CART_EV_KEY, 1u, gen, queued, queued, 0) == CART_OK);
+        for (size_t i = 0; i < sizeof(host_only) / sizeof(host_only[0]); ++i) {
+            t03_assert_rejected(host, host_only[i], gen, 0u);
+            t03_assert_rejected(host, host_only[i], gen, 1u);
+            t03_assert_rejected(host, host_only[i], gen + 99u, 0u);
+            t03_assert_rejected(host, host_only[i], CART_APP_GEN_SYSTEM, 0u);
+        }
+        t03_assert_rejected(host, 0u, gen, 0u);
+    }
+    pump_until_running(host, 8u);
+    assert(g_runner.log_count == 2u);
+    for (uint32_t i = 0; i < 2u; ++i) {
+        assert(g_runner.log[i].ev.type == CART_EV_KEY && g_runner.log[i].ev.arg0 == i + 1u);
+    }
+
+    mock_runner_clear_log(&g_runner);
+    for (uint32_t i = 0; i < sizeof(ordinary) / sizeof(ordinary[0]); ++i) {
+        const uint32_t wakes = g_env.wake_calls;
+        assert(post_ev(host, ordinary[i], 1u, gen, 0u, i, 0) == CART_OK);
+        assert(g_env.wake_calls == wakes + 1u);
+        pump_until_running(host, 8u);
+        assert(g_runner.log_count == i + 1u);
+        assert(g_runner.log[i].ev.type == ordinary[i] && g_runner.log[i].ev.arg0 == i);
+    }
 
     cart_host_shutdown(host);
     cart_host_destroy(host);
@@ -2026,6 +2099,7 @@ static test_fn_t volatile g_test_suite[] = {
     test_t01_guest_drop_app_scope_only,
     test_t02_stale_async_and_worker_input,
     test_t03_start_before_system_event,
+    test_t03_t06_post_rejects_host_events,
     test_t04_deadline_slow_load_and_r2_2,
     test_t05_multi_service_coalesce,
     test_t06_async_full_fifo_and_fairness,

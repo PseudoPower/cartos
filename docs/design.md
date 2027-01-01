@@ -413,6 +413,7 @@ IDLE 或 RUNNING  ── 请求启动 ──▶ PREFLIGHT
 - **跨线程通知归属区分（`target_app_gen`）**：
   - `target_app_gen == CART_APP_GEN_SYSTEM (0)`：系统级通知（如音频切歌、低电量），跨卡带切换保留，并在新卡带完成 `CART_EV_APP_START` 之后投递；
   - `target_app_gen != 0`：应用专属跨线程通知，若投递时没有活跃代际或 `target_app_gen != current_app_gen`，`cart_post_event` 立即丢弃并返回 `CART_ERR_STALE`；切换卸载旧卡带时，队列中所有非 0 的旧应用事件一并清空。
+- **普通队列只收普通事件**：`cart_post_event` 用于 `CART_EV_UI`、`CART_EV_SERVICE`、`CART_EV_KEY`、`CART_EV_TIMER`。`CART_EV_APP_START`、`CART_EV_APP_PAUSE`、`CART_EV_ASYNC_DONE`、`CART_EV_LAUNCH_FAILED` 只能由宿主合成，投递时先于其他检查返回 `CART_ERR_INVALID`，不改队列，也不唤醒主循环。异步结果一律走 `cart_complete_async`。
 
 ### 4.5 固定核心原语、启动参数所有权与大载荷读取约定
 
