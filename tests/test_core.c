@@ -520,6 +520,7 @@ static void test_t02_stale_async_and_worker_input(void)
 
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
     g_cfg.handle_table_cap = 2u;
+    g_cfg.async_table_cap = 1u; /* any leaked completion slot fails the next svc_start */
     cart_host_t *host = cart_host_create(&g_cfg);
     assert(host != NULL);
     svc_state.host = host;
@@ -2092,6 +2093,9 @@ typedef struct {
     uint32_t          gen;
     uint32_t          req_id;
     cart_mem_ticket_t ticket;
+    cart_mem_ticket_t background_ticket;
+    cart_mem_ticket_t cache_ticket;
+    uint32_t          cache_freed;
     pthread_mutex_t   mu;
     pthread_cond_t    cv;
     bool              in_worker;
@@ -2117,6 +2121,15 @@ static void t14_surf_dtor(void *ptr, void *ctx)
     pthread_mutex_lock(&m->mu);
     ++m->surf_freed;
     pthread_mutex_unlock(&m->mu);
+}
+
+/* SYSTEM cache: storage and ticket live until the handle is reaped by destroy. */
+static void t14_cache_dtor(void *ptr, void *ctx)
+{
+    t14_mt_t *m = (t14_mt_t *)ctx;
+    env_free(&g_env, ptr);
+    assert(cart_mem_release(cart_host_memory(m->host), m->cache_ticket) == CART_OK);
+    ++m->cache_freed;
 }
 
 static void *t14_spam_worker(void *arg)
@@ -2145,6 +2158,7 @@ static void *t14_doc_worker(void *arg)
     const cart_async_resource_t res = {CART_TYPE_SURFACE, &surf, t14_surf_dtor, m};
     assert(cart_complete_async(m->host, m->gen, m->req_id, CART_OK, NULL, 0u, &res) == CART_ERR_STALE);
     assert(cart_mem_release(cart_host_memory(m->host), m->ticket) == CART_OK);
+    assert(cart_mem_release(cart_host_memory(m->host), m->background_ticket) == CART_OK);
 
     pthread_mutex_lock(&m->mu);
     if (--m->doc_refs == 0u) ++m->doc_freed;
@@ -2180,7 +2194,8 @@ static void test_t14_multithread_shutdown(void)
     mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
 
     static const cart_service_t svc = {
-        .name = "reader", .version = 1u, .memory = {.max_app_bytes = UINT32_MAX},
+        .name = "reader", .version = 1u,
+        .memory = {.max_app_bytes = UINT32_MAX, .allow_system = true, .allow_background = true},
         .call_async = t06_noop_async
     };
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
@@ -2202,6 +2217,15 @@ static void test_t14_multithread_shutdown(void)
     const cart_mem_account_t acc = {m.gen, 1u, CART_MEM_APP};
     assert(cart_mem_reserve(cart_host_memory(host), acc, 4096u, &m.ticket) == CART_OK);
     assert(cart_mem_commit(cart_host_memory(host), m.ticket, 4096u) == CART_OK);
+    const cart_mem_account_t bg_acc = {0u, 1u, CART_MEM_BACKGROUND};
+    assert(cart_mem_reserve(cart_host_memory(host), bg_acc, 1024u, &m.background_ticket) == CART_OK);
+    const cart_mem_account_t sys_acc = {0u, 1u, CART_MEM_SYSTEM};
+    assert(cart_mem_reserve(cart_host_memory(host), sys_acc, 2048u, &m.cache_ticket) == CART_OK);
+    void *cache = env_alloc(&g_env, 2048u);
+    assert(cache != NULL);
+    assert(cart_mem_commit(cart_host_memory(host), m.cache_ticket, 2048u) == CART_OK);
+    assert(cart_handle_create(host, CART_TYPE_USER + 2u, CART_SCOPE_SYSTEM, cache,
+                              t14_cache_dtor, &m) != CART_HANDLE_INVALID);
 
     assert(post_ev(host, CART_EV_UI, 0u, m.gen, 0u, 0u, 0) == CART_OK);
     pump_until_running(host, 8u);
@@ -2231,13 +2255,67 @@ static void test_t14_multithread_shutdown(void)
     cart_mem_stats_t ms;
     assert(cart_mem_snapshot(cart_host_memory(host), &ms) == CART_OK);
     assert(ms.app_pool.reserved_bytes == 0u && ms.app_pool.committed_bytes == 0u);
+    assert(ms.background.reserved_bytes == 0u && ms.background.committed_bytes == 0u);
+    assert(ms.system.reserved_bytes == 0u && ms.system.committed_bytes == 2048u);
+    assert(m.cache_freed == 0u);
 
-    /* Phase 2: destroy */
+    /* Phase 2: destroy reaps the SYSTEM cache first, so its pool check passes
+     * and every Core allocation is returned. */
     cart_host_destroy(host);
+    assert(m.cache_freed == 1u && g_env.live_bytes == 0u);
     assert(mock_loader_live_count(&g_loader) == 0u);
     assert(pthread_mutex_destroy(&m.mu) == 0);
     assert(pthread_cond_destroy(&m.cv) == 0);
     env_destroy(&g_env);
+}
+
+/* A ticket left in any pool, reserved or committed, must keep the ledger alive. */
+static void test_t14_destroy_with_live_ticket(void)
+{
+    static const cart_service_t svc = {
+        .name = "reader", .version = 1u,
+        .memory = {.max_app_bytes = UINT32_MAX, .allow_system = true, .allow_background = true}
+    };
+    static const cart_mem_pool_t pools[] = {CART_MEM_APP, CART_MEM_SYSTEM, CART_MEM_BACKGROUND};
+
+    for (unsigned i = 0; i < 6u; ++i) {
+        const cart_mem_pool_t pool = pools[i / 2u];
+        const bool committed = (i % 2u) != 0u;
+        env_init(&g_env);
+        mock_runner_init(&g_runner, NULL, NULL);
+        mock_loader_init(&g_loader, env_now_us, &g_env);
+        mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+        mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+        init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+        cart_host_t *host = cart_host_create(&g_cfg);
+        assert(host != NULL);
+        assert(cart_register_service(host, &svc, NULL) == CART_OK);
+        assert(cart_host_request_switch(host, "home", NULL, 0u) == CART_OK);
+        pump_until_running(host, 16u);
+
+        const cart_mem_account_t acc = {
+            (pool == CART_MEM_APP) ? cart_host_app_gen(host) : 0u, 1u, pool
+        };
+        cart_mem_ticket_t ticket = 0u;
+        assert(cart_mem_reserve(cart_host_memory(host), acc, 64u, &ticket) == CART_OK);
+        if (committed) assert(cart_mem_commit(cart_host_memory(host), ticket, 64u) == CART_OK);
+        test_obj_t obj = {.tag = 14};
+        assert(cart_handle_create(host, CART_TYPE_USER + 1u, CART_SCOPE_SYSTEM, &obj,
+                                  obj_dtor, NULL) != CART_HANDLE_INVALID);
+
+        cart_host_shutdown(host);
+        const size_t core_bytes = g_env.live_bytes;
+        const uint32_t frees = g_env.free_calls;
+        cart_host_destroy(host);
+        assert(obj.dtor_calls == 1u); /* SYSTEM handles are reaped either way */
+        assert(g_env.live_bytes == core_bytes && g_env.free_calls == frees);
+
+        /* Late settlement is still safe, after which destroy completes. */
+        assert(cart_mem_release(cart_host_memory(host), ticket) == CART_OK);
+        cart_host_destroy(host);
+        assert(obj.dtor_calls == 1u && g_env.live_bytes == 0u);
+        env_destroy(&g_env);
+    }
 }
 
 /* =========================================================================
@@ -2317,6 +2395,474 @@ static void test_t18_21_host_memory_integration(void)
     env_destroy(&g_env);
 }
 
+/* =========================================================================
+ * T19-T21 via svc_start: every back-out point returns tickets, input refs and
+ * the only completion slot. The service follows design §4.3/§4.6: reserve,
+ * allocate, commit, pin inputs, enqueue.
+ * ========================================================================= */
+#define T20_MAGIC    0x50414745u
+#define T20_OUT_MAX  256u
+#define T20_TYPE_DOC ((uint16_t)(CART_TYPE_USER + 20u))
+#define T20_TYPE_OUT ((uint16_t)(CART_TYPE_USER + 21u))
+
+typedef struct {
+    uint32_t magic;
+    uint32_t out_bytes;
+} t20_req_t;
+
+#define T20_IN_BYTES ((uint32_t)sizeof(t20_req_t))
+
+typedef struct {
+    cart_mem_ticket_t ticket; /* travels with the storage it pays for */
+} t20_out_t;
+
+typedef struct {
+    uint32_t          app_gen;
+    uint32_t          req_id;
+    t20_req_t        *input;
+    cart_mem_ticket_t input_ticket;
+    t20_out_t        *output;
+    cart_mem_ticket_t output_ticket;
+    bool              holds_doc;
+} t20_job_t;
+
+typedef struct {
+    cart_host_t    *host;
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
+    cart_handle_t   doc_handle;
+    uint32_t        doc_refs;
+    uint32_t        doc_freed;
+    uint32_t        out_freed;
+    uint32_t        async_calls;
+
+    t20_job_t queue[1];
+    uint32_t  queue_len;
+    uint32_t  queue_cap;
+    bool      running;
+    bool      release_worker;
+    bool      cancel_running;
+    cart_err_t complete_rc;
+
+    /* What the service held when it backed out, sampled before undoing. */
+    cart_mem_stats_t held;
+    uint32_t         held_refs;
+} t20_svc_t;
+
+static uint32_t t20_refs(t20_svc_t *s)
+{
+    pthread_mutex_lock(&s->mu);
+    const uint32_t refs = s->doc_refs;
+    pthread_mutex_unlock(&s->mu);
+    return refs;
+}
+
+static void t20_doc_drop(t20_svc_t *s)
+{
+    pthread_mutex_lock(&s->mu);
+    assert(s->doc_refs > 0u);
+    if (--s->doc_refs == 0u) ++s->doc_freed;
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void t20_doc_dtor(void *ptr, void *ctx)
+{
+    (void)ptr;
+    t20_doc_drop((t20_svc_t *)ctx);
+}
+
+static void t20_open_doc(t20_svc_t *s)
+{
+    static int doc = 20;
+    s->doc_refs = 1u;
+    s->doc_freed = 0u;
+    s->doc_handle = cart_handle_create(s->host, T20_TYPE_DOC, CART_SCOPE_APP, &doc, t20_doc_dtor, s);
+    assert(s->doc_handle != CART_HANDLE_INVALID);
+}
+
+static void t20_out_dtor(void *ptr, void *ctx)
+{
+    t20_svc_t *s = (t20_svc_t *)ctx;
+    const cart_mem_ticket_t ticket = ((t20_out_t *)ptr)->ticket;
+    env_free(&g_env, ptr);
+    assert(cart_mem_release(cart_host_memory(s->host), ticket) == CART_OK);
+    pthread_mutex_lock(&s->mu);
+    ++s->out_freed;
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void t20_drop_input(t20_svc_t *s, t20_job_t *j)
+{
+    env_free(&g_env, j->input);
+    if (j->input_ticket) {
+        assert(cart_mem_release(cart_host_memory(s->host), j->input_ticket) == CART_OK);
+    }
+    if (j->holds_doc) t20_doc_drop(s);
+}
+
+static cart_err_t t20_back_out(t20_svc_t *s, t20_job_t *j, cart_err_t err)
+{
+    assert(cart_mem_snapshot(cart_host_memory(s->host), &s->held) == CART_OK);
+    s->held_refs = t20_refs(s);
+
+    t20_drop_input(s, j);
+    env_free(&g_env, j->output);
+    if (j->output_ticket) {
+        assert(cart_mem_release(cart_host_memory(s->host), j->output_ticket) == CART_OK);
+    }
+    return err;
+}
+
+static cart_err_t t20_call_async(void *ctx, cart_host_t *host, cart_mem_account_t account,
+                                 uint32_t req_id, uint16_t op, const uint8_t *req, size_t req_len)
+{
+    (void)op;
+    t20_svc_t *s = (t20_svc_t *)ctx;
+    cart_mem_ledger_t *mem = cart_host_memory(host);
+    ++s->async_calls;
+
+    t20_req_t wire;
+    if (req_len != sizeof(wire)) return CART_ERR_INVALID;
+    memcpy(&wire, req, sizeof(wire));
+    if (wire.out_bytes < sizeof(t20_out_t)) return CART_ERR_INVALID;
+    if (!cart_handle_get(host, s->doc_handle, T20_TYPE_DOC)) return CART_ERR_NOT_FOUND;
+
+    t20_job_t job = {.app_gen = account.app_gen, .req_id = req_id};
+    cart_err_t err = cart_mem_reserve(mem, account, T20_IN_BYTES, &job.input_ticket);
+    if (err == CART_OK) err = cart_mem_reserve(mem, account, wire.out_bytes, &job.output_ticket);
+    if (err != CART_OK) return t20_back_out(s, &job, err);
+
+    job.input = (t20_req_t *)env_alloc(&g_env, T20_IN_BYTES);
+    if (!job.input) return t20_back_out(s, &job, CART_ERR_NOMEM);
+    assert(cart_mem_commit(mem, job.input_ticket, T20_IN_BYTES) == CART_OK);
+    *job.input = wire;
+    pthread_mutex_lock(&s->mu);
+    ++s->doc_refs;
+    pthread_mutex_unlock(&s->mu);
+    job.holds_doc = true;
+
+    job.output = (t20_out_t *)env_alloc(&g_env, wire.out_bytes);
+    if (!job.output) return t20_back_out(s, &job, CART_ERR_NOMEM);
+    assert(cart_mem_commit(mem, job.output_ticket, wire.out_bytes) == CART_OK);
+    job.output->ticket = job.output_ticket;
+
+    if (job.input->magic != T20_MAGIC) return t20_back_out(s, &job, CART_ERR_INVALID);
+
+    pthread_mutex_lock(&s->mu);
+    const bool accepted = s->queue_len < s->queue_cap;
+    if (accepted) s->queue[s->queue_len++] = job;
+    pthread_mutex_unlock(&s->mu);
+    return accepted ? CART_OK : t20_back_out(s, &job, CART_ERR_BUSY);
+}
+
+static bool t20_dequeue(t20_svc_t *s, t20_job_t *out)
+{
+    pthread_mutex_lock(&s->mu);
+    const bool got = s->queue_len > 0u;
+    if (got) *out = s->queue[--s->queue_len];
+    pthread_mutex_unlock(&s->mu);
+    return got;
+}
+
+static void t20_finish(t20_svc_t *s, t20_job_t *j, cart_err_t status)
+{
+    assert(j->input->magic == T20_MAGIC && t20_refs(s) > 0u); /* last input read */
+    t20_drop_input(s, j);
+    const cart_async_resource_t res = {T20_TYPE_OUT, j->output, t20_out_dtor, s};
+    s->complete_rc = cart_complete_async(s->host, j->app_gen, j->req_id, status, NULL, 0u, &res);
+}
+
+static void t20_cancel(t20_svc_t *s)
+{
+    t20_job_t job;
+    if (t20_dequeue(s, &job)) {
+        t20_finish(s, &job, CART_ERR_STALE);
+        return;
+    }
+    pthread_mutex_lock(&s->mu);
+    s->cancel_running = s->running;
+    pthread_mutex_unlock(&s->mu);
+}
+
+static cart_err_t t20_call_sync(void *ctx, cart_host_t *host, cart_mem_account_t account,
+                                uint16_t op, const uint8_t *req, size_t req_len,
+                                uint8_t *resp, size_t *resp_io_len)
+{
+    (void)host; (void)account; (void)op; (void)req; (void)req_len; (void)resp; (void)resp_io_len;
+    t20_cancel((t20_svc_t *)ctx);
+    return CART_OK;
+}
+
+static void t20_on_unload(void *ctx, cart_host_t *host, uint32_t old_app_gen)
+{
+    (void)host; (void)old_app_gen;
+    t20_cancel((t20_svc_t *)ctx);
+}
+
+static void *t20_worker(void *arg)
+{
+    t20_svc_t *s = (t20_svc_t *)arg;
+    t20_job_t job;
+    assert(t20_dequeue(s, &job));
+    pthread_mutex_lock(&s->mu);
+    s->running = true;
+    pthread_cond_broadcast(&s->cv);
+    while (!s->release_worker) pthread_cond_wait(&s->cv, &s->mu);
+    const cart_err_t status = s->cancel_running ? CART_ERR_STALE : CART_OK;
+    s->running = false;
+    pthread_mutex_unlock(&s->mu);
+    t20_finish(s, &job, status);
+    return NULL;
+}
+
+enum { T20_CMD_START = 1, T20_CMD_CANCEL, T20_CMD_DROP };
+
+typedef struct {
+    uint16_t      svc_id;
+    t20_req_t     req;
+    cart_handle_t to_drop;
+    uint32_t      req_id;
+    cart_err_t    start_rc;
+    uint32_t      done_count;
+    cart_event_t  last_done;
+} t20_guest_t;
+
+static t20_svc_t   g_t20_svc;
+static t20_guest_t g_t20_guest;
+
+static cart_step_status_t t20_step(mock_runner_t *r, void *ctx, cart_host_t *host,
+                                   const cart_guest_ops_t *ops, const cart_event_t *ev,
+                                   uint32_t insn, uint64_t dl)
+{
+    (void)r; (void)insn; (void)dl;
+    t20_guest_t *g = (t20_guest_t *)ctx;
+    if (!ev) return CART_STEP_WAITING;
+    if (ev->type == CART_EV_ASYNC_DONE) {
+        g->last_done = *ev;
+        ++g->done_count;
+    } else if (ev->type == CART_EV_UI && ev->arg0 == T20_CMD_START) {
+        t20_req_t wire = g->req;
+        g->req_id = 0u;
+        g->start_rc = ops->svc_start(host, g->svc_id, 1u, (const uint8_t *)&wire, sizeof(wire),
+                                     &g->req_id);
+        memset(&wire, 0xFF, sizeof(wire));
+    } else if (ev->type == CART_EV_UI && ev->arg0 == T20_CMD_CANCEL) {
+        assert(ops->svc_call(host, g->svc_id, 2u, NULL, 0u, NULL, NULL) == CART_OK);
+    } else if (ev->type == CART_EV_UI && ev->arg0 == T20_CMD_DROP) {
+        assert(ops->handle_drop(host, g->to_drop) == CART_OK);
+    }
+    return CART_STEP_WAITING;
+}
+
+static void t20_command(cart_host_t *host, uint32_t cmd)
+{
+    assert(post_ev(host, CART_EV_UI, 0u, cart_host_app_gen(host), 0u, cmd, 0) == CART_OK);
+    pump_until_running(host, 8u);
+}
+
+static void t20_expect_app_usage(cart_host_t *host, uint32_t reserved, uint32_t committed)
+{
+    cart_mem_stats_t ms;
+    assert(cart_mem_snapshot(cart_host_memory(host), &ms) == CART_OK);
+    assert(ms.active.reserved_bytes == reserved && ms.active.committed_bytes == committed);
+    assert(ms.app_pool.reserved_bytes == reserved && ms.app_pool.committed_bytes == committed);
+}
+
+/* Accept, complete and consume one ordinary request using the single slot. */
+static void t20_expect_next_request_ok(cart_host_t *host, size_t idle_bytes)
+{
+    t20_svc_t *s = &g_t20_svc;
+    t20_guest_t *g = &g_t20_guest;
+    const uint32_t done = g->done_count;
+    g->req = (t20_req_t){T20_MAGIC, T20_OUT_MAX};
+
+    t20_command(host, T20_CMD_START);
+    assert(g->start_rc == CART_OK && g->req_id != 0u);
+    const uint32_t accepted_id = g->req_id;
+    t20_expect_app_usage(host, 0u, T20_IN_BYTES + T20_OUT_MAX);
+    assert(t20_refs(s) == 2u);
+
+    /* The table really has one slot: a second start never reaches the service. */
+    const uint32_t calls = s->async_calls;
+    t20_command(host, T20_CMD_START);
+    assert(g->start_rc == CART_ERR_BUSY && s->async_calls == calls);
+
+    t20_job_t job;
+    assert(t20_dequeue(s, &job));
+    t20_finish(s, &job, CART_OK);
+    assert(s->complete_rc == CART_OK);
+    pump_until_running(host, 8u);
+    assert(g->done_count == done + 1u);
+    assert(g->last_done.arg0 == accepted_id && g->last_done.arg1 == CART_OK);
+    assert(g->last_done.handle != CART_HANDLE_INVALID);
+    t20_expect_app_usage(host, 0u, T20_OUT_MAX); /* result outlives the job */
+
+    g->to_drop = g->last_done.handle;
+    t20_command(host, T20_CMD_DROP);
+    t20_expect_app_usage(host, 0u, 0u);
+    assert(t20_refs(s) == 1u && g_env.live_bytes == idle_bytes);
+}
+
+static cart_host_t *t20_boot(void)
+{
+    static const cart_service_t svc = {
+        .name = "reader", .version = 1u, .ctx = &g_t20_svc,
+        .memory = {.max_app_bytes = T20_IN_BYTES + T20_OUT_MAX},
+        .call_sync = t20_call_sync, .call_async = t20_call_async, .on_app_unload = t20_on_unload
+    };
+    env_init(&g_env);
+    memset(&g_t20_guest, 0, sizeof(g_t20_guest));
+    memset(&g_t20_svc, 0, sizeof(g_t20_svc));
+    assert(pthread_mutex_init(&g_t20_svc.mu, NULL) == 0);
+    assert(pthread_cond_init(&g_t20_svc.cv, NULL) == 0);
+    mock_runner_init(&g_runner, t20_step, &g_t20_guest);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "appA", g_img_a, sizeof(g_img_a), true);
+    mock_loader_add_app(&g_loader, "appB", g_img_b, sizeof(g_img_b), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.home_app_id = "fallback";
+    g_cfg.async_table_cap = 1u;
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    g_t20_svc.host = host;
+    g_t20_svc.queue_cap = 1u;
+    assert(cart_register_service(host, &svc, &g_t20_guest.svc_id) == CART_OK);
+    assert(cart_host_request_switch(host, "appA", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    t20_open_doc(&g_t20_svc);
+    return host;
+}
+
+static void t20_teardown(cart_host_t *host)
+{
+    cart_host_shutdown(host);
+    cart_host_destroy(host);
+    assert(pthread_mutex_destroy(&g_t20_svc.mu) == 0);
+    assert(pthread_cond_destroy(&g_t20_svc.cv) == 0);
+    env_destroy(&g_env);
+}
+
+static void test_t20_svc_start_rejections(void)
+{
+    /* held_* is what must be undone: it proves each case got as far as it claims. */
+    static const struct {
+        t20_req_t  req;
+        uint32_t   fail_nth_alloc; /* 0 = allocator healthy */
+        uint32_t   queue_cap;
+        cart_err_t expect;
+        uint32_t   allocs_tried;
+        uint32_t   held_reserved, held_committed, held_refs;
+    } cases[] = {
+        /* After reservation: output is 1 B over the service cap, no allocation tried. */
+        {{T20_MAGIC, T20_OUT_MAX + 1u}, 0u, 1u, CART_ERR_QUOTA, 0u, T20_IN_BYTES, 0u, 1u},
+        /* After reservation: same budget fits exactly, the allocator refuses. */
+        {{T20_MAGIC, T20_OUT_MAX}, 1u, 1u, CART_ERR_NOMEM, 1u, T20_IN_BYTES + T20_OUT_MAX, 0u, 1u},
+        /* After the first of two allocations, input already pinned. */
+        {{T20_MAGIC, T20_OUT_MAX}, 2u, 1u, CART_ERR_NOMEM, 2u, T20_OUT_MAX, T20_IN_BYTES, 2u},
+        /* After every allocation: decoding the private copy fails. */
+        {{0u, T20_OUT_MAX}, 0u, 1u, CART_ERR_INVALID, 2u, 0u, T20_IN_BYTES + T20_OUT_MAX, 2u},
+        /* Enqueue failure: the service queue is full. */
+        {{T20_MAGIC, T20_OUT_MAX}, 0u, 0u, CART_ERR_BUSY, 2u, 0u, T20_IN_BYTES + T20_OUT_MAX, 2u}
+    };
+    cart_host_t *host = t20_boot();
+    t20_svc_t *s = &g_t20_svc;
+    t20_guest_t *g = &g_t20_guest;
+    const size_t idle_bytes = g_env.live_bytes;
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint32_t calls = s->async_calls, done = g->done_count, allocs = g_env.alloc_calls;
+        g->req = cases[i].req;
+        s->queue_cap = cases[i].queue_cap;
+        g_env.fail_on_alloc = cases[i].fail_nth_alloc ? (int)(allocs + cases[i].fail_nth_alloc) : 0;
+        t20_command(host, T20_CMD_START);
+        g_env.fail_on_alloc = 0;
+        s->queue_cap = 1u;
+
+        assert(s->async_calls == calls + 1u);
+        assert(g->start_rc == cases[i].expect && g->req_id == 0u);
+        assert(g_env.alloc_calls == allocs + cases[i].allocs_tried);
+        assert(s->held.active.reserved_bytes == cases[i].held_reserved);
+        assert(s->held.active.committed_bytes == cases[i].held_committed);
+        assert(s->held_refs == cases[i].held_refs);
+
+        t20_expect_app_usage(host, 0u, 0u);
+        assert(t20_refs(s) == 1u && s->doc_freed == 0u && g_env.live_bytes == idle_bytes);
+        assert(g->done_count == done); /* rejected: no terminal event */
+
+        t20_expect_next_request_ok(host, idle_bytes);
+        assert(g->done_count == done + 1u);
+    }
+    t20_teardown(host);
+}
+
+static void test_t20_cancel_after_acceptance(void)
+{
+    cart_host_t *host = t20_boot();
+    t20_svc_t *s = &g_t20_svc;
+    t20_guest_t *g = &g_t20_guest;
+    const size_t idle_bytes = g_env.live_bytes;
+
+    /* Queued job, same generation: one STALE terminal event, nothing retained. */
+    g->req = (t20_req_t){T20_MAGIC, T20_OUT_MAX};
+    t20_command(host, T20_CMD_START);
+    assert(g->start_rc == CART_OK && t20_refs(s) == 2u);
+    t20_command(host, T20_CMD_CANCEL);
+    assert(s->complete_rc == CART_OK && s->out_freed == 1u);
+    assert(g->done_count == 1u && g->last_done.arg0 == g->req_id);
+    assert(g->last_done.arg1 == CART_ERR_STALE && g->last_done.handle == CART_HANDLE_INVALID);
+    t20_expect_app_usage(host, 0u, 0u);
+    assert(t20_refs(s) == 1u && s->doc_freed == 0u && g_env.live_bytes == idle_bytes);
+    t20_expect_next_request_ok(host, idle_bytes);
+    assert(g->done_count == 2u && s->out_freed == 2u);
+
+    /* Running job, same generation, document closed meanwhile: the worker keeps its
+     * input and charges until its last read, then completes once with STALE. */
+    t20_command(host, T20_CMD_START);
+    assert(g->start_rc == CART_OK);
+    pthread_t th;
+    assert(pthread_create(&th, NULL, t20_worker, s) == 0);
+    pthread_mutex_lock(&s->mu);
+    while (!s->running) pthread_cond_wait(&s->cv, &s->mu);
+    pthread_mutex_unlock(&s->mu);
+    g->to_drop = s->doc_handle;
+    t20_command(host, T20_CMD_DROP);
+    t20_command(host, T20_CMD_CANCEL);
+    assert(t20_refs(s) == 1u && s->doc_freed == 0u && g->done_count == 2u);
+    t20_expect_app_usage(host, 0u, T20_IN_BYTES + T20_OUT_MAX);
+    pthread_mutex_lock(&s->mu);
+    s->release_worker = true;
+    pthread_cond_broadcast(&s->cv);
+    pthread_mutex_unlock(&s->mu);
+    assert(pthread_join(th, NULL) == 0);
+    pump_until_running(host, 8u);
+    assert(s->complete_rc == CART_OK && s->doc_freed == 1u && s->out_freed == 3u);
+    assert(g->done_count == 3u && g->last_done.arg0 == g->req_id);
+    assert(g->last_done.arg1 == CART_ERR_STALE && g->last_done.handle == CART_HANDLE_INVALID);
+    t20_expect_app_usage(host, 0u, 0u);
+    assert(t20_refs(s) == 0u && g_env.live_bytes == idle_bytes);
+    t20_open_doc(s);
+    t20_expect_next_request_ok(host, idle_bytes);
+    assert(g->done_count == 4u && s->out_freed == 4u);
+
+    /* Queued job cancelled by unload: the generation is gone, so no terminal event. */
+    t20_command(host, T20_CMD_START);
+    assert(g->start_rc == CART_OK);
+    assert(cart_host_request_switch(host, "appB", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    assert(g_runner.loaded_image == g_img_b);
+    assert(s->complete_rc == CART_ERR_STALE && s->out_freed == 5u);
+    assert(t20_refs(s) == 0u && s->doc_freed == 1u && g->done_count == 4u);
+    t20_expect_app_usage(host, 0u, 0u);
+    assert(g_env.live_bytes == idle_bytes);
+    t20_open_doc(s);
+    t20_expect_next_request_ok(host, idle_bytes);
+    assert(g->done_count == 5u);
+
+    t20_teardown(host);
+}
+
 typedef void (*test_fn_t)(void);
 static test_fn_t volatile g_test_suite[] = {
     test_t00_create_oom_and_zero_runtime_alloc,
@@ -2334,7 +2880,10 @@ static test_fn_t volatile g_test_suite[] = {
     test_t12_single_app_mode,
     test_t13_pause_budget_and_wall,
     test_t14_multithread_shutdown,
-    test_t18_21_host_memory_integration
+    test_t14_destroy_with_live_ticket,
+    test_t18_21_host_memory_integration,
+    test_t20_svc_start_rejections,
+    test_t20_cancel_after_acceptance
 };
 
 int main(void)
