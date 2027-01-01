@@ -22,7 +22,7 @@ HEADER = struct.Struct("<4sHHIIIIIHH16s12sI")
 SECTION = struct.Struct("<HHIII")
 MANIFEST_MAX = 4096
 ISA_RVC = 1
-S_MANIFEST, S_RO, S_DATA = 1, 2, 3
+S_MANIFEST, S_RO, S_DATA, S_ICON = 1, 2, 3, 4
 T_ID, T_NAME, T_VERSION, T_ABI, T_MIN, T_PREF, T_REQ, T_OPT = range(1, 9)
 
 # zicsr and zifencei come from the flags libgcc is built with. If an application
@@ -224,7 +224,7 @@ def encode_manifest(m):
     return out
 
 
-def pack(elf_bytes, json_text, entry_symbol, allow_data=False):
+def pack(elf_bytes, json_text, entry_symbol, allow_data=False, icon=None):
     m = manifest.parse(json_text, "rv32im", 0)
     try:
         elf = Elf(elf_bytes)
@@ -240,6 +240,8 @@ def pack(elf_bytes, json_text, entry_symbol, allow_data=False):
     sections = [(S_MANIFEST, encode_manifest(m)), (S_RO, ro)]
     if data:
         sections.append((S_DATA, data))
+    if icon:
+        sections.append((S_ICON, icon))
     assert len(sections[0][1]) <= MANIFEST_MAX
     table = body = b""
     start = HEADER.size + len(sections) * SECTION.size
@@ -268,7 +270,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         json_text = args.manifest.read_bytes().decode("utf-8")
-        cart = pack(args.elf.read_bytes(), json_text, args.entry, args.allow_data)
+        icon = manifest.read_icon(manifest.parse(json_text, "rv32im", 0), args.manifest)
+        cart = pack(args.elf.read_bytes(), json_text, args.entry, args.allow_data, icon)
         args.output.write_bytes(cart)
     except manifest.ManifestError as exc:
         print(f"{args.manifest}: {exc}", file=sys.stderr)

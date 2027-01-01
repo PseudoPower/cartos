@@ -55,6 +55,10 @@ cart_app_loader_t cart_loader_interface(cart_loader_t *l);
  * Uses the same checks and file API as a launch. Keeps no open file. */
 cart_err_t cart_loader_read_manifest(cart_loader_t *l, const char *uri, cart_manifest_t *out, char *name);
 
+/* The icon of an image file, at CART_ICON_SIDE or half of it. CART_ERR_NOT_FOUND
+ * if it has none. out holds side * side / 2 bytes, undefined after an error. */
+cart_err_t cart_loader_read_icon(cart_loader_t *l, const char *uri, uint32_t side, uint8_t *out);
+
 /* Loads not yet released. Zero after shutdown. */
 uint32_t cart_loader_live(const cart_loader_t *l);
 

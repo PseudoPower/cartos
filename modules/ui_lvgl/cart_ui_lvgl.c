@@ -20,6 +20,8 @@ typedef struct {
     bool     enabled;
     bool     has_index;
     bool     in_bar;    /* a button made for a key bar */
+    bool     tiles;     /* list of tiles */
+    bool     tile;      /* a button made for one */
     uint8_t  key;       /* CART_KEY_* it stands for, 0 = none */
     uint16_t pills;
     uint16_t text_len[3]; /* TEXT, DETAIL, OPTIONS */
@@ -31,12 +33,14 @@ typedef struct {
     lv_obj_t    *label;
     lv_obj_t    *detail;
     lv_obj_t    *extra;  /* switch track, pill row, list footer, digit of a key */
+    lv_obj_t    *letter; /* tile without an icon */
     uil_image_t *image;
 
     /* List position. */
     uint32_t first;
     uint32_t last_item;  /* had the focus */
-    uint32_t rows;       /* shown at a time, 0 before the first layout */
+    uint32_t rows;       /* items shown at a time, 0 before the first layout */
+    uint32_t cols;       /* tiles beside each other */
     uint32_t asked_first, asked_rows, asked_count;
     bool     ask;        /* request not delivered yet */
 } node_t;
@@ -79,6 +83,7 @@ struct cart_ui_lvgl {
     cart_refresh_hint_t hint;
 
     int32_t row_h, pad, footer_h, line; /* line: borders */
+    int32_t glyph, tile; /* sides of an icon and of the tile around it */
     bool    compact, keys;
     focus_t focus;
     focus_t below; /* of the screen, while a sheet is in front */
@@ -149,9 +154,11 @@ static size_t node_cost(const node_t *n)
         [CART_UI_LIST_VIEW] = 1300u, [CART_UI_KEY_BAR] = 500u, [CART_UI_STEP_ROW] = 1700u,
         [CART_UI_VISUAL] = 600u
     };
-    const size_t own = n->in_bar ? 1300u : base[n->kind];
+    const size_t own = n->in_bar ? 1300u : n->tile ? 2400u : base[n->kind];
     return own + n->text_len[0] + n->text_len[1] + n->text_len[2] + 650u * (size_t)n->pills;
 }
+
+static uint32_t items_in(const tree_t *t, const node_t *list);
 
 /* ---- Widgets ---- */
 
@@ -255,10 +262,89 @@ static void make_soft_key(const cart_ui_lvgl_t *ui, node_t *n, uint32_t nth)
 
 static void draw_visual(lv_event_t *e) { ((cart_ui_lvgl_t *)lv_event_get_user_data(e))->stale = true; }
 
+/* The node a widget belongs to. Nodes move in memory, widgets do not. */
+static const node_t *node_of(const cart_ui_lvgl_t *ui, lv_event_t *e)
+{
+    const uint32_t i = find(&ui->tree, (uint32_t)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e)));
+    return i != NO_NODE ? &ui->tree.node[i] : NULL;
+}
+
+/* One dot for each page of tiles, the one in front filled. */
+static void draw_dots(lv_event_t *e)
+{
+    const cart_ui_lvgl_t *ui = (const cart_ui_lvgl_t *)lv_event_get_user_data(e);
+    const node_t *n = node_of(ui, e);
+    if (!n || n->rows == 0u) return;
+    const uint32_t total = items_in(&ui->tree, n);
+    const int32_t pages = (int32_t)((total + n->rows - 1u) / n->rows);
+    lv_area_t at;
+    lv_obj_get_coords(lv_event_get_target_obj(e), &at);
+    const int32_t side = ui->compact ? 4 : ui->pad * 2 / 3, step = side * 2;
+    const int32_t width = pages * step - side;
+    if (pages < 2 || width > lv_area_get_width(&at)) return;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.radius = LV_RADIUS_CIRCLE;
+    d.border_width = ui->compact ? 1 : 2;
+    d.border_color = BLACK;
+    const int32_t x = (at.x1 + at.x2 + 1 - width) / 2, y = (at.y1 + at.y2 + 1 - side) / 2;
+    for (int32_t i = 0; i < pages; ++i) {
+        d.bg_color = i == (int32_t)(n->first / n->rows) ? BLACK : WHITE;
+        const lv_area_t dot = {x + i * step, y, x + i * step + side - 1, y + side - 1};
+        lv_draw_rect(lv_event_get_layer(e), &d, &dot);
+    }
+}
+
+static void draw_icon(lv_event_t *e)
+{
+    const cart_ui_lvgl_t *ui = (const cart_ui_lvgl_t *)lv_event_get_user_data(e);
+    const node_t *n = node_of(ui, e);
+    if (!n || !n->image) return;
+    lv_area_t at;
+    lv_obj_get_coords(lv_event_get_target_obj(e), &at);
+    lv_area_move(&at, (ui->tile - ui->glyph) / 2, (ui->tile - ui->glyph) / 2);
+    uil_image_draw(n->image, lv_event_get_layer(e), &at);
+}
+
+/* A framed square with the icon, the name below. settle_list() gives it its place. */
+static void make_tile(cart_ui_lvgl_t *ui, node_t *n)
+{
+    lv_obj_add_flag(n->obj, LV_OBJ_FLAG_CLICKABLE);
+    n->extra = box(n->obj, n->id);
+    lv_obj_set_size(n->extra, ui->tile, ui->tile);
+    lv_obj_set_style_radius(n->extra, ui->tile * 9 / 40, 0);
+    border(n->extra, ui->line, LV_BORDER_SIDE_FULL);
+    lv_obj_set_align(n->extra, LV_ALIGN_TOP_MID);
+    n->image = (uil_image_t *)lv_malloc(sizeof(*n->image));
+    LV_ASSERT_MALLOC(n->image);
+    uil_image_set(n->image, NULL);
+    lv_obj_add_event_cb(n->extra, draw_icon, LV_EVENT_DRAW_MAIN, ui);
+    n->letter = label(ui, n->extra, FONT_TITLE);
+    lv_obj_set_width(n->letter, LV_SIZE_CONTENT);
+    lv_obj_center(n->letter);
+    n->label = label(ui, n->obj, FONT_CAPTION);
+    lv_label_set_long_mode(n->label, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(n->label, ui->font[FONT_CAPTION].lv.line_height);
+    lv_obj_set_style_text_align(n->label, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+static void paint_tile(const node_t *n, bool lit, bool up)
+{
+    fill(n->extra, lit ? BLACK : WHITE);
+    lv_obj_set_style_text_color(n->letter, lit ? WHITE : up ? BLACK : DIM, 0);
+    lv_obj_set_style_text_color(n->label, up ? BLACK : DIM, 0);
+    if (n->image->reversed != lit) lv_obj_invalidate(n->extra);
+    n->image->reversed = lit;
+}
+
 /* Colours of texts and of the focus, which is in reverse. */
 static void paint(const cart_ui_lvgl_t *ui, const node_t *n)
 {
     const bool focused = ui->focus.node == n->id, up = all_up(&ui->tree, n, true);
+    if (n->tile) {
+        paint_tile(n, focused, up);
+        return;
+    }
     if (n->label && n->kind != CART_UI_SCREEN) {
         lv_obj_set_style_text_color(n->label, !up ? DIM : focused ? WHITE : BLACK, 0);
     }
@@ -353,9 +439,13 @@ static void build(cart_ui_lvgl_t *ui, node_t *n, const node_t *parent)
         lv_obj_set_style_max_width(n->obj, LV_PCT(100), 0);
         break;
     case CART_UI_ROW_BTN:
-        n->obj = flex(at, n->id, LV_FLEX_FLOW_ROW);
+        n->obj = n->tile ? box(at, n->id) : flex(at, n->id, LV_FLEX_FLOW_ROW);
         if (n->in_bar) {
             make_soft_key(ui, n, (uint32_t)lv_obj_get_index(n->obj));
+            break;
+        }
+        if (n->tile) {
+            make_tile(ui, n);
             break;
         }
         row_texts(ui, n);
@@ -520,6 +610,35 @@ static void set_surface(node_t *n, const cart_surface_desc_t *s)
     lv_obj_invalidate(n->obj);
 }
 
+/* Without an icon the first letter of the name stands there. */
+static void show_letter(const node_t *n)
+{
+    const char *name = lv_label_get_text(n->label);
+    char first[5] = {0};
+    for (size_t i = 0u; i < 4u && name[i] != '\0' && (i == 0u || ((uint8_t)name[i] & 0xC0u) == 0x80u); ++i) {
+        first[i] = name[i];
+    }
+    lv_label_set_text(n->letter, n->image->icon.pixels ? "" : first);
+}
+
+static void set_icon(const cart_ui_lvgl_t *ui, const node_t *n, const cart_ui_cmd_t *c)
+{
+    char id[CART_APP_ID_MAX];
+    cart_icon_t icon = {0};
+    bool found = false;
+    if (c->text_len != 0u && c->text_len < sizeof(id) && ui->cfg.icons.find) {
+        memcpy(id, c->text, c->text_len);
+        id[c->text_len] = '\0';
+        found = ui->cfg.icons.find(ui->cfg.icons.ctx, id, &icon) && icon.pixels &&
+                (icon.side == CART_ICON_SIDE || icon.side == CART_ICON_SIDE / 2u);
+    }
+    const bool lit = n->image->reversed;
+    uil_image_set_icon(n->image, found ? &icon : NULL, (uint32_t)ui->glyph);
+    n->image->reversed = lit;
+    show_letter(n);
+    lv_obj_invalidate(n->extra);
+}
+
 /* ---- Commands. live = false tries them on a copy, which holds no widget. ---- */
 
 static cart_err_t parent_of(const tree_t *t, uint32_t parent)
@@ -547,6 +666,7 @@ static cart_err_t create(cart_ui_lvgl_t *ui, tree_t *t, const cart_ui_cmd_t *c, 
     };
     const uint32_t p = find(t, n->parent);
     n->in_bar = c->kind == CART_UI_ROW_BTN && p != NO_NODE && t->node[p].kind == CART_UI_KEY_BAR;
+    n->tile = c->kind == CART_UI_ROW_BTN && p != NO_NODE && t->node[p].tiles;
     t->estimate += node_cost(n);
     if (live) {
         build(ui, n, p != NO_NODE ? &t->node[p] : NULL);
@@ -566,7 +686,13 @@ static void show_value(const cart_ui_lvgl_t *ui, node_t *n, const cart_ui_cmd_t 
 {
     static const uint8_t style_font[] = {FONT_BODY, FONT_TITLE, FONT_CAPTION};
     switch (c->prop) {
-    case CART_UI_PROP_TEXT:    set_text(n, n->label, c); break;
+    case CART_UI_PROP_TEXT:
+        set_text(n, n->label, c);
+        if (n->tile) show_letter(n);
+        break;
+    case CART_UI_PROP_ICON:
+        if (n->tile) set_icon(ui, n, c);
+        break;
     case CART_UI_PROP_DETAIL:
         if (n->detail) set_text(n, n->detail, c);
         break;
@@ -583,7 +709,15 @@ static void show_value(const cart_ui_lvgl_t *ui, node_t *n, const cart_ui_cmd_t 
         }
         break;
     case CART_UI_PROP_ALIGN:   set_align(n, c->value); break;
-    case CART_UI_PROP_STYLE:   lv_obj_set_style_text_font(n->obj, &ui->font[style_font[c->value]].lv, 0); break;
+    case CART_UI_PROP_STYLE:
+        if (n->kind == CART_UI_LIST_VIEW) {
+            if (c->value == 0u) break;
+            lv_obj_set_height(n->extra, ui->compact ? 8 : ui->footer_h);
+            lv_obj_set_user_data(n->extra, (void *)(uintptr_t)n->id);
+            lv_obj_add_event_cb(n->extra, draw_dots, LV_EVENT_DRAW_MAIN, (void *)(uintptr_t)ui);
+            break;
+        }
+        lv_obj_set_style_text_font(n->obj, &ui->font[style_font[c->value]].lv, 0); break;
     default:                   break; /* settle() takes care of it */
     }
 }
@@ -598,6 +732,14 @@ static cart_err_t set_prop(cart_ui_lvgl_t *ui, tree_t *t, const cart_ui_cmd_t *c
         const uint32_t p = find(t, n->parent);
         const uint32_t parent_kind = p != NO_NODE ? t->node[p].kind : 0u;
         if (!cart_ui_node_value_ok(n->kind, parent_kind, c->prop, c->value)) return CART_ERR_INVALID;
+    }
+    if (c->prop == CART_UI_PROP_STYLE && n->kind == CART_UI_LIST_VIEW) {
+        for (uint32_t k = 0u; k < t->count; ++k) {
+            if (t->node[k].parent == n->id) return CART_ERR_INVALID; /* rows are made for the one or the other */
+        }
+        if (n->tiles && c->value == 0u) return CART_ERR_INVALID;
+        if (n->tiles) return CART_OK;
+        n->tiles = c->value != 0u;
     }
     t->estimate -= node_cost(n);
     switch (c->prop) {
@@ -739,12 +881,38 @@ static uint32_t items_in(const tree_t *t, const node_t *list)
     return n;
 }
 
+/* How many tiles there is room for, and where each one goes. */
+static uint32_t count_tiles(const cart_ui_lvgl_t *ui, node_t *list)
+{
+    const int32_t width = lv_obj_get_width(list->body), height = lv_obj_get_height(list->body);
+    const int32_t gap = ui->compact ? ui->pad / 2 : ui->pad * 2;
+    const int32_t each = ui->tile + ui->pad / 2 + ui->font[FONT_CAPTION].lv.line_height + gap;
+    const int32_t cols = LV_MAX(width / (ui->tile * 5 / 4), 1), lines = LV_MAX(height / each, 1);
+    list->cols = (uint32_t)cols;
+    return (uint32_t)(cols * lines);
+}
+
+static void place_tile(const cart_ui_lvgl_t *ui, const node_t *list, const node_t *n, uint32_t nth, uint32_t total)
+{
+    const int32_t cols = (int32_t)list->cols, lines = LV_MAX((int32_t)list->rows / cols, 1);
+    const int32_t w = lv_obj_get_width(list->body) / cols, h = lv_obj_get_height(list->body) / lines;
+    /* A few on a single line stand in the middle. */
+    const int32_t from = lines == 1 && total < list->cols ? (cols - (int32_t)total) * w / 2 : 0;
+    const int32_t name = ui->font[FONT_CAPTION].lv.line_height, gap = ui->pad / 2;
+    const int32_t top = LV_MAX((h - ui->tile - gap - name) / 2, 0);
+    lv_obj_set_pos(n->obj, from + (int32_t)nth % cols * w, (int32_t)nth / cols * h);
+    lv_obj_set_size(n->obj, w, h);
+    lv_obj_set_y(n->extra, top);
+    lv_obj_set_y(n->label, top + ui->tile + gap);
+}
+
 static void settle_list(cart_ui_lvgl_t *ui, node_t *list)
 {
     tree_t *t = &ui->tree;
     const int32_t height = lv_obj_get_height(list->body);
-    uint32_t rows = height > ui->row_h ? (uint32_t)(height / ui->row_h) : 1u;
+    uint32_t rows = list->tiles ? count_tiles(ui, list) : height > ui->row_h ? (uint32_t)(height / ui->row_h) : 1u;
     if (list->page_size != 0u && rows > list->page_size) rows = list->page_size;
+    if (list->tiles && rows > list->cols) rows -= rows % list->cols; /* whole lines */
     const uint32_t total = items_in(t, list);
     if (rows != list->rows) list->first -= list->first % rows; /* keep the top item on the page */
     list->rows = rows;
@@ -757,10 +925,16 @@ static void settle_list(cart_ui_lvgl_t *ui, node_t *list)
         const bool shown = row->visible && item >= list->first && item - list->first < rows && item < total;
         set_hidden(row->obj, !shown);
         if (!shown) continue;
+        if (row->tile) {
+            place_tile(ui, list, row, item - list->first, total);
+            continue;
+        }
         lv_obj_set_pos(row->obj, 0, (int32_t)(item - list->first) * ui->row_h);
         lv_obj_set_size(row->obj, LV_PCT(100), ui->row_h);
     }
-    if (total > rows && !ui->compact) {
+    if (list->tiles) {
+        lv_obj_invalidate(list->extra);
+    } else if (total > rows && !ui->compact) {
         lv_label_set_text_fmt(list->extra, "%" LV_PRIu32 " / %" LV_PRIu32, list->first / rows + 1u,
                               (total - 1u) / rows + 1u);
     } else {
@@ -1084,6 +1258,11 @@ static void mark_pressed(const cart_ui_lvgl_t *ui, const node_t *n, bool on)
         lv_obj_set_style_bg_color(n->obj, on ? DIM : FAINT, 0);
         return;
     }
+    if (n->tile) {
+        if (on) paint_tile(n, true, true);
+        else paint(ui, n);
+        return;
+    }
     lv_obj_set_style_bg_color(n->obj, FAINT, 0);
     lv_obj_set_style_bg_opa(n->obj, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     if (!on) paint(ui, n);
@@ -1297,11 +1476,27 @@ static const node_t *neighbour(cart_ui_lvgl_t *ui, const node_t *from, uint32_t 
     return best;
 }
 
+/* To the sides by one, on over the end of a line. Down from above an unfinished
+ * line goes to its last tile. */
+static bool move_in_tiles(cart_ui_lvgl_t *ui, node_t *list, uint32_t key, uint32_t total)
+{
+    uint32_t *item = &ui->focus.item;
+    const uint32_t cols = list->cols != 0u ? list->cols : 1u, line = *item / cols;
+    if (key == CART_KEY_LEFT && *item != 0u) --*item;
+    else if (key == CART_KEY_RIGHT && *item + 1u < total) ++*item;
+    else if (key == CART_KEY_UP && line != 0u) *item -= cols;
+    else if (key == CART_KEY_DOWN && line < (total - 1u) / cols) *item = LV_MIN(*item + cols, total - 1u);
+    else return false;
+    list->first = *item / list->rows * list->rows;
+    return true;
+}
+
 /* Up and down by one item, to the sides by a page. False at the end. */
 static bool move_in_list(cart_ui_lvgl_t *ui, node_t *list, uint32_t key)
 {
     const uint32_t total = items_in(&ui->tree, list), rows = list->rows != 0u ? list->rows : 1u;
     uint32_t *item = &ui->focus.item;
+    if (list->tiles && list->rows != 0u && total != 0u) return move_in_tiles(ui, list, key, total);
     switch (key) {
     case CART_KEY_UP:
         if (*item == 0u) return false;
@@ -1359,20 +1554,35 @@ bool cart_ui_lvgl_key(cart_ui_lvgl_t *ui, uint32_t key)
     return true;
 }
 
+static const node_t *key_bar(const tree_t *t, uint32_t layer)
+{
+    for (uint32_t i = 0u; i < t->count; ++i) {
+        const node_t *n = &t->node[i];
+        if (n->kind == CART_UI_KEY_BAR && all_up(t, n, false) && in_layer(t, n, layer)) return n;
+    }
+    return NULL;
+}
+
+static bool moves_focus(uint32_t key)
+{
+    return key == CART_KEY_UP || key == CART_KEY_DOWN || key == CART_KEY_LEFT || key == CART_KEY_RIGHT ||
+           key == CART_KEY_SELECT;
+}
+
 bool cart_ui_lvgl_soft_key(cart_ui_lvgl_t *ui, uint32_t nth)
 {
     if (ui->notice) return false;
-    tree_t *t = &ui->tree;
+    const tree_t *t = &ui->tree;
     const uint32_t front = front_sheet(t);
-    const node_t *bar = NULL;
-    for (uint32_t i = 0u; i < t->count && !bar; ++i) {
-        const node_t *n = &t->node[i];
-        if (n->kind == CART_UI_KEY_BAR && all_up(t, n, false) && in_layer(t, n, front)) bar = n;
-    }
+    const node_t *bar = key_bar(t, front);
+    /* A card without a bar of its own is worked by the arrows of the one below. */
+    const bool below = !bar && front != 0u;
+    if (below) bar = key_bar(t, 0u);
     if (!bar) return false;
     for (uint32_t i = 0u; i < t->count; ++i) {
         const node_t *n = &t->node[i];
         if (n->parent != bar->id || n->kind != CART_UI_ROW_BTN || nth-- != 0u) continue;
+        if (below && !moves_focus(n->key)) return false;
         if (n->text_len[0] != 0u && all_up(t, n, false) && all_up(t, n, true)) press_button(ui, n);
         break;
     }
@@ -1602,6 +1812,8 @@ cart_err_t cart_ui_lvgl_create(const cart_ui_lvgl_cfg_t *cfg, cart_ui_lvgl_t **o
     ui->row_h = ui->compact ? line : line + small + ui->pad;
     ui->footer_h = ui->compact ? 0 : small + ui->pad / 2;
     ui->line = ui->compact ? 1 : 2;
+    ui->glyph = (int32_t)(ui->compact ? CART_ICON_SIDE / 2u : CART_ICON_SIDE);
+    ui->tile = ui->glyph * 4 / 3;
     tick_sys = cfg->sys;
     uil_mem_begin(&cfg->sys);
     if (!start_lvgl(ui)) {

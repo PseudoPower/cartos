@@ -42,9 +42,29 @@ cart_err_t cart_source_add_file(cart_source_t *src, cart_loader_t *loader, const
     if (cart_source_manifest(src, e->manifest.id, NULL)) return CART_ERR_BUSY;
     memcpy(e->uri, uri, strlen(uri) + 1u);
     e->listed = listed;
+    /* A file with a broken icon still runs. */
+    const size_t bytes = (size_t)src->icon_side * src->icon_side / 2u;
+    e->has_icon = src->icons && cart_loader_read_icon(loader, uri, src->icon_side, src->icons + src->count * bytes) == CART_OK;
     ++src->count;
     return CART_OK;
 }
+
+static bool find_icon(void *ctx, const char *id, cart_icon_t *out)
+{
+    const cart_source_t *src = (const cart_source_t *)ctx;
+    const cart_static_app_t *a = cart_registry_find(src->builtin, id);
+    if (a) {
+        *out = (cart_icon_t){a->icon, CART_ICON_SIDE};
+        return a->icon != NULL;
+    }
+    const cart_ext_app_t *e = external(src, id);
+    if (!e || !e->has_icon) return false;
+    const size_t bytes = (size_t)src->icon_side * src->icon_side / 2u;
+    *out = (cart_icon_t){src->icons + (size_t)(e - src->ext) * bytes, src->icon_side};
+    return true;
+}
+
+cart_icons_t cart_source_icons(cart_source_t *src) { return (cart_icons_t){src, find_icon}; }
 
 cart_err_t cart_source_find_location(void *ctx, const char *id, cart_location_t *out)
 {

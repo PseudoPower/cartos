@@ -13,6 +13,7 @@
  * With CART_UI_CAP_KEYS in the panel's capabilities one control has the focus,
  * shown in reverse, and keys move and press it. */
 #include "cart_font.h"
+#include "cart_icon.h"
 #include "cart_panel.h"
 #include "cart_listen.h"
 #include "cart_ui_v1.h"
@@ -32,6 +33,7 @@ typedef struct {
     const lv_font_t *fallback; /* for what font lacks, NULL = LVGL's 16 px one */
     uint32_t       app_bytes;  /* charged per application, 0 = CART_UI_LVGL_APP_BYTES */
     cart_listen_t   listen;      /* for CART_UI_VISUAL, read = NULL: none. Adds CART_UI_CAP_VISUAL */
+    cart_icons_t   icons;      /* of applications, for tiles; find = NULL: none */
     uint8_t        first_soft_key; /* printed on the key below the first button of a key bar, 0 = no such keys */
 } cart_ui_lvgl_cfg_t;
 
@@ -52,12 +54,13 @@ void cart_ui_lvgl_pointer(cart_ui_lvgl_t *ui, int32_t x, int32_t y, bool pressed
 bool cart_ui_lvgl_turn(cart_ui_lvgl_t *ui, int dir);
 
 /* CART_KEY_UP, DOWN, LEFT, RIGHT and SELECT go to the focus: a list moves by one
- * item up and down and by a page to the sides. False if they are not for it: no
- * CART_UI_CAP_KEYS, a canvas in front or nothing to press. */
+ * item up and down and by a page to the sides, tiles in all four directions.
+ * False if they are not for it: no CART_UI_CAP_KEYS, a canvas in front or nothing
+ * to press. */
 bool cart_ui_lvgl_key(cart_ui_lvgl_t *ui, uint32_t key);
 
-/* The key below the nth button of the key bar in front, from 0. False if there is
- * no bar. */
+/* The key below the nth button of the key bar in front, from 0. Of a bar
+ * below a card only those for the focus work. False if there is none. */
 bool cart_ui_lvgl_soft_key(cart_ui_lvgl_t *ui, uint32_t nth);
 
 /* The screen is dark: nothing is drawn until it is on again. */

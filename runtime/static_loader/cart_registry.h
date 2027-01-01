@@ -12,6 +12,7 @@ typedef struct {
     const cart_manifest_t         *manifest;
     const cart_app_entry_t *entry;
     bool                           listed;   /* visible through catalog.v1 */
+    const uint8_t                 *icon;     /* CART_ICON_BYTES as in cart_icon.h, NULL = none */
 } cart_static_app_t;
 
 typedef struct {

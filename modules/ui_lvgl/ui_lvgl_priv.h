@@ -8,8 +8,10 @@
 
 /* ---- uil_surface.c: an image source that reads raw rows while drawing ---- */
 typedef struct {
-    lv_image_header_t          header; /* first, LVGL looks at it */
+    lv_image_dsc_t             lv; /* first. LVGL takes it for one of its own images and insists on data */
     const cart_surface_desc_t *surface;
+    cart_icon_t                icon;     /* instead of a surface, shown at lv.header.w */
+    bool                       reversed; /* icon: white on black */
 } uil_image_t;
 
 #define UIL_CHUNK_ROWS 16
@@ -23,6 +25,8 @@ typedef struct {
 
 bool uil_surfaces_init(uil_surfaces_t *s, uint8_t *rows, size_t bytes);
 void uil_image_set(uil_image_t *img, const cart_surface_desc_t *surface);
+/* side: CART_ICON_SIDE or half of it, whatever the icon has. */
+void uil_image_set_icon(uil_image_t *img, const cart_icon_t *icon, uint32_t side);
 void uil_image_draw(const uil_image_t *img, lv_layer_t *layer, const lv_area_t *at);
 
 /* ---- uil_font.c: lv_font_t over the shared font ---- */

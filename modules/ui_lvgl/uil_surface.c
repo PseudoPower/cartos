@@ -33,11 +33,36 @@ static void row_to_grey(const cart_surface_desc_t *s, uint32_t y, uint32_t x0, u
     }
 }
 
+static uint32_t icon_pixel(const cart_icon_t *icon, uint32_t x, uint32_t y)
+{
+    const uint32_t two = icon->pixels[(y * icon->side + x) / 2u];
+    return x % 2u ? two & 15u : two >> 4;
+}
+
+/* One for one, one from four, or four from one. */
+static void icon_row(const uil_image_t *img, uint32_t y, uint32_t x0, uint32_t n, uint8_t *out)
+{
+    const cart_icon_t *icon = &img->icon;
+    const uint32_t side = img->lv.header.w;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const uint32_t x = x0 + i;
+        uint32_t grey;
+        if (icon->side > side) {
+            grey = (icon_pixel(icon, 2u * x, 2u * y) + icon_pixel(icon, 2u * x + 1u, 2u * y) +
+                    icon_pixel(icon, 2u * x, 2u * y + 1u) + icon_pixel(icon, 2u * x + 1u, 2u * y + 1u)) * 17u / 4u;
+        } else {
+            const uint32_t by = side / icon->side;
+            grey = icon_pixel(icon, x / by, y / by) * 17u;
+        }
+        out[i] = (uint8_t)(img->reversed ? 255u - grey : grey);
+    }
+}
+
 static const uil_image_t *ours(const lv_image_decoder_dsc_t *dsc)
 {
     if (dsc->src_type != LV_IMAGE_SRC_VARIABLE) return NULL;
     const uil_image_t *img = (const uil_image_t *)dsc->src;
-    return (img->header.flags & LV_IMAGE_FLAGS_USER1) != 0u && img->surface ? img : NULL;
+    return (img->lv.header.flags & LV_IMAGE_FLAGS_USER1) != 0u && (img->surface || img->icon.pixels) ? img : NULL;
 }
 
 static lv_result_t info(lv_image_decoder_t *d, lv_image_decoder_dsc_t *dsc, lv_image_header_t *out)
@@ -45,7 +70,7 @@ static lv_result_t info(lv_image_decoder_t *d, lv_image_decoder_dsc_t *dsc, lv_i
     (void)d;
     const uil_image_t *img = ours(dsc);
     if (!img) return LV_RESULT_INVALID;
-    *out = img->header;
+    *out = img->lv.header;
     return LV_RESULT_OK;
 }
 
@@ -67,7 +92,8 @@ static lv_result_t area(lv_image_decoder_t *d, lv_image_decoder_dsc_t *dsc, cons
     const int32_t left = full->y2 - from + 1;
     const int32_t h = left < UIL_CHUNK_ROWS ? left : UIL_CHUNK_ROWS;
     for (int32_t i = 0; i < h; ++i) {
-        row_to_grey(img->surface, (uint32_t)(from + i), (uint32_t)full->x1, (uint32_t)w, s->rows + i * w);
+        if (img->surface) row_to_grey(img->surface, (uint32_t)(from + i), (uint32_t)full->x1, (uint32_t)w, s->rows + i * w);
+        else icon_row(img, (uint32_t)(from + i), (uint32_t)full->x1, (uint32_t)w, s->rows + i * w);
     }
     *done = (lv_area_t){.x1 = full->x1, .y1 = from, .x2 = full->x2, .y2 = from + h - 1};
     if (lv_draw_buf_init(&s->chunk, (uint32_t)w, (uint32_t)h, LV_COLOR_FORMAT_L8, (uint32_t)w, s->rows,
@@ -95,19 +121,28 @@ void uil_image_set(uil_image_t *img, const cart_surface_desc_t *surface)
 {
     *img = (uil_image_t){.surface = surface};
     if (!surface) return;
-    img->header = (lv_image_header_t){
+    img->lv.header = (lv_image_header_t){
         .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_L8, .flags = LV_IMAGE_FLAGS_USER1,
         .w = surface->width, .h = surface->height, .stride = surface->width
     };
+    img->lv.data = (const uint8_t *)img; /* never read: rows come from area() */
+}
+
+void uil_image_set_icon(uil_image_t *img, const cart_icon_t *icon, uint32_t side)
+{
+    const cart_surface_desc_t like = {.width = (uint16_t)side, .height = (uint16_t)side};
+    uil_image_set(img, icon ? &like : NULL);
+    img->surface = NULL;
+    if (icon) img->icon = *icon;
 }
 
 void uil_image_draw(const uil_image_t *img, lv_layer_t *layer, const lv_area_t *at)
 {
-    if (!img->surface) return;
+    if (!img->surface && !img->icon.pixels) return;
     lv_draw_image_dsc_t d;
     lv_draw_image_dsc_init(&d);
     d.src = img;
-    const lv_area_t box = {.x1 = at->x1, .y1 = at->y1, .x2 = at->x1 + img->surface->width - 1,
-                           .y2 = at->y1 + img->surface->height - 1};
+    const lv_area_t box = {.x1 = at->x1, .y1 = at->y1, .x2 = at->x1 + img->lv.header.w - 1,
+                           .y2 = at->y1 + img->lv.header.h - 1};
     lv_draw_image(layer, &d, &box);
 }

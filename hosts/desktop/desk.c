@@ -214,7 +214,8 @@ static bool create_modules(desk_t *d)
     const cart_ui_lvgl_cfg_t ui = {
         .sys = sys_of(d, DESK_SYS_HOST), .panel = cart_soft_panel_interface(&d->panel, c->dpi, caps), .font = d->font,
         .fallback = c->player ? &cart_pixel_12 : NULL, .app_bytes = c->player ? ui_bytes(&cart_profile_player) : 0u,
-        .listen = c->player ? c->listen : (cart_listen_t){0}, .first_soft_key = c->player ? '3' : 0u
+        .listen = c->player ? c->listen : (cart_listen_t){0}, .first_soft_key = c->player ? '3' : 0u,
+        .icons = cart_source_icons(&d->source)
     };
     err = cart_ui_lvgl_create(&ui, &d->ui);
     if (err != CART_OK) return complain("cannot start the interface", err);
@@ -264,6 +265,9 @@ static bool mount_carts(desk_t *d, cart_host_cfg_t *cfg)
     cart_ext_app_t *ext = (cart_ext_app_t *)sys_alloc(cfg->sys.ctx, cap * sizeof(*ext));
     if (!ext) return complain("cartridge directory", CART_ERR_NOMEM);
     cart_source_init(&d->source, c->single_cart ? NULL : c->apps, ext, cap);
+    d->source.icon_side = (uint16_t)(c->player ? CART_ICON_SIDE / 2u : CART_ICON_SIDE);
+    d->source.icons = (uint8_t *)sys_alloc(cfg->sys.ctx, (size_t)cap * d->source.icon_side * d->source.icon_side / 2u);
+    if (!d->source.icons) return complain("icons", CART_ERR_NOMEM);
     const cart_loader_cfg_t lc = {
         .sys = cfg->sys, .files = cart_posix_files_interface(&d->cart_files),
         .isa_flags = cart_rv32vm_isa_flags(), .find = cart_source_find_location, .find_ctx = &d->source
@@ -430,6 +434,7 @@ bool desk_destroy(desk_t *d)
 #if CARTOS_WITH_VM
     cart_posix_files_deinit(&d->cart_files);
     sys_free(&d->sys[DESK_SYS_HOST], d->source.ext);
+    sys_free(&d->sys[DESK_SYS_HOST], d->source.icons);
 #endif
     if (d->files.root >= 0) cart_posix_files_deinit(&d->files);
     for (uint32_t i = 0u; i < DESK_SYS_COUNT; ++i) {

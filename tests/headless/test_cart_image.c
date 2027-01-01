@@ -600,6 +600,56 @@ static void test_pair(void)
     assert(p.begin_inspect(p.ctx, "both", 1u) == CART_ERR_IO && f[1].live == 0u);
 }
 
+/* The icon is read on request, through a small buffer, and never for a start. */
+static void test_icon(void)
+{
+    static uint8_t pixels[CART_ICON_BYTES], out[CART_ICON_BYTES], half[CART_ICON_BYTES / 4u];
+    for (uint32_t i = 0u; i < sizeof(pixels); ++i) pixels[i] = (uint8_t)(i * 7u);
+    /* One pixel of half the size: 15, 0 over 1, 2 makes 4.5, rounded up. */
+    pixels[0] = 0xF0u;
+    pixels[CART_ICON_SIDE / 2u] = 0x12u;
+    cart_build_section_t s[] = {
+        {1u, 0u, manifest, manifest_len}, {2u, 0u, code, 64u}, {4u, 0u, pixels, sizeof(pixels)}
+    };
+    const uint32_t old = good_len;
+    insert();
+    assert(cart_loader_read_icon(&loader, "app.cart", CART_ICON_SIDE, out) == CART_ERR_INVALID); /* 5 bytes */
+    good_len = cart_build(disk.bytes, sizeof(disk.bytes), s, 3u);
+    disk.size = good_len;
+    assert(cart_loader_read_icon(&loader, "app.cart", CART_ICON_SIDE, out) == CART_OK);
+    assert(memcmp(out, pixels, sizeof(out)) == 0 && disk.largest <= 512u);
+    assert(cart_loader_read_icon(&loader, "app.cart", CART_ICON_SIDE / 2u, half) == CART_OK);
+    assert(half[0] >> 4 == 5u);
+    assert(cart_loader_read_icon(&loader, "app.cart", 32u, half) == CART_ERR_INVALID);
+    assert(cart_loader_read_icon(&loader, "gone.cart", CART_ICON_SIDE, out) == CART_ERR_NOT_FOUND);
+
+    static cart_ext_app_t ext;
+    static uint8_t kept[CART_ICON_BYTES / 4u];
+    cart_source_t src;
+    cart_icon_t icon;
+    for (uint32_t broken = 0u; broken < 2u; ++broken) { /* a broken icon is none, the rest goes on */
+        cart_source_init(&src, NULL, &ext, 1u);
+        src.icons = kept;
+        src.icon_side = CART_ICON_SIDE / 2u;
+        if (broken) disk.bytes[good_len - 1u] ^= 1u;
+        assert(cart_source_add_file(&src, &loader, "app.cart", true) == CART_OK && src.count == 1u);
+        const cart_icons_t icons = cart_source_icons(&src);
+        assert(icons.find(icons.ctx, src.ext[0].manifest.id, &icon) == !broken);
+        assert(!icons.find(icons.ctx, "nobody", &icon));
+        if (!broken) assert(icon.side == CART_ICON_SIDE / 2u && memcmp(icon.pixels, half, sizeof(half)) == 0);
+    }
+    s[2].len = 0u;
+    good_len = cart_build(disk.bytes, sizeof(disk.bytes), s, 2u);
+    disk.size = good_len;
+    assert(cart_loader_read_icon(&loader, "app.cart", CART_ICON_SIDE, out) == CART_ERR_NOT_FOUND);
+    for (uint32_t n = 1u; n < 3u; ++n) {
+        disk.fail_read = n;
+        assert(cart_loader_read_icon(&loader, "app.cart", CART_ICON_SIDE, out) != CART_OK);
+    }
+    assert(!disk.open && !disk.allocs && cart_loader_live(&loader) == 0u);
+    good_len = old;
+}
+
 static void test_scan_errors(void)
 {
     static cart_ext_app_t ext;
@@ -629,5 +679,6 @@ int main(void)
     test_manifest();
     test_loader();
     test_pair();
+    test_icon();
     return 0;
 }

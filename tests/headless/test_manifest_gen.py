@@ -4,9 +4,11 @@ import copy
 import io
 import json
 import pathlib
+import struct
 import sys
 import tempfile
 import unittest
+import zlib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
@@ -20,9 +22,11 @@ BASE = {
 }
 
 
-def run(source, *options, arch="native"):
+def run(source, *options, arch="native", icon=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
+        if icon is not None:
+            (root / "i.png").write_bytes(icon)
         (root / "m.json").write_bytes(source if isinstance(source, bytes) else source.encode())
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -31,6 +35,26 @@ def run(source, *options, arch="native"):
         text = manifest.read_text(encoding="utf-8") if manifest.exists() else ""
         files = sorted(p.name for p in (root / "out").glob("*")) if (root / "out").exists() else []
         return code, err.getvalue() if code else text, files
+
+
+def png(pixel, colour=0, side=96, filtered=0, depth=8, interlaced=0):
+    """pixel(x, y) gives the channels. Filter 0 to 4 as in the standard."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    n = len(pixel(0, 0))
+    raw, before = bytearray(), bytes(side * n)
+    for y in range(side):
+        row = bytes(v for x in range(side) for v in pixel(x, y))
+        raw.append(filtered)
+        for i, v in enumerate(row):
+            a, b, c = row[i - n] if i >= n else 0, before[i], before[i - n] if i >= n else 0
+            p = a + b - c
+            near = min((abs(p - a), 0, a), (abs(p - b), 1, b), (abs(p - c), 2, c))[2]
+            raw.append((v - (0, a, b, (a + b) // 2, near)[filtered]) & 255)
+        before = row
+    head = struct.pack(">IIBBBBB", side, side, depth, colour, 0, 0, interlaced)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"tEXt", b"x") +
+            chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b""))
 
 
 def changed(path, value):
@@ -88,6 +112,34 @@ class ManifestGen(unittest.TestCase):
         self.rejects(changed(["resources"], [1]), "resources: expected an object")
         for missing in (["id"], ["name"], ["runtime"], ["runtime", "abi"]):
             self.rejects(changed(missing, None), missing[-1])
+
+    def test_icon(self):
+        def grey(x, y):
+            return (x * 5 + y * 3) % 16 * 17
+        want = bytes(grey(x, y) // 17 << 4 | grey(x + 1, y) // 17 for y in range(96) for x in range(0, 96, 2))
+        for kind in range(5):
+            self.assertEqual(gen.icon(png(lambda x, y: (grey(x, y),), filtered=kind), "i"), want)
+            self.assertEqual(gen.icon(png(lambda x, y: (grey(x, y),) * 3 + (255,), 6, filtered=kind), "i"), want)
+        self.assertEqual(gen.icon(png(lambda x, y: (grey(x, y),) * 3, 2), "i"), want)
+        self.assertEqual(gen.icon(png(lambda x, y: (0, 255 - grey(x, y)), 4), "i"), want)  # transparent is white
+        self.assertEqual(gen.icon(png(lambda x, y: (0, 0, 0, 0), 6), "i"), b"\xff" * 4608)
+
+        source = changed(["icon"], "i.png")
+        good = png(lambda x, y: (0,))
+        code, text, _ = run(source, icon=good)
+        self.assertEqual(code, 0)
+        self.assertIn("const uint8_t m_icon[4608] = {", text)
+        self.assertNotIn("m_icon", run(json.dumps(BASE))[1])
+        for bad, why in ((png(lambda x, y: (0,), side=48), "48 x 48"), (b"GIF89a", "not a PNG"),
+                         (png(lambda x, y: (0,), 3), "palette"), (png(lambda x, y: (0,), interlaced=1), "interlacing"),
+                         (png(lambda x, y: (0,), depth=16), "8 bits"), (good[:60], "damaged"), (good[:20], "damaged"),
+                         (good[:-30] + bytes(30), "damaged")):
+            code, err, files = run(source, icon=bad)
+            self.assertEqual((code, files), (1, []))
+            self.assertIn(why, err)
+        self.assertEqual(run(source)[0], 1)  # not there
+        for name in ("../i.png", "/i.png", "", "a/b.png"):
+            self.rejects(changed(["icon"], name), "icon")
 
     def test_contradictions(self):
         self.rejects(changed(["optional"], {"ui.tree": 1}), "both required and optional")

@@ -28,11 +28,11 @@ static const cart_manifest_t m_needy = {
     .requires_svc = {{"ui.tree", 1u}, {"http", 1u}}
 };
 static const cart_static_app_t apps[] = {
-    {"launcher", "Desktop", &launcher_manifest, &app_desktop, false},
-    {"crash", "Crash", &m_crash, &app_crash, true},
-    {"quits", "Quits", &m_quits, &app_quits, true},
-    {"huge", "Huge", &m_huge, &app_huge, true},
-    {"needy", "Needy", &m_needy, &app_quits, true}
+    {"launcher", "Desktop", &launcher_manifest, &app_desktop, false, NULL},
+    {"crash", "Crash", &m_crash, &app_crash, true, NULL},
+    {"quits", "Quits", &m_quits, &app_quits, true, NULL},
+    {"huge", "Huge", &m_huge, &app_huge, true, NULL},
+    {"needy", "Needy", &m_needy, &app_quits, true, NULL}
 };
 static const cart_registry_t registry = {apps, 5u};
 
@@ -124,12 +124,11 @@ static void test_single(void)
 
 static void test_desktop(void)
 {
-    assert(replay("launcher", NULL, "app launcher\nsee Crash\nsee 缺少服务 http v1\n"
-                                    "tap Needy\napp launcher\nmiss 知道了\n"   /* disabled */
+    assert(replay("launcher", NULL, "app launcher\nsee Crash\nmiss 继续阅读\n"
+                                    "tap Needy\napp launcher\nsee 缺少服务 http v1\ntap 知道了\nmiss 知道了\n"
                                     "tap Quits\napp launcher\n"
                                     "tap Crash\napp launcher\n"
-                                    "tap Huge\napp launcher\n"
-                                    "tap 继续阅读\nsee 没有安装\ntap 知道了\nmiss 没有安装\n") == EXIT_FINE);
+                                    "tap Huge\napp launcher\n") == EXIT_FINE);
     assert(replay("crash", NULL, "stopped fallback\nsee 桌面无法运行\n") == EXIT_NO_DESKTOP);
     assert(replay("needy", NULL, "stopped fallback\n") == EXIT_NO_DESKTOP);
 }

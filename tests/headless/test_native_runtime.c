@@ -11,9 +11,9 @@ static const cart_manifest_t m_fb = {.id = "fallback", .abi_ver = 1u, .arch = CA
     .ram_bytes = 1024u, .req_count = 1u, .requires_svc = {{"probe", 1u}}};
 
 static const cart_static_app_t apps[] = {
-    {"home", "Home", &m_home, &app_script, true},
-    {"b", "B", &m_b, &app_script, true},
-    {"fallback", "Recovery", &m_fb, &app_script, false}
+    {"home", "Home", &m_home, &app_script, true, NULL},
+    {"b", "B", &m_b, &app_script, true, NULL},
+    {"fallback", "Recovery", &m_fb, &app_script, false, NULL}
 };
 static const cart_registry_t reg = {apps, 3u};
 

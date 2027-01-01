@@ -18,6 +18,7 @@ cartos_add_cart(weread
 cmake -S . -B build-cart -DCARTOS_BUILD_HEADLESS=ON -DCARTOS_WITH_VM=ON -DCARTOS_RISCV_CC=/path/to/riscv32-esp-elf-gcc
 ```
 
+- **图标**：清单里写 `"icon": "weread.png"`，文件与清单放在一起，96 × 96，每通道 8 位，白底黑色图形。
 - **清单中的 `ram_bytes` 要算上栈。** 它至少为栈、96 B 事件区和应用状态之和。填小了打包器会报错并给出所需值，省略则自动计算。
 - **可变数据放在应用状态里。** 打包器默认拒绝可写的全局变量，因为原生应用重新启动时不会重置它们。只以 `.cart` 发布的应用可以加 `ALLOW_DATA`。`state_bytes` 为 0 时，`on_event` 收到的 `state` 是空指针，与原生形态相同。
 - **`<string.h>` 只有 8 个函数**：`memcpy`、`memmove`、`memset`、`memcmp`、`memchr`、`strlen`、`strcmp`、`strncmp`。没有堆和 `printf`。

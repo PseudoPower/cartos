@@ -1,5 +1,5 @@
 {
-  "id": "starsand", "name": "星砂",
+  "id": "starsand", "name": "星砂", "icon": "starsand.png",
   "runtime": { "abi": 1, "ram_bytes": 98304 },
   "resources": { "host_memory_min_bytes": 270336, "host_memory_preferred_bytes": 270336 },
   "requires": { "ui.tree": 1, "timer": 1 }

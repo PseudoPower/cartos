@@ -12,7 +12,9 @@ import argparse
 import json
 import pathlib
 import re
+import struct
 import sys
+import zlib
 
 U16 = 0xFFFF
 U32 = 0xFFFFFFFF
@@ -20,11 +22,70 @@ APP_ID_MAX = 32    # CART_APP_ID_MAX, including NUL
 APP_NAME_MAX = 48  # CART_APP_NAME_MAX, including NUL
 SVC_NAME_MAX = 24  # CART_SVC_NAME_MAX, including NUL
 MAX_DEPS = 16      # CART_MANIFEST_MAX_REQ / _OPT
+ICON_SIDE = 96     # CART_ICON_SIDE
 ARCHES = {"native": "CART_ARCH_NATIVE", "rv32im": "CART_ARCH_RV32IM"}
 
 
 class ManifestError(Exception):
     pass
+
+
+def png_rows(raw, channels, stride):
+    """Undoes the filters of PNG, one row after the other."""
+    before = bytearray(stride)
+    for at in range(0, len(raw), stride + 1):
+        kind, row = raw[at], bytearray(raw[at + 1:at + 1 + stride])
+        for i in range(stride):
+            a = row[i - channels] if i >= channels else 0
+            b, c = before[i], before[i - channels] if i >= channels else 0
+            p = a + b - c
+            paeth = min((abs(p - a), 0, a), (abs(p - b), 1, b), (abs(p - c), 2, c))[2]
+            row[i] = (row[i] + (0, a, b, (a + b) // 2, paeth)[kind]) & 255
+        before = row
+        yield row
+
+
+def icon(raw, where):
+    """A PNG of 96 x 96 pixels as 16 greys, two pixels to a byte. What is
+    transparent turns white."""
+    try:
+        if raw[:8] != b"\x89PNG\r\n\x1a\n":
+            raise ManifestError(f"{where}: not a PNG file")
+        at, data, head = 8, b"", None
+        while at < len(raw):
+            size, kind = struct.unpack_from(">I4s", raw, at)
+            body = raw[at + 8:at + 8 + size]
+            if kind == b"IHDR":
+                head = struct.unpack(">IIBBBBB", body)
+            elif kind == b"IDAT":
+                data += body
+            at += 12 + size
+        width, height, depth, colour, _, _, interlaced = head
+        if (width, height) != (ICON_SIDE, ICON_SIDE):
+            raise ManifestError(f"{where}: {width} x {height} pixels, expected {ICON_SIDE} x {ICON_SIDE}")
+        channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(colour)
+        if depth != 8 or channels is None or interlaced:
+            raise ManifestError(f"{where}: save it with 8 bits per channel, without a palette or interlacing")
+        rows = list(png_rows(zlib.decompress(data), channels, width * channels))
+        out = bytearray()
+        for row in rows:
+            greys = []
+            for x in range(0, len(row), channels):
+                p = row[x:x + channels]
+                grey = p[0] if channels < 3 else (p[0] * 77 + p[1] * 150 + p[2] * 29 + 128) >> 8
+                alpha = p[-1] if channels in (2, 4) else 255
+                greys.append(((grey * alpha + 255 * (255 - alpha)) // 255 * 15 + 127) // 255)
+            out += bytes(a << 4 | b for a, b in zip(greys[::2], greys[1::2]))
+        if len(out) != ICON_SIDE * ICON_SIDE // 2:
+            raise ValueError("too few rows")
+        return bytes(out)
+    except (struct.error, IndexError, TypeError, ValueError, zlib.error) as exc:
+        raise ManifestError(f"{where}: damaged PNG file: {exc}") from None
+
+
+def read_icon(m, manifest_path):
+    """The icon named in the manifest, which lies beside it. None without one."""
+    return icon((manifest_path.parent / m["icon"]).read_bytes(), m["icon"]) if m["icon"] else None
 
 
 def unique_object(pairs):
@@ -104,7 +165,7 @@ def parse(source, arch, image_bytes):
         raise ManifestError(f"invalid JSON: {exc}") from None
     if not isinstance(root, dict):
         raise ManifestError("expected a JSON object")
-    known = {"id", "name", "version", "runtime", "resources", "requires", "optional"}
+    known = {"id", "name", "icon", "version", "runtime", "resources", "requires", "optional"}
     unknown = sorted(set(root) - known)
     if unknown:
         raise ManifestError(f"unknown field {unknown[0]!r}")
@@ -113,6 +174,7 @@ def parse(source, arch, image_bytes):
         "id": text(root.get("id"), "id", APP_ID_MAX, r"[A-Za-z0-9][A-Za-z0-9._-]*"),
         "name": text(root.get("name"), "name", APP_NAME_MAX),
     }
+    m["icon"] = text(root["icon"], "icon", 64, r"[A-Za-z0-9][A-Za-z0-9._-]*") if "icon" in root else ""
     m["version"] = text(root["version"], "version", 64) if "version" in root else ""
 
     runtime = section(root, "runtime", ("abi", "ram_bytes"), True)
@@ -151,13 +213,20 @@ def c_deps(field, deps):
     return f"    .{field} = {{\n{rows}    }},\n"
 
 
-def emit(m, symbol, header_name, origin):
+def c_bytes(symbol, data):
+    rows = "".join("    " + " ".join(f"{b}," for b in data[i:i + 24]) + "\n" for i in range(0, len(data), 24))
+    return f"\nconst uint8_t {symbol}_icon[{len(data)}] = {{\n{rows}}};\n"
+
+
+def emit(m, symbol, header_name, origin, pixels=None):
     guard = f"{symbol.upper()}_MANIFEST_H"
     note = f"/* Generated from {origin} by cart_manifest_gen.py. Do not edit. */\n"
     header = (
         f"{note}#ifndef {guard}\n#define {guard}\n\n#include \"cart_host.h\"\n\n"
         f"extern const cart_manifest_t {symbol}_manifest;\n"
-        f"extern const char {symbol}_name[];\n\n#endif\n"
+        f"extern const char {symbol}_name[];\n"
+        + (f"extern const uint8_t {symbol}_icon[{len(pixels)}]; /* as in cart_icon.h */\n" if pixels else "")
+        + "\n#endif\n"
     )
     source = (
         f"{note}#include \"{header_name}\"\n\n"
@@ -175,7 +244,7 @@ def emit(m, symbol, header_name, origin):
         f"    .resources = {{\n"
         f"        .host_memory_min_bytes = {m['min']}u,\n"
         f"        .host_memory_preferred_bytes = {m['pref']}u\n    }}\n}};\n"
-    )
+    ) + (c_bytes(symbol, pixels) if pixels else "")
     return header, source
 
 
@@ -196,11 +265,12 @@ def main(argv=None):
         ap.error("--image-bytes must be 0 for native")
     try:
         m = parse(args.manifest.read_bytes().decode("utf-8"), args.arch, args.image_bytes)
+        pixels = read_icon(m, args.manifest)
     except (OSError, UnicodeDecodeError, ManifestError) as exc:
         print(f"{args.manifest}: {exc}", file=sys.stderr)
         return 1
     header_name = f"{args.symbol}_manifest.h"
-    header, source = emit(m, args.symbol, header_name, args.manifest.name)
+    header, source = emit(m, args.symbol, header_name, args.manifest.name, pixels)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / header_name).write_text(header, encoding="utf-8")
     (args.out_dir / f"{args.symbol}_manifest.c").write_text(source, encoding="utf-8")

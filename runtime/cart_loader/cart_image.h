@@ -40,6 +40,7 @@ typedef struct {
     cart_image_part_t manifest;
     cart_image_part_t ro;
     cart_image_part_t data;
+    cart_image_part_t icon; /* not part of what is loaded */
 } cart_image_info_t;
 
 /* CRC32 as in zlib. Start from 0 and feed the result back in to continue. */

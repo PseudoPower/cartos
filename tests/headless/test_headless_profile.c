@@ -9,8 +9,8 @@
 #include "weread_sample_manifest.h"
 
 static const cart_static_app_t table[] = {
-    {"launcher", launcher_name, &launcher_manifest, &app_launcher, false},
-    {"weread", weread_sample_name, &weread_sample_manifest, &app_target, true}
+    {"launcher", launcher_name, &launcher_manifest, &app_launcher, false, NULL},
+    {"weread", weread_sample_name, &weread_sample_manifest, &app_target, true, NULL}
 };
 static const cart_registry_t reg = {table, 2u};
 

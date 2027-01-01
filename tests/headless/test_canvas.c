@@ -9,7 +9,7 @@ static const cart_manifest_t m_home = {.id = "home", .abi_ver = 1u, .arch = CART
 static const cart_manifest_t m_b = {.id = "b", .abi_ver = 1u, .arch = CART_ARCH_NATIVE,
     .ram_bytes = 1024u, .req_count = 1u, .requires_svc = {{"probe", 1u}}};
 static const cart_static_app_t apps[] = {
-    {"home", "Home", &m_home, &app_script, true}, {"b", "B", &m_b, &app_script, true}
+    {"home", "Home", &m_home, &app_script, true, NULL}, {"b", "B", &m_b, &app_script, true, NULL}
 };
 static const cart_registry_t reg = {apps, 2u};
 

@@ -164,7 +164,7 @@ static void test_shared_resources(void)
     /* A page belongs to the reader, the interface and the screen, yet is charged
      * once: one on show and one prepared, whatever is turned. */
     key(DESK_KEY_HOME);
-    tap("继续阅读");
+    tap("阅读");
     assert(front("inkbook_reader"));
     m = mem();
     const uint32_t reading = total(&m.active);
@@ -199,7 +199,7 @@ static void test_reader_out_of_memory(void)
     boot(false);
     settle();
     for (uint32_t i = 0u; i < 2u; ++i) { /* LVGL keeps some things from the first time */
-        tap("继续阅读");
+        tap("阅读");
         key(DESK_KEY_HOME);
     }
     uint32_t failures = 0u, good = 0u;
@@ -208,7 +208,7 @@ static void test_reader_out_of_memory(void)
         assert(at < 200u);
         atomic_store(&d->sys[DESK_SYS_READER].pass, at);
         atomic_store(&d->sys[DESK_SYS_READER].fail, 1000u);
-        tap("继续阅读");
+        tap("阅读");
         assert(front("inkbook_reader"));
         for (uint32_t i = 0u; i < 3u; ++i) key(CART_KEY_NEXT);
         if (sees("无法打开")) {
@@ -243,7 +243,7 @@ static void test_hundred_switches(bool with_threads)
     live_t allocs = {{0}};
     cart_mem_stats_t first = {0};
     for (uint32_t i = 0u; i < 26u; ++i) {
-        tap(i % 2u ? "音乐" : "继续阅读");
+        tap(i % 2u ? "音乐" : "阅读");
         assert(front(i % 2u ? "music" : "inkbook_reader"));
         for (uint32_t k = 0u; k < i % 5u; ++k) key(CART_KEY_NEXT);
         key(i % 3u ? DESK_KEY_HOME : CART_KEY_BACK);
@@ -289,7 +289,8 @@ static void test_small_device(void)
     settle();
     tap("音乐"); /* no sound here, so the desktop explains */
     assert(front("launcher"));
-    tap("继续阅读");
+    tap("知道了");
+    tap("阅读");
     assert(front("inkbook_reader") && !sees("无法打开"));
     const uint32_t there = turn_all(CART_KEY_NEXT), back = turn_all(CART_KEY_PREV);
     assert(there > 50u && there == back);

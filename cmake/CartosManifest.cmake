@@ -23,10 +23,12 @@ function(cartos_add_manifests target)
                 "cartos_add_manifests(${target}): duplicate manifest symbol '${stem}'")
         endif()
         list(APPEND seen_stems "${stem}")
+        get_filename_component(dir ${json} DIRECTORY)
+        file(GLOB icons CONFIGURE_DEPENDS ${dir}/*.png)
         add_custom_command(
             OUTPUT ${out}/${stem}_manifest.c ${out}/${stem}_manifest.h
             COMMAND Python3::Interpreter ${CARTOS_MANIFEST_GEN} ${json} --arch native --symbol ${stem} --out-dir ${out}
-            DEPENDS ${json} ${CARTOS_MANIFEST_GEN}
+            DEPENDS ${json} ${icons} ${CARTOS_MANIFEST_GEN}
             VERBATIM
         )
         list(APPEND sources ${out}/${stem}_manifest.c)

@@ -1,21 +1,19 @@
-/* The desktop: the book last read, every application with the reason why it
- * cannot run, and what went wrong with a start. */
+/* The desktop: a tile for every application, and in words why one cannot start. */
 #include "cart_catalog.h"
 #include "cart_text.h"
 #include "cart_ui.h"
 
-#define ROWS   8u
-#define READER "inkbook_reader"
+#define TILES    24u /* on one page, more than most screens have room for */
 #define SETTINGS "settings"
 
 typedef struct {
     uint16_t            catalog;
     uint32_t            screen;
-    uint32_t            resume;
     uint32_t            settings; /* button over a key, 0 = none */
     uint32_t            list;
-    uint32_t            row[ROWS];
-    char                id[ROWS][CART_APP_ID_MAX];
+    uint32_t            tiles; /* made, up to TILES */
+    uint32_t            tile[TILES];
+    char                id[TILES][CART_APP_ID_MAX];
     uint32_t            card; /* failure, 0 = none */
     uint32_t            card_ok;
     cart_ui_t           ui;
@@ -23,7 +21,7 @@ typedef struct {
     cart_catalog_item_t item;
     uint8_t             raw[CART_CATALOG_BUF(1u)];
     char                line[128];
-    uint8_t             batch[2048];
+    uint8_t             batch[CART_UI_BATCH_MAX];
 } state_t;
 
 static void kib(cart_text_t *t, uint32_t bytes)
@@ -72,16 +70,15 @@ static const char *explain(state_t *s, uint32_t reason, const char *service, uin
     return s->line;
 }
 
-static cart_err_t count_apps(state_t *s, uint32_t *out, bool *reads, bool *sets)
+static cart_err_t count_apps(state_t *s, uint32_t *out, bool *sets)
 {
     *out = 0u;
-    *reads = *sets = false;
+    *sets = false;
     do {
         const cart_err_t err = cart_catalog_fetch(s->catalog, *out, 1u, s->raw, sizeof(s->raw), &s->page);
         if (err != CART_OK) return err;
         *out = s->page.head.next_offset;
         if (!cart_catalog_next(&s->page, &s->item)) continue;
-        if (strcmp(s->item.id, READER) == 0) *reads = true;
         if (strcmp(s->item.id, SETTINGS) == 0) *sets = true;
     } while (!cart_catalog_last(&s->page));
     return CART_OK;
@@ -99,10 +96,10 @@ static cart_err_t start(state_t *s)
 {
     uint16_t ui_svc = 0u;
     uint32_t count = 0u;
-    bool reads = false, sets = false;
+    bool sets = false;
     cart_err_t err = cart_svc_bind(CART_UI_SERVICE, CART_UI_VERSION, &ui_svc);
     if (err == CART_OK) err = cart_svc_bind(CART_CATALOG_SERVICE, CART_CATALOG_VERSION, &s->catalog);
-    if (err == CART_OK) err = count_apps(s, &count, &reads, &sets);
+    if (err == CART_OK) err = count_apps(s, &count, &sets);
     if (err != CART_OK) return err;
 
     cart_ui_t *ui = &s->ui;
@@ -112,40 +109,31 @@ static cart_err_t start(state_t *s)
     if (err != CART_OK) return err;
     const bool compact = m.height <= CART_UI_COMPACT_HEIGHT;
     s->screen = cart_ui_add(ui, CART_UI_SCREEN, 0u);
-    cart_ui_text(ui, cart_ui_add(ui, CART_UI_TOP_BAR, s->screen), CART_UI_PROP_TEXT, "CartOS");
-    if (!compact || reads) {
-        s->resume = cart_ui_add(ui, CART_UI_ROW_BTN, s->screen);
-        cart_ui_text(ui, s->resume, CART_UI_PROP_TEXT, "继续阅读");
-    }
-    if (!compact) {
-        const uint32_t box = cart_ui_add(ui, CART_UI_COLUMN, s->screen);
-        cart_ui_set(ui, box, CART_UI_PROP_PADDING, 24u);
-        const uint32_t head = cart_ui_add(ui, CART_UI_TEXT, box);
-        cart_ui_text(ui, head, CART_UI_PROP_TEXT, "应用");
-        cart_ui_set(ui, head, CART_UI_PROP_STYLE, 2u);
-    }
+    if (compact) cart_ui_text(ui, cart_ui_add(ui, CART_UI_TOP_BAR, s->screen), CART_UI_PROP_TEXT, "CartOS");
     s->list = cart_ui_add(ui, CART_UI_LIST_VIEW, s->screen);
+    cart_ui_set(ui, s->list, CART_UI_PROP_STYLE, 1u);
     cart_ui_set(ui, s->list, CART_UI_PROP_ITEM_COUNT, count);
-    cart_ui_set(ui, s->list, CART_UI_PROP_PAGE_SIZE, ROWS);
-    for (uint32_t i = 0u; i < ROWS; ++i) {
-        s->row[i] = cart_ui_add(ui, CART_UI_ROW_BTN, s->list);
-        cart_ui_set(ui, s->row[i], CART_UI_PROP_ITEM_INDEX, UINT32_MAX); /* nowhere */
+    s->tiles = compact ? 4u : TILES;
+    cart_ui_set(ui, s->list, CART_UI_PROP_PAGE_SIZE, s->tiles);
+    for (uint32_t i = 0u; i < s->tiles; ++i) {
+        s->tile[i] = cart_ui_add(ui, CART_UI_ROW_BTN, s->list);
+        cart_ui_set(ui, s->tile[i], CART_UI_PROP_ITEM_INDEX, UINT32_MAX); /* nowhere */
     }
     if (compact) {
         const uint32_t bar = cart_ui_add(ui, CART_UI_KEY_BAR, s->screen);
         (void)cart_ui_add(ui, CART_UI_ROW_BTN, bar); /* nothing above the first key */
-        (void)add_key(ui, bar, "上移", CART_KEY_UP);
+        (void)add_key(ui, bar, "向左", CART_KEY_LEFT);
         (void)add_key(ui, bar, "打开", CART_KEY_SELECT);
-        (void)add_key(ui, bar, "下移", CART_KEY_DOWN);
+        (void)add_key(ui, bar, "向右", CART_KEY_RIGHT);
         if (sets) s->settings = add_key(ui, bar, "设置", 0u);
     }
     return cart_ui_commit(ui, CART_REFRESH_FULL);
 }
 
-/* The list turned to another page. */
+/* The list turned to another page. What cannot run says why when it is opened. */
 static cart_err_t fill(state_t *s, uint32_t first, uint32_t count)
 {
-    for (uint32_t i = 0u; i < ROWS; ++i) {
+    for (uint32_t i = 0u; i < s->tiles; ++i) {
         bool there = i < count;
         if (there) {
             const cart_err_t err =
@@ -153,17 +141,15 @@ static cart_err_t fill(state_t *s, uint32_t first, uint32_t count)
             if (err != CART_OK) return err;
             there = cart_catalog_next(&s->page, &s->item);
         }
-        cart_ui_set(&s->ui, s->row[i], CART_UI_PROP_ITEM_INDEX, there ? first + i : UINT32_MAX);
+        cart_ui_set(&s->ui, s->tile[i], CART_UI_PROP_ITEM_INDEX, there ? first + i : UINT32_MAX);
         if (!there) {
             s->id[i][0] = '\0';
             continue;
         }
         const cart_catalog_item_t *it = &s->item;
         memcpy(s->id[i], it->id, sizeof(s->id[i]));
-        cart_ui_text(&s->ui, s->row[i], CART_UI_PROP_TEXT, it->name);
-        cart_ui_text(&s->ui, s->row[i], CART_UI_PROP_DETAIL,
-                     explain(s, it->reason, it->detail, it->expected, it->actual, it->io_err));
-        cart_ui_set(&s->ui, s->row[i], CART_UI_PROP_ENABLED, it->reason == CART_PF_OK ? 1u : 0u);
+        cart_ui_text(&s->ui, s->tile[i], CART_UI_PROP_TEXT, it->name);
+        cart_ui_text(&s->ui, s->tile[i], CART_UI_PROP_ICON, it->id);
     }
     return cart_ui_commit(&s->ui, CART_REFRESH_AUTO);
 }
@@ -213,9 +199,8 @@ static cart_err_t touched(state_t *s, const cart_ui_event_t *e)
     }
     if (e->kind != CART_UI_EV_CLICK) return CART_OK;
     if (s->settings != 0u && e->node_id == s->settings) return launch(s, SETTINGS);
-    if (e->node_id == s->resume) return launch(s, READER); /* opens its usual book */
-    for (uint32_t i = 0u; i < ROWS; ++i) {
-        if (e->node_id == s->row[i] && s->id[i][0] != '\0') return launch(s, s->id[i]);
+    for (uint32_t i = 0u; i < s->tiles; ++i) {
+        if (e->node_id == s->tile[i] && s->id[i][0] != '\0') return launch(s, s->id[i]);
     }
     return CART_OK;
 }

@@ -4,7 +4,7 @@
 
 #include <string.h>
 
-enum { SECTION_MANIFEST = 1, SECTION_RO = 2, SECTION_DATA = 3, SECTION_SIGNATURE = 5 };
+enum { SECTION_MANIFEST = 1, SECTION_RO = 2, SECTION_DATA = 3, SECTION_ICON = 4, SECTION_SIGNATURE = 5 };
 #define SECTION_REQUIRED 1u /* flags: reject the file if the type is unknown */
 
 enum {
@@ -89,6 +89,8 @@ cart_err_t cart_image_parse(const uint8_t *head, size_t len, uint32_t isa_flags,
             if (part.length == 0u) return CART_ERR_INVALID;
             info.data = part;
             info.load_bytes = end;
+        } else if (type == SECTION_ICON) {
+            info.icon = part;
         } else if (type > SECTION_SIGNATURE && flags != 0u) {
             return CART_ERR_VERSION;
         }

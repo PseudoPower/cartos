@@ -5,7 +5,7 @@
 
 static const cart_manifest_t m_math = {.id = "math", .abi_ver = 1u, .arch = CART_ARCH_NATIVE,
     .ram_bytes = 1024u, .req_count = 1u, .requires_svc = {{"probe", 1u}}};
-static const cart_static_app_t apps[] = {{"math", "Math", &m_math, &app_math, true}};
+static const cart_static_app_t apps[] = {{"math", "Math", &m_math, &app_math, true, NULL}};
 static const cart_registry_t reg = {apps, 1u};
 
 static hl_env_t   env;

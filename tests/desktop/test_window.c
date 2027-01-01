@@ -109,8 +109,8 @@ int main(void)
 
     /* A book with real workers, while the music goes on. */
     desk_key(d, DESK_KEY_HOME);
-    UNTIL(sees("继续阅读"));
-    tap("继续阅读");
+    UNTIL(sees("阅读"));
+    tap("阅读");
     UNTIL(strcmp(desk_foreground(d), "inkbook_reader") == 0);
     for (uint32_t i = 0u; !sees("字号"); ++i) { /* ignored until the book is open */
         if (i == 2000u) report();
@@ -130,7 +130,7 @@ int main(void)
     push_key(SDLK_h);
     push_quit();
     window_run(w, d);
-    UNTIL(sees("继续阅读"));
+    UNTIL(sees("阅读"));
 #ifdef CARTS_DIR
     UNTIL(sees("星砂"));
     tap("星砂");
@@ -143,7 +143,7 @@ int main(void)
     UNTIL(sees("已暂停"));
     assert(player().status == CART_AUDIO_PLAYING);
     desk_key(d, CART_KEY_BACK);
-    UNTIL(sees("继续阅读"));
+    UNTIL(sees("阅读"));
 #endif
     assert(d->stop == CART_STOP_NONE && desk_destroy(d)); /* playing until the end */
     cart_sdl_close(w);

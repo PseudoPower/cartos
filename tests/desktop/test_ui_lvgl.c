@@ -15,7 +15,7 @@ static const cart_manifest_t m_home = {.id = "home", .abi_ver = 1u, .arch = CART
 static const cart_manifest_t m_b = {.id = "b", .abi_ver = 1u, .arch = CART_ARCH_NATIVE,
     .ram_bytes = 1024u, .req_count = 1u, .requires_svc = {{"probe", 1u}}};
 static const cart_static_app_t apps[] = {
-    {"home", "Home", &m_home, &app_echo, true}, {"b", "B", &m_b, &app_echo, true}
+    {"home", "Home", &m_home, &app_echo, true, NULL}, {"b", "B", &m_b, &app_echo, true, NULL}
 };
 static const cart_registry_t reg = {apps, 2u};
 
@@ -42,6 +42,19 @@ static bool listen(void *ctx, int16_t *mono, size_t n, uint32_t *rate)
     return sounding;
 }
 
+/* "full" has a black icon as made, "half" a grey one of half the size. */
+static uint8_t black[CART_ICON_BYTES], grey[CART_ICON_BYTES / 4u];
+
+static bool find_icon(void *ctx, const char *id, cart_icon_t *out)
+{
+    (void)ctx;
+    memset(grey, 0x77, sizeof(grey));
+    if (strcmp(id, "full") == 0) *out = (cart_icon_t){black, CART_ICON_SIDE};
+    else if (strcmp(id, "half") == 0) *out = (cart_icon_t){grey, CART_ICON_SIDE / 2u};
+    else return false;
+    return true;
+}
+
 static void boot_panel(uint16_t width, uint16_t height, cart_pixel_fmt_t fmt, uint32_t caps, const lv_font_t *font)
 {
     hl_init(&env, &reg, "home", "home");
@@ -54,7 +67,8 @@ static void boot_panel(uint16_t width, uint16_t height, cart_pixel_fmt_t fmt, ui
         .panel = cart_soft_panel_interface(&panel, 220u, CART_UI_CAP_GRAY | caps),
         .fallback = font,
         .listen = {.read = font ? listen : NULL},
-        .first_soft_key = font ? '3' : 0u
+        .first_soft_key = font ? '3' : 0u,
+        .icons = {.find = find_icon}
     };
     assert(cart_ui_lvgl_create(&cfg, &ui) == CART_OK);
     cart_ui_lvgl_t *second = NULL;
@@ -429,6 +443,28 @@ static void test_bar_estimates(void)
         cart_ui_put_value(&w, id, CART_UI_PROP_KEY, CART_KEY_UP);
     }
     assert(send() == CART_OK); /* compares */
+    (void)cart_ui_lvgl_tick(ui);
+    finish();
+}
+
+static void test_tile_estimates(bool small)
+{
+    if (small) boot_small();
+    else boot(CART_PIX_L8);
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_LIST_VIEW, 1u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_STYLE, 1u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_ITEM_COUNT, 40u);
+    assert(send() == CART_OK);
+    for (uint32_t i = 0u; i < 24u; ++i) { /* as many as the launcher makes */
+        begin();
+        cart_ui_put_create(&w, 10u + i, CART_UI_ROW_BTN, 2u);
+        cart_ui_put_value(&w, 10u + i, CART_UI_PROP_ITEM_INDEX, i);
+        text(10u + i, CART_UI_PROP_TEXT, i % 2u ? "应用" : "an application with a long name");
+        text(10u + i, CART_UI_PROP_ICON, i % 3u ? "full" : "none");
+        assert(send() == CART_OK); /* compares */
+    }
     (void)cart_ui_lvgl_tick(ui);
     finish();
 }
@@ -851,6 +887,107 @@ static void test_keys(void)
 
 /* Not for the focus: no keys on this device, a canvas, nothing to press, the
  * host's own notice. */
+static void tile(uint32_t i, const char *name, const char *icon)
+{
+    cart_ui_put_create(&w, 1000u + i, CART_UI_ROW_BTN, 2u);
+    cart_ui_put_value(&w, 1000u + i, CART_UI_PROP_ITEM_INDEX, i);
+    text(1000u + i, CART_UI_PROP_TEXT, name);
+    text(1000u + i, CART_UI_PROP_ICON, icon);
+}
+
+static void tiles_tree(uint32_t count)
+{
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_LIST_VIEW, 1u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_STYLE, 1u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_ITEM_COUNT, count);
+    assert(send() == CART_OK);
+}
+
+/* 480 x 800 has room for three beside each other, 240 x 135 for three in all. */
+static void test_tiles(void)
+{
+    boot(CART_PIX_L8);
+    seen = 0u;
+    tiles_tree(4u);
+    cart_ui_event_t e = next();
+    assert(e.kind == CART_UI_EV_LIST_REQUEST_RANGE && e.start == 0u && e.count == 4u);
+    begin();
+    tile(0u, "Aa.", "full");
+    tile(1u, "Bb.", "half");
+    tile(2u, "阅读.", "none");
+    tile(3u, "Dd.", "");
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    int32_t x[4], y[4];
+    static const char *const names[] = {"Aa.", "Bb.", "阅读.", "Dd."};
+    for (uint32_t i = 0u; i < 4u; ++i) assert(cart_ui_lvgl_find(ui, names[i], &x[i], &y[i]));
+    assert(x[0] < x[1] && x[1] < x[2] && x[3] == x[0]);
+    assert(y[0] == y[1] && y[1] == y[2] && y[3] > y[0] + 128);
+    /* The middle of the icon: 128 high, above the name. */
+    assert(cart_soft_panel_grey(&panel, (uint32_t)x[0] + 20u, (uint32_t)y[0] - 80u) == 0u);
+    assert(cart_soft_panel_grey(&panel, (uint32_t)x[1] + 20u, (uint32_t)y[1] - 80u) == 0x77u);
+    assert(cart_soft_panel_grey(&panel, (uint32_t)x[2] + 40u, (uint32_t)y[2] - 80u) == 255u);
+    assert(cart_ui_lvgl_find(ui, "D", NULL, NULL));
+    tap(x[1], y[1] - 80);
+    expect(CART_UI_EV_CLICK, 1001u, 0);
+    tap_text("Dd.");
+    expect(CART_UI_EV_CLICK, 1003u, 0);
+
+    /* Rows or tiles, decided before there are any. */
+    begin();
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_STYLE, 0u);
+    assert(send() == CART_ERR_INVALID);
+    begin();
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_STYLE, 2u);
+    assert(send() == CART_ERR_INVALID);
+    begin();
+    text(1000u, CART_UI_PROP_ICON, "none"); /* may change and go */
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(cart_soft_panel_grey(&panel, (uint32_t)x[0] + 40u, (uint32_t)y[0] - 80u) == 255u);
+    finish();
+
+    /* By keys, one line to a page. */
+    boot_small();
+    seen = 0u;
+    tiles_tree(5u);
+    e = next();
+    assert(e.start == 0u && e.count == 3u);
+    begin();
+    tile(0u, "Aa.", "full");
+    tile(1u, "Bb.", "full");
+    tile(2u, "Cc.", "none");
+    assert(send() == CART_OK && on("Aa."));
+    (void)cart_ui_lvgl_tick(ui);
+    assert(cart_ui_lvgl_find(ui, "Aa.", &x[0], &y[0]) && cart_ui_lvgl_find(ui, "Bb.", &x[1], &y[1]));
+    assert(cart_soft_panel_grey(&panel, (uint32_t)x[0], (uint32_t)y[0] - 40u) == 255u); /* in reverse */
+    assert(cart_soft_panel_grey(&panel, (uint32_t)x[1], (uint32_t)y[1] - 40u) == 0u);
+    assert(!cart_ui_lvgl_key(ui, CART_KEY_LEFT) || on("Aa."));
+    key(CART_KEY_RIGHT);
+    assert(on("Bb."));
+    key(CART_KEY_RIGHT);
+    key(CART_KEY_SELECT);
+    expect(CART_UI_EV_CLICK, 1002u, 0);
+    key(CART_KEY_RIGHT); /* over to the next page */
+    e = next();
+    assert(e.start == 3u && e.count == 2u);
+    begin();
+    tile(3u, "Dd.", "half");
+    tile(4u, "Ee.", "half");
+    assert(send() == CART_OK && on("Dd."));
+    key(CART_KEY_UP); /* the line above is the page before */
+    (void)next();
+    assert(on("Aa."));
+    key(CART_KEY_RIGHT);
+    key(CART_KEY_RIGHT);
+    key(CART_KEY_DOWN);
+    (void)next();
+    assert(on("Ee.")); /* nothing below the third but the end of a shorter line */
+    finish();
+}
+
 static void test_keys_elsewhere(void)
 {
     boot(CART_PIX_L8);
@@ -995,10 +1132,14 @@ static void test_soft_keys(void)
     cart_ui_put_value(&w, 2u, CART_UI_PROP_VISIBLE, 1u);
     assert(send() == CART_OK && on("i."));
 
-    /* Not through a card, nor through the host's notice. */
+    /* To a card only what moves the focus or presses, and nothing through through the host's notice. */
     begin();
     cart_ui_put_create(&w, 40u, CART_UI_MODAL_CARD, 1u);
-    assert(send() == CART_OK && !cart_ui_lvgl_soft_key(ui, 3u));
+    cart_ui_put_create(&w, 41u, CART_UI_ROW_BTN, 40u);
+    text(41u, CART_UI_PROP_TEXT, "fine");
+    assert(send() == CART_OK && !cart_ui_lvgl_soft_key(ui, 3u) && !cart_ui_lvgl_soft_key(ui, 4u));
+    assert(on("fine") && cart_ui_lvgl_soft_key(ui, 2u));
+    expect(CART_UI_EV_CLICK, 41u, 0);
     begin();
     cart_ui_put_remove(&w, 40u);
     assert(send() == CART_OK);
@@ -1105,6 +1246,9 @@ int main(void)
     test_list();
     test_order();
     test_keys();
+    test_tiles();
+    test_tile_estimates(false);
+    test_tile_estimates(true);
     test_keys_elsewhere();
     return 0;
 }

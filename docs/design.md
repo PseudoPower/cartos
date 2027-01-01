@@ -266,6 +266,7 @@ Profile 是宿主的构建预设，位于 `profiles/`。产品选择一个预设
 }
 ```
 
+- `icon`（可选）是与 JSON 放在一起的 PNG 文件名，96 × 96，单色，白底黑字。工具把它转成 16 级灰度共 4,608 B：原生应用编成 `<符号>_icon` 数组，`.cart` 写进类型为 4 的 `ICON` 段，启动应用时不读。小屏设备取它缩小一半的版本。没有图标时桌面显示名称的第一个字。格式见 [`cart_icon.h`](../modules/include/cart_icon.h)。
 - `id` 是用于加载的稳定应用标识，含结尾 NUL 不超过 `CART_APP_ID_MAX` 字节。`version` 是应用发布版本，与应用 ABI 和服务版本分别管理。
 - `runtime.abi` 必须在宿主支持的应用 ABI 列表中。`arch` 标识执行器目标，`rv32im` 指 Guest 指令集，编入宿主的应用使用 `native`。
 - **`arch` 和 `image_bytes` 属于某次构建，不写进 JSON**，写了会被当作未知字段拒绝。生成器从必填的 `--arch` 和可选的 `--image-bytes` 取值，写入最终清单。CMake 函数 `cartos_add_manifests` 固定生成 `native`。`.cart` 的这两项由加载器根据文件得出。上例的 `.cart` 构建假定为 131,072 B。
@@ -596,6 +597,7 @@ Phase 0 的账户先限制字节数。句柄、异步槽和页面数量仍有独
   - 交互与展示：`Text`、`RowBtn`、`SwitchRow`、`PillGroup`、`Image(blob_or_surface_handle)`、`Canvas(surface_handle)`
   - 虚拟化列表：`ListView(item_count, page_size)` —— **严禁一次性创建数百上千个节点**；宿主按当前可见窗口向卡带发 `CART_EV_UI(LIST_REQUEST_RANGE, start, count)` 按需填充可见项。
 - **口袋设备增补**：`KeyBar`（屏幕下沿最多五个按钮，对应其下方的实体键，可代表某个 `CART_KEY_*`）、`StepRow`（左右调节的一行，回投 `STEP`）、`Visual`（宿主绘制的声音画面，能力位 `CART_UI_CAP_VISUAL`）。
+- **图标桌面**：`ListView` 的 `STYLE` 设为 1 时，其中的 `RowBtn` 画成图标加名称，每行几个由宿主按屏幕决定，超出一屏时分页并画圆点。属性 `ICON` 是应用 ID，图标由宿主查找，应用不接触像素。
 - **回投事件（`CART_EV_UI`，`target_app_gen = current_app_gen`）**：`CLICK`、`LONG_PRESS`、`TOGGLE_CHANGED`、`PILL_SELECTED`、`SWIPE_PAGE(dir)`、`SHEET_DISMISSED`、`LIST_REQUEST_RANGE`。
 
 #### Canvas 的原始像素契约

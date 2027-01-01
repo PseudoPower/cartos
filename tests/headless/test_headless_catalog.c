@@ -9,12 +9,12 @@
 #include "mod_catalog.h"
 #include "plain_manifest.h"
 
-#define APP_LAUNCHER {"launcher", launcher_name, &launcher_manifest, &app_launcher, false}
-#define APP_BOOK     {"book", book_name, &book_manifest, &app_target, true}
-#define APP_PLAIN    {"plain", plain_name, &plain_manifest, &app_target, true}
+#define APP_LAUNCHER {"launcher", launcher_name, &launcher_manifest, &app_launcher, false, NULL}
+#define APP_BOOK     {"book", book_name, &book_manifest, &app_target, true, NULL}
+#define APP_PLAIN    {"plain", plain_name, &plain_manifest, &app_target, true, NULL}
 
 static const cart_static_app_t table_a[] = {APP_LAUNCHER, APP_BOOK, APP_PLAIN,
-    {"renamed", "Wrong ID", &plain_manifest, &app_target, true}};
+    {"renamed", "Wrong ID", &plain_manifest, &app_target, true, NULL}};
 static const cart_static_app_t table_b[] = {APP_PLAIN, APP_LAUNCHER, APP_BOOK};
 static const cart_registry_t reg_a = {table_a, 4u};
 static const cart_registry_t reg_b = {table_b, 3u};

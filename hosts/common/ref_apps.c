@@ -12,10 +12,10 @@ extern const cart_app_entry_t app_settings;
 
 /* The desktop does not list itself. */
 static const cart_static_app_t apps[] = {
-    {"inkbook_reader", inkbook_reader_name, &inkbook_reader_manifest, &app_inkbook_reader, true},
-    {"launcher", launcher_name, &launcher_manifest, &app_desktop, false},
-    {"music", music_name, &music_manifest, &app_music, true},
-    {"settings", settings_name, &settings_manifest, &app_settings, true}
+    {"inkbook_reader", inkbook_reader_name, &inkbook_reader_manifest, &app_inkbook_reader, true, inkbook_reader_icon},
+    {"launcher", launcher_name, &launcher_manifest, &app_desktop, false, NULL},
+    {"music", music_name, &music_manifest, &app_music, true, music_icon},
+    {"settings", settings_name, &settings_manifest, &app_settings, true, settings_icon}
 };
 
 const cart_registry_t cart_ref_apps = {apps, 3u};

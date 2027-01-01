@@ -101,6 +101,8 @@ function(cartos_add_cart name)
         _cartos_cart_object(objects ${source} ${out}/${stem}.o)
     endforeach()
 
+    get_filename_component(dir ${manifest} DIRECTORY)
+    file(GLOB icons CONFIGURE_DEPENDS ${dir}/*.png)
     set(elf ${out}/${name}.elf)
     if(NOT CART_OUTPUT_DIR)
         set(CART_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
@@ -123,7 +125,7 @@ function(cartos_add_cart name)
         OUTPUT ${cart}
         COMMAND Python3::Interpreter ${CARTOS_CART_PACK} ${elf} --manifest ${manifest}
                 --entry ${CART_ENTRY} ${allow} -o ${cart}
-        DEPENDS ${elf} ${manifest} ${CARTOS_CART_PACK} ${CARTOS_MANIFEST_GEN}
+        DEPENDS ${elf} ${manifest} ${icons} ${CARTOS_CART_PACK} ${CARTOS_MANIFEST_GEN}
         VERBATIM)
     add_custom_target(${name} ALL DEPENDS ${cart})
     add_dependencies(${name} cartos_cart_sdk)

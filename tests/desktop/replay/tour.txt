@@ -1,8 +1,9 @@
 # Desktop, book, music and back, with sound all the way.
 app launcher
-see 继续阅读
+miss 继续阅读
+see 阅读
 see 音乐
-tap 继续阅读
+tap 阅读
 app inkbook_reader
 mark
 key prev
@@ -66,7 +67,7 @@ tap 播放
 key home
 app launcher
 audio playing
-tap 继续阅读
+tap 阅读
 app inkbook_reader
 swipe left
 wait 4000

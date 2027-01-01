@@ -40,7 +40,11 @@
  * that key: for the focus or the list if it is theirs, else for the application.
  * StepRow: a RowBtn for a value that goes up and down. Left and right are STEP.
  * Visual: a moving picture of the sound now playing, drawn by the host. VALUE is
- * 0 for a spectrum, 1 for the wave. Blank without CART_UI_CAP_VISUAL. */
+ * 0 for a spectrum, 1 for the wave. Blank without CART_UI_CAP_VISUAL.
+ * ListView with STYLE 1, set while it has no children: its RowBtn are tiles, an
+ * ICON with TEXT below. How many stand beside each other is the host's choice.
+ * LEFT and RIGHT go from tile to tile, UP and DOWN from line to line. ICON names
+ * an application; the first letter of TEXT stands in for one without. */
 #include "cart_abi_wire.h"
 
 #define CART_UI_SERVICE "ui.tree"
@@ -120,8 +124,9 @@ typedef enum {
     CART_UI_PROP_PADDING    = 13, /* logical pixels, up to 255 */
     CART_UI_PROP_WEIGHT     = 14, /* share of free space in the parent, up to 255 */
     CART_UI_PROP_ALIGN      = 15, /* 0 start, 1 center, 2 end */
-    CART_UI_PROP_STYLE      = 16, /* text: 0 body, 1 title, 2 caption */
-    CART_UI_PROP_KEY        = 17  /* button in a key bar: CART_KEY_*, 0 = an ordinary CLICK */
+    CART_UI_PROP_STYLE      = 16, /* text: 0 body, 1 title, 2 caption; list: 0 rows, 1 tiles */
+    CART_UI_PROP_KEY        = 17, /* button in a key bar: CART_KEY_*, 0 = an ordinary CLICK */
+    CART_UI_PROP_ICON       = 18  /* ID of the application whose icon a tile shows */
 } cart_ui_prop_t;
 
 /* One decoded record. Unused fields are zero. */
@@ -139,7 +144,7 @@ typedef struct {
 
 static inline bool cart_ui_prop_is_text(uint32_t prop)
 {
-    return prop >= CART_UI_PROP_TEXT && prop <= CART_UI_PROP_OPTIONS;
+    return (prop >= CART_UI_PROP_TEXT && prop <= CART_UI_PROP_OPTIONS) || prop == CART_UI_PROP_ICON;
 }
 
 static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
@@ -179,7 +184,8 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
                kind == CART_UI_STEP_ROW;
     case CART_UI_PROP_DETAIL:
         return kind == CART_UI_ROW_BTN || kind == CART_UI_SWITCH_ROW || kind == CART_UI_STEP_ROW;
-    case CART_UI_PROP_KEY:        return kind == CART_UI_ROW_BTN;
+    case CART_UI_PROP_KEY:
+    case CART_UI_PROP_ICON:       return kind == CART_UI_ROW_BTN;
     case CART_UI_PROP_OPTIONS:    return kind == CART_UI_PILL_GROUP;
     case CART_UI_PROP_VALUE:
         return kind == CART_UI_SWITCH_ROW || kind == CART_UI_PILL_GROUP || kind == CART_UI_VISUAL;
@@ -191,7 +197,7 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     case CART_UI_PROP_PADDING:    return cart_ui_is_container(kind);
     case CART_UI_PROP_ALIGN:
         return cart_ui_is_container(kind) || kind == CART_UI_TEXT;
-    case CART_UI_PROP_STYLE:      return kind == CART_UI_TEXT;
+    case CART_UI_PROP_STYLE:      return kind == CART_UI_TEXT || kind == CART_UI_LIST_VIEW;
     case CART_UI_PROP_ITEM_INDEX:
     case CART_UI_PROP_VISIBLE:
     case CART_UI_PROP_ENABLED:
@@ -206,6 +212,7 @@ static inline bool cart_ui_node_value_ok(uint32_t kind, uint32_t parent_kind,
 {
     if (!cart_ui_prop_allowed(kind, prop) || !cart_ui_value_ok(prop, value)) return false;
     if (prop == CART_UI_PROP_VALUE && (kind == CART_UI_SWITCH_ROW || kind == CART_UI_VISUAL)) return value <= 1u;
+    if (prop == CART_UI_PROP_STYLE && kind == CART_UI_LIST_VIEW) return value <= 1u;
     if (prop == CART_UI_PROP_KEY) return parent_kind == CART_UI_KEY_BAR;
     if (prop == CART_UI_PROP_ITEM_INDEX) return parent_kind == CART_UI_LIST_VIEW;
     return true;
