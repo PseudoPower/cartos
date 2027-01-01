@@ -683,7 +683,9 @@ typedef struct {
  * finish PAUSE. Pass the earliest nonzero absolute deadline among pump,
  * event and remaining execution time. PAUSE replaces both event limits
  * with its own wall cap and total instruction budget.
- * max_time_us == 0 disables only the pump clock. On PAUSE BUDGET_HIT
+ * max_time_us == 0 disables only the pump clock. An event leaves its queue
+ * or slot only once the pump deadline allows its first step. Otherwise it
+ * stays pending with needs_more set. On PAUSE BUDGET_HIT
  * charge the entire instruction grant against remaining PAUSE gas.
  * Finish a sliced event first. Lifecycle beats regular dispatch. Alternate
  * FIFO and READY when both have work, rotating the READY search cursor. */
