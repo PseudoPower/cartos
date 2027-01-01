@@ -1,8 +1,8 @@
 # CartOS
 
-CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、macOS 和 Linux 上。开发者可以把它嵌入产品固件，或用同一套源码构建桌面原生程序。应用通过统一的 ABI 调用宿主提供的排版、音频和 UI 等原生服务。
+**CartOS 是面向嵌入式设备的应用运行平台。** 它可以嵌入产品固件，也可以随 macOS 或 Linux 原生程序运行。应用通过统一的二进制接口（ABI）调用宿主提供的 UI、排版和音频等服务。只要执行器、服务和资源满足要求，同一份 `.cart` 卡带就能在不同宿主上运行。
 
-**当前处于 Phase 0。** 内核（M1）、ABI 与 Native Runner（M2）、桌面宿主（M3）以及桌面卡带混用（A0）已实现。macOS 和 Linux 上的 `cartos-host` 可同时运行内置原生应用和 RV32IMC 卡带。示例包括桌面、阅读器、音乐和只从文件加载的游戏《星砂》。见 [A0 实施与验收](docs/a0-plan.md) 和 [卡带 SDK](sdk/cart/README.md)。
+**当前处于 Phase 0。** CartOS Core（M1）、ABI 与 Native Runner（M2）、桌面宿主（M3）以及桌面卡带混用（A0）已实现。macOS 和 Linux 上的 `cartos-host` 可在内置原生应用和 RV32IMC 卡带之间切换。示例包括桌面、阅读器、音乐和只从文件加载的游戏《星砂》。见 [A0 实施与验收](docs/a0-plan.md) 和 [卡带 SDK](sdk/cart/README.md)。
 
 ESP32 固件和真机移植仍在规划中。详见[架构设计](docs/design.md)、[Phase 0 实施计划](docs/phase0-plan.md)和 [M4 与双线合流实施计划](docs/m4-plan.md)。
 
@@ -34,13 +34,15 @@ host=./build-desktop/hosts/desktop/cartos-host
 
 **《星砂》** 中每组三颗砂粒落地后会各自下沉。上下左右四颗及以上同纹砂粒相连时一起消除，连续消除有额外得分。方向键或 WASD 移动、旋转和软降，空格或回车落底，M 暂停、继续或重开，Esc 退出。打开音乐点播放，按 H 回桌面再进入《星砂》，可以边听边玩。
 
-## 内核、系统 APP 与固件
+## CartOS Core、系统 APP 与固件
 
-**CartOS 是面向嵌入式设备的应用运行平台，CartOS Core 是其中的纯 C11 微内核。** 平台还提供执行器、加载器、服务模块、应用 ABI 和 SDK。底层任务调度和设备驱动由 ESP-IDF / FreeRTOS、macOS 或 Linux 提供。
+**CartOS Core（`cart_host`）是宿主调用的纯 C11 应用运行核心。** 它借鉴微内核的设计思路，把事件调度、资源管理等通用机制与具体服务分开。底层 OS 和板级支持包负责线程调度、物理内存分配与设备驱动。每个宿主实例同时最多运行一个前台应用，音频等服务可以跨应用继续工作。
+
+为什么应用卸载后音乐还能播放？参见[架构定位与系统对比](docs/positioning.md)，了解 CartOS 与 Linux、seL4、Android 和 CrossPoint Reader 的分工差异。
 
 | 组成 | 负责什么 |
 |---|---|
-| 内核 `cart_host` | 调度事件，管理前台应用、执行预算、服务注册、异步请求与资源回收。可在无屏、无板卡、无真实 VM 的环境中独立测试 |
+| CartOS Core | 调度事件，管理前台应用、执行预算、服务注册、异步请求与资源回收。可在无屏、无板卡、无真实 VM 的环境中独立测试 |
 | 执行器与服务 | 执行器运行应用。原生服务提供控件树、排版、音频、存储等能力。位图留在宿主内存，应用只传句柄 |
 | 系统 APP | Launcher 展示应用列表与最近阅读，Settings 展示设置页。两者与业务应用共用 ABI、前台槽和卸载规则 |
 | 产品宿主 | ESP32 固件或桌面原生程序。选择适配器、服务、首个应用和恢复策略，驱动主循环，承载全局系统 UI |
@@ -84,11 +86,11 @@ host=./build-desktop/hosts/desktop/cartos-host
 | 整机模式 | `cartos-host --launcher` | 启动桌面，在同一进程中切换卡带。普通应用退出或故障时回到桌面，关闭宿主窗口时结束进程 |
 | 单应用模式 | `cartos-host --app inkbook_reader` 或 `cartos-host --app ./starsand.cart` | 直接启动指定应用，跳过 Launcher。应用退出或窗口关闭时结束进程，加载失败或应用故障时报告错误并退出 |
 
-在 macOS 上，可以把单应用模式的宿主、卡带和资源打包为 `WeRead.app`。两种模式共用内核与应用 ABI。详见[原生宿主的启动与退出](docs/design.md#54-macos-与-linux-原生宿主)。
+在 macOS 上，可以把单应用模式的宿主、卡带和资源打包为 `WeRead.app`。两种模式共用 CartOS Core 与应用 ABI。详见[原生宿主的启动与退出](docs/design.md#54-macos-与-linux-原生宿主)。
 
 ## 首个参考产品与 PseudoPower 生态
 
-墨水屏阅读器是首个参考产品。产品固件负责集成 CartOS，内核不依赖具体固件仓库。阅读引擎和应用私有库分别由宿主与应用引入。
+墨水屏阅读器是首个参考产品。产品固件负责集成 CartOS，Core 不依赖具体固件仓库。阅读引擎和应用私有库分别由宿主与应用引入。
 
 | 仓库 | 在参考产品中的角色 |
 |---|---|
@@ -105,7 +107,7 @@ host=./build-desktop/hosts/desktop/cartos-host
 ```text
 cartos/
 ├── docs/           # 架构、评审与 Phase 0 实施计划
-├── core/           # 纯 C11 内核（含 include/cart_host.h），独立构建为 libcartos.a
+├── core/           # 纯 C11 应用运行核心（含 include/cart_host.h），独立构建为 libcartos.a
 ├── runtime/        # 执行器（native / rv32vm / mock）与两段式加载器
 ├── abi/            # 应用契约、IDL 与生成代码
 ├── sdk/            # 应用开发工具、Guest 协同协程与共享客户端组件

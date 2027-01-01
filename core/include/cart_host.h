@@ -14,8 +14,8 @@ extern "C" {
 /* =========================================================================
  * CartOS Core (L3) — Minimal Public Host Interface (v0.6 Draft)
  *
- * Cartridge-style microkernel host runtime for ESP32, embedded Linux, and
- * macOS/Linux native hosts. Pure C11; completely display- and domain-agnostic.
+ * Host-driven application runtime core for ESP32, embedded Linux, and
+ * macOS/Linux native hosts. Pure C11 with no display or domain dependencies.
  *
  * Design invariants:
  *   1. Host owns the main event loop; the cartridge runner (VM / native) is
