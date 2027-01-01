@@ -95,7 +95,7 @@ static cart_err_t start(state_t *s)
     (void)cart_ui_add(ui, CART_UI_ROW_BTN, bar);
     s->go = cart_ui_add(ui, CART_UI_ROW_BTN, bar);
     cart_ui_set(ui, s->go, CART_UI_PROP_KEY, CART_KEY_SELECT);
-    return show(s, CART_REFRESH_FULL);
+    return show(s, CART_REFRESH_AUTO);
 }
 
 /* True if the application ends with it. */

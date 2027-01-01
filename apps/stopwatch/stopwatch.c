@@ -86,7 +86,7 @@ static cart_err_t start(state_t *s)
     s->go = add_key(ui, bar, "开始", 0u);
     (void)cart_ui_add(ui, CART_UI_ROW_BTN, bar);
     s->reset = add_key(ui, bar, "归零", 0u);
-    return show(s, CART_REFRESH_FULL);
+    return show(s, CART_REFRESH_AUTO);
 }
 
 static cart_err_t toggle(state_t *s)

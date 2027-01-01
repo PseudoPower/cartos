@@ -108,6 +108,16 @@ static const lv_color_t FAINT = {.red = 221, .green = 221, .blue = 221};
 static const lv_color_t DUSK = {.red = 96, .green = 96, .blue = 96};
 static const lv_color_t DIM = {.red = 136, .green = 136, .blue = 136};
 
+/* Something less important than the rest: grey, where the panel shows it well. */
+static lv_color_t lesser(const cart_ui_lvgl_t *ui, lv_color_t c) { return ui->cfg.two_tone ? BLACK : c; }
+
+/* In black and white a control that is off has its text struck through. */
+static void paint_label(const cart_ui_lvgl_t *ui, lv_obj_t *l, lv_color_t c, bool up)
+{
+    lv_obj_set_style_text_color(l, up || ui->cfg.two_tone ? c : DIM, 0);
+    if (ui->cfg.two_tone) lv_obj_set_style_text_decor(l, up ? LV_TEXT_DECOR_NONE : LV_TEXT_DECOR_STRIKETHROUGH, 0);
+}
+
 /* ---- Tree, shared by the trial and the real run ---- */
 
 static uint32_t find(const tree_t *t, uint32_t id)
@@ -222,18 +232,19 @@ static void row_texts(const cart_ui_lvgl_t *ui, node_t *n)
     lv_obj_set_flex_align(n->obj, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     if (!ui->compact) {
         border(n->obj, 1, LV_BORDER_SIDE_BOTTOM);
-        lv_obj_set_style_border_color(n->obj, FAINT, 0);
+        lv_obj_set_style_border_color(n->obj, lesser(ui, FAINT), 0);
     }
     lv_obj_add_flag(n->obj, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *texts = flex(n->obj, n->id, ui->compact ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+    const bool beside = ui->compact || n->kind == CART_UI_STEP_ROW;
+    lv_obj_t *texts = flex(n->obj, n->id, beside ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
     lv_obj_set_height(texts, LV_SIZE_CONTENT);
     lv_obj_set_flex_grow(texts, 1);
     n->label = label(ui, texts, FONT_BODY);
     lv_label_set_long_mode(n->label, LV_LABEL_LONG_MODE_CLIP);
-    n->detail = label(ui, texts, FONT_CAPTION);
+    n->detail = label(ui, texts, n->kind == CART_UI_STEP_ROW ? FONT_BODY : FONT_CAPTION);
     lv_label_set_long_mode(n->detail, LV_LABEL_LONG_MODE_CLIP);
-    lv_obj_set_style_text_color(n->detail, DIM, 0);
-    if (ui->compact) {
+    lv_obj_set_style_text_color(n->detail, lesser(ui, DIM), 0);
+    if (beside) {
         lv_obj_set_flex_grow(n->label, 1);
         lv_obj_set_width(n->detail, LV_SIZE_CONTENT);
         lv_obj_set_style_max_width(n->detail, LV_PCT(70), 0);
@@ -249,7 +260,8 @@ static void make_soft_key(const cart_ui_lvgl_t *ui, node_t *n, uint32_t nth)
     lv_obj_set_flex_align(n->obj, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(n->obj, ui->line, 0);
     lv_obj_add_flag(n->obj, LV_OBJ_FLAG_CLICKABLE);
-    fill(n->obj, FAINT);
+    fill(n->obj, ui->cfg.two_tone ? WHITE : FAINT);
+    if (ui->cfg.two_tone) border(n->obj, ui->line, LV_BORDER_SIDE_FULL);
     if (ui->cfg.first_soft_key != 0u) {
         const char digit[2] = {(char)(ui->cfg.first_soft_key + nth), '\0'};
         n->extra = label(ui, n->obj, FONT_CAPTION);
@@ -329,11 +341,11 @@ static void make_tile(cart_ui_lvgl_t *ui, node_t *n)
     lv_obj_set_style_text_align(n->label, LV_TEXT_ALIGN_CENTER, 0);
 }
 
-static void paint_tile(const node_t *n, bool lit, bool up)
+static void paint_tile(const cart_ui_lvgl_t *ui, const node_t *n, bool lit, bool up)
 {
     fill(n->extra, lit ? BLACK : WHITE);
-    lv_obj_set_style_text_color(n->letter, lit ? WHITE : up ? BLACK : DIM, 0);
-    lv_obj_set_style_text_color(n->label, up ? BLACK : DIM, 0);
+    paint_label(ui, n->letter, lit ? WHITE : BLACK, up || lit);
+    paint_label(ui, n->label, BLACK, up);
     if (n->image->reversed != lit) lv_obj_invalidate(n->extra);
     n->image->reversed = lit;
 }
@@ -343,16 +355,16 @@ static void paint(const cart_ui_lvgl_t *ui, const node_t *n)
 {
     const bool focused = ui->focus.node == n->id, up = all_up(&ui->tree, n, true);
     if (n->tile) {
-        paint_tile(n, focused, up);
+        paint_tile(ui, n, focused, up);
         return;
     }
     if (n->label && n->kind != CART_UI_SCREEN) {
-        lv_obj_set_style_text_color(n->label, !up ? DIM : focused ? WHITE : BLACK, 0);
+        paint_label(ui, n->label, focused ? WHITE : BLACK, up);
     }
     if (!ui->keys || !is_control(n->kind) || n->in_bar) return;
     fill(n->obj, focused ? BLACK : WHITE);
     lv_obj_set_style_bg_opa(n->obj, focused ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    if (n->detail) lv_obj_set_style_text_color(n->detail, focused ? FAINT : DIM, 0);
+    if (n->detail) lv_obj_set_style_text_color(n->detail, focused ? FAINT : lesser(ui, DIM), 0);
     if (n->extra) lv_obj_set_style_border_color(n->extra, focused ? WHITE : BLACK, 0);
 }
 
@@ -381,7 +393,7 @@ static void make_sheet(const cart_ui_lvgl_t *ui, node_t *n, lv_obj_t *root)
     lv_obj_set_size(n->obj, LV_PCT(100), LV_PCT(100));
     lv_obj_add_flag(n->obj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(n->obj, BLACK, 0);
-    lv_obj_set_style_bg_opa(n->obj, LV_OPA_30, 0);
+    lv_obj_set_style_bg_opa(n->obj, ui->cfg.two_tone ? LV_OPA_TRANSP : LV_OPA_30, 0);
     n->body = flex(n->obj, 0u, LV_FLEX_FLOW_COLUMN); /* id 0: swallows taps beside the controls */
     lv_obj_add_flag(n->body, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(n->body, bottom ? LV_PCT(100) : LV_PCT(86), LV_SIZE_CONTENT);
@@ -1264,15 +1276,20 @@ static void mark_pressed(const cart_ui_lvgl_t *ui, const node_t *n, bool on)
 {
     if (n->kind != CART_UI_ROW_BTN && n->kind != CART_UI_SWITCH_ROW && n->kind != CART_UI_STEP_ROW) return;
     if (n->in_bar) {
-        lv_obj_set_style_bg_color(n->obj, on ? DIM : FAINT, 0);
+        lv_obj_set_style_bg_color(n->obj, ui->cfg.two_tone ? (on ? BLACK : WHITE) : on ? DIM : FAINT, 0);
+        if (ui->cfg.two_tone) lv_obj_set_style_text_color(n->label, on ? WHITE : BLACK, 0);
         return;
     }
     if (n->tile) {
-        if (on) paint_tile(n, true, true);
+        if (on) paint_tile(ui, n, true, true);
         else paint(ui, n);
         return;
     }
-    lv_obj_set_style_bg_color(n->obj, FAINT, 0);
+    if (ui->cfg.two_tone) {
+        lv_obj_set_style_text_color(n->label, on ? WHITE : BLACK, 0);
+        lv_obj_set_style_text_color(n->detail, on ? WHITE : BLACK, 0);
+    }
+    lv_obj_set_style_bg_color(n->obj, ui->cfg.two_tone ? BLACK : FAINT, 0);
     lv_obj_set_style_bg_opa(n->obj, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     if (!on) paint(ui, n);
 }
@@ -1382,6 +1399,19 @@ static void swiped(cart_ui_lvgl_t *ui, node_t *n, int32_t dx, int32_t dy)
     (void)turn(ui, n, (sideways ? dx : dy) < 0 ? 1 : -1);
 }
 
+/* On a row for steps: down, up or 0 for neither. Around the value, which has "<" and
+ * ">" at its ends, or at the ends of a row without one. */
+static int way_at(const node_t *n, int32_t x)
+{
+    if (n->kind != CART_UI_STEP_ROW) return 0;
+    const bool value = n->text_len[1] != 0u;
+    lv_area_t at;
+    lv_obj_get_coords(value ? n->detail : n->obj, &at);
+    const int32_t part = lv_area_get_width(&at) / (value ? 2 : 3);
+    if (value && x < at.x1 - part) return 0;
+    return x < at.x1 + part ? -1 : x > at.x2 - part ? 1 : 0;
+}
+
 void cart_ui_lvgl_pointer(cart_ui_lvgl_t *ui, int32_t x, int32_t y, bool down)
 {
     ui->touch.x = x;
@@ -1423,11 +1453,9 @@ void cart_ui_lvgl_pointer(cart_ui_lvgl_t *ui, int32_t x, int32_t y, bool down)
         ui->focus.chosen = true;
         settle(ui);
     }
-    lv_area_t at;
-    lv_obj_get_coords(n->obj, &at);
-    const int32_t third = lv_area_get_width(&at) / 3;
-    if (!ui->touch.moved && n->kind == CART_UI_STEP_ROW && (x < at.x1 + third || x > at.x2 - third)) {
-        (void)post(ui, CART_UI_EV_STEP, n->id, x < at.x1 + third ? -1 : 1, 0u, 0u);
+    const int way = ui->touch.moved ? 0 : way_at(n, x);
+    if (way != 0) {
+        (void)post(ui, CART_UI_EV_STEP, n->id, way, 0u, 0u);
     } else if (!ui->touch.moved) tapped(ui, n);
     else if (far > ui->cfg.panel.dpi / 5) swiped(ui, n, dx, dy);
     (void)uil_mem_for_app(was);
@@ -1607,13 +1635,62 @@ bool cart_ui_lvgl_focused(const cart_ui_lvgl_t *ui, const char *needle)
 
 /* ---- Drawing ---- */
 
+#define INK_BELOW 160u /* in two tones; thin strokes need more than half */
+
+/* The pictures of the application, the only places that may be grey. */
+#define GREY_MAX 16u
+
+typedef struct {
+    lv_area_t at[GREY_MAX];
+    uint32_t  count;
+} grey_t;
+
+static void find_grey(const cart_ui_lvgl_t *ui, grey_t *out)
+{
+    out->count = 0u;
+    const tree_t *t = &ui->tree;
+    const uint32_t front = front_sheet(t);
+    for (uint32_t i = 0u; i < t->count && !ui->notice && out->count < GREY_MAX; ++i) {
+        const node_t *n = &t->node[i];
+        if ((n->kind != CART_UI_CANVAS && n->kind != CART_UI_IMAGE) || !all_up(t, n, false)) continue;
+        if (front != 0u && !is_inside(t, n->id, front)) continue; /* rough below a sheet, for a while */
+        lv_obj_get_coords(n->obj, &out->at[out->count++]);
+    }
+}
+
+/* Smooth edges cost a slow refresh on paper and look pale there. */
+static void sharpen(const cart_ui_lvgl_t *ui, const lv_area_t *a, uint8_t *pixels, uint32_t stride)
+{
+    grey_t grey;
+    find_grey(ui, &grey);
+    for (int32_t y = a->y1; y <= a->y2; ++y, pixels += stride) {
+        for (int32_t x = a->x1, end; x <= a->x2; x = end) {
+            bool keep = false;
+            end = a->x2 + 1;
+            for (uint32_t i = 0u; i < grey.count && !keep; ++i) {
+                const lv_area_t *g = &grey.at[i];
+                if (y < g->y1 || y > g->y2 || x > g->x2) continue;
+                if (x < g->x1) {
+                    if (g->x1 < end) end = g->x1;
+                } else {
+                    keep = true;
+                    if (g->x2 + 1 < end) end = g->x2 + 1;
+                }
+            }
+            for (int32_t i = x; i < end && !keep; ++i) pixels[i - a->x1] = pixels[i - a->x1] < INK_BELOW ? 0u : 255u;
+        }
+    }
+}
+
 static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *pixels)
 {
     cart_ui_lvgl_t *ui = (cart_ui_lvgl_t *)lv_display_get_user_data(d);
     const cart_panel_t *p = &ui->cfg.panel;
     const int32_t w = lv_area_get_width(a);
+    const uint32_t stride = lv_draw_buf_width_to_stride((uint32_t)w, LV_COLOR_FORMAT_L8);
+    if (ui->cfg.two_tone) sharpen(ui, a, pixels, stride);
     p->flush(p->ctx, (uint16_t)a->x1, (uint16_t)a->y1, (uint16_t)w, (uint16_t)lv_area_get_height(a), pixels,
-             lv_draw_buf_width_to_stride((uint32_t)w, LV_COLOR_FORMAT_L8), lv_display_flush_is_last(d), ui->hint);
+             stride, lv_display_flush_is_last(d), ui->hint);
     lv_display_flush_ready(d);
 }
 

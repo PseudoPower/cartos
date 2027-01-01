@@ -127,7 +127,7 @@ static cart_err_t start(state_t *s)
         (void)add_key(ui, bar, "向右", CART_KEY_RIGHT);
         if (sets) s->settings = add_key(ui, bar, "设置", 0u);
     }
-    return cart_ui_commit(ui, CART_REFRESH_FULL);
+    return cart_ui_commit(ui, CART_REFRESH_AUTO);
 }
 
 /* The list turned to another page. What cannot run says why when it is opened. */

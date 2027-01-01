@@ -496,7 +496,7 @@ static cart_err_t start(state_t *s, const cart_event_t *ev)
     if (s->compact) build_compact(s);
     else build_full(s);
     if (s->library != 0u) add_list(s);
-    err = cart_ui_commit(ui, CART_REFRESH_FULL);
+    err = cart_ui_commit(ui, CART_REFRESH_AUTO);
     return err == CART_OK ? show(s) : err;
 }
 

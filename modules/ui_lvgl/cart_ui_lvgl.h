@@ -35,6 +35,7 @@ typedef struct {
     cart_listen_t   listen;      /* for CART_UI_VISUAL, read = NULL: none. Adds CART_UI_CAP_VISUAL */
     cart_icons_t   icons;      /* of applications, for tiles; find = NULL: none */
     uint8_t        first_soft_key; /* printed on the key below the first button of a key bar, 0 = no such keys */
+    bool           two_tone;   /* paper: no shades except in pictures and canvases of the application */
 } cart_ui_lvgl_cfg_t;
 
 cart_err_t     cart_ui_lvgl_create(const cart_ui_lvgl_cfg_t *cfg, cart_ui_lvgl_t **out);

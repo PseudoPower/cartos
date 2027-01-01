@@ -55,6 +55,8 @@ static bool find_icon(void *ctx, const char *id, cart_icon_t *out)
     return true;
 }
 
+static bool two_tone;
+
 static void boot_panel(uint16_t width, uint16_t height, cart_pixel_fmt_t fmt, uint32_t caps, const lv_font_t *font)
 {
     hl_init(&env, &reg, "home", "home");
@@ -68,7 +70,7 @@ static void boot_panel(uint16_t width, uint16_t height, cart_pixel_fmt_t fmt, ui
         .fallback = font,
         .listen = {.read = font ? listen : NULL},
         .first_soft_key = font ? '3' : 0u,
-        .icons = {.find = find_icon}
+        .icons = {.find = find_icon}, .two_tone = two_tone
     };
     assert(cart_ui_lvgl_create(&cfg, &ui) == CART_OK);
     cart_ui_lvgl_t *second = NULL;
@@ -1127,6 +1129,18 @@ static void test_soft_keys(void)
     expect(CART_UI_EV_STEP, 10u, -1);
     tap(120, y);
     expect(CART_UI_EV_CLICK, 10u, 0);
+    begin(); /* with a value the arrows around it count */
+    text(10u, CART_UI_PROP_DETAIL, "< 50% >");
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    int32_t middle = 0;
+    assert(cart_ui_lvgl_find(ui, "50%", &middle, &y) && middle > 150);
+    tap(middle - 12, y);
+    expect(CART_UI_EV_STEP, 10u, -1);
+    tap(middle + 12, y);
+    expect(CART_UI_EV_STEP, 10u, 1);
+    tap(5, y);
+    expect(CART_UI_EV_CLICK, 10u, 0);
     begin();
     cart_ui_put_value(&w, 10u, CART_UI_PROP_ENABLED, 0u);
     assert(send() == CART_OK);
@@ -1242,8 +1256,54 @@ static void test_visual(void)
     finish();
 }
 
+static uint32_t greys(void)
+{
+    uint32_t n = 0u;
+    for (size_t i = 0u; i < panel.stride * panel.height; ++i) n += panel.pixels[i] != 0u && panel.pixels[i] != 255u;
+    return n;
+}
+
+/* On paper whatever the interface draws is black or white: pressed, off or behind a card. */
+static void test_two_tones(void)
+{
+    uint32_t left[2];
+    for (uint32_t pass = 0u; pass < 2u; ++pass) {
+        two_tone = pass == 1u;
+        boot(CART_PIX_L8);
+        seen = 0u;
+        begin();
+        cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+        cart_ui_put_create(&w, 2u, CART_UI_ROW_BTN, 1u);
+        text(2u, CART_UI_PROP_TEXT, "row");
+        text(2u, CART_UI_PROP_DETAIL, "detail");
+        cart_ui_put_create(&w, 3u, CART_UI_ROW_BTN, 1u);
+        text(3u, CART_UI_PROP_TEXT, "off");
+        cart_ui_put_value(&w, 3u, CART_UI_PROP_ENABLED, 0u);
+        assert(send() == CART_OK);
+        (void)cart_ui_lvgl_tick(ui);
+        left[pass] = greys();
+        int32_t x = 0, y = 0;
+        assert(cart_ui_lvgl_find(ui, "row", &x, &y));
+        cart_ui_lvgl_pointer(ui, x, y, true);
+        (void)cart_ui_lvgl_tick(ui);
+        left[pass] += greys();
+        cart_ui_lvgl_pointer(ui, x, y, false);
+        expect(CART_UI_EV_CLICK, 2u, 0);
+        begin();
+        cart_ui_put_create(&w, 4u, CART_UI_MODAL_CARD, 1u);
+        text(4u, CART_UI_PROP_TEXT, "card");
+        assert(send() == CART_OK);
+        (void)cart_ui_lvgl_tick(ui);
+        left[pass] += greys();
+        finish();
+    }
+    two_tone = false;
+    assert(left[0] != 0u && left[1] == 0u);
+}
+
 int main(void)
 {
+    test_two_tones();
     test_bar_estimates();
     test_soft_keys();
     test_visual();

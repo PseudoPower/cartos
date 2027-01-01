@@ -187,7 +187,7 @@ static bool layout(state_t *s)
         }
     }
     uint16_t w, h;
-    if (cart_ui_commit(ui, CART_REFRESH_FULL) != CART_OK || cart_ui_size(ui, area, &w, &h) != CART_OK) {
+    if (cart_ui_commit(ui, CART_REFRESH_AUTO) != CART_OK || cart_ui_size(ui, area, &w, &h) != CART_OK) {
         return false;
     }
     /* Pack a larger board in one bit on tall screens. A cell is always

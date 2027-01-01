@@ -61,7 +61,7 @@ static cart_err_t start(state_t *s, const cart_event_t *ev)
     cart_ui_init(&s->ui, ui_svc, s->batch, sizeof(s->batch));
     s->screen = cart_ui_add(&s->ui, CART_UI_SCREEN, 0u);
     s->canvas = cart_ui_add(&s->ui, CART_UI_CANVAS, s->screen);
-    err = cart_ui_commit(&s->ui, CART_REFRESH_FULL);
+    err = cart_ui_commit(&s->ui, CART_REFRESH_AUTO);
     if (err != CART_OK) return err;
     const cart_reader_source_t source = {
         .kind = CART_READER_SOURCE_URI, .uri = (const uint8_t *)s->path, .uri_len = (uint16_t)strlen(s->path)

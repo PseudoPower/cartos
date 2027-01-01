@@ -73,6 +73,9 @@ static cart_err_t start(state_t *s)
     if (err != CART_OK) return err;
     cart_ui_t *ui = &s->ui;
     cart_ui_init(ui, ui_svc, s->batch, sizeof(s->batch));
+    cart_ui_metrics_t m;
+    err = cart_ui_metrics(ui, &m);
+    if (err != CART_OK) return err;
     const uint32_t screen = cart_ui_add(ui, CART_UI_SCREEN, 0u);
     cart_ui_text(ui, cart_ui_add(ui, CART_UI_TOP_BAR, screen), CART_UI_PROP_TEXT, "设置");
     const uint32_t body = cart_ui_add(ui, CART_UI_COLUMN, screen);
@@ -88,11 +91,13 @@ static cart_err_t start(state_t *s)
     }
     const uint32_t bar = cart_ui_add(ui, CART_UI_KEY_BAR, screen);
     add_key(ui, bar, "返回", CART_KEY_BACK);
-    add_key(ui, bar, "上一项", CART_KEY_UP);
-    add_key(ui, bar, "下一项", CART_KEY_DOWN);
-    add_key(ui, bar, "减小", CART_KEY_LEFT);
-    add_key(ui, bar, "增大", CART_KEY_RIGHT);
-    return cart_ui_commit(ui, CART_REFRESH_FULL);
+    if ((m.caps & (uint32_t)CART_UI_CAP_KEYS) != 0u) { /* a finger taps the lines themselves */
+        add_key(ui, bar, "上一项", CART_KEY_UP);
+        add_key(ui, bar, "下一项", CART_KEY_DOWN);
+        add_key(ui, bar, "减小", CART_KEY_LEFT);
+        add_key(ui, bar, "增大", CART_KEY_RIGHT);
+    }
+    return cart_ui_commit(ui, CART_REFRESH_AUTO);
 }
 
 static cart_err_t step(const state_t *s, const cart_ui_event_t *e)

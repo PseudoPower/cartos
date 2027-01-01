@@ -269,7 +269,7 @@ static bool create_modules(desk_t *d)
         .sys = sys_of(d, DESK_SYS_HOST), .panel = cart_soft_panel_interface(&d->panel, c->dpi, caps), .font = d->font,
         .fallback = c->player ? &cart_pixel_12 : NULL, .app_bytes = c->player ? ui_bytes(&cart_profile_player) : 0u,
         .listen = c->player ? c->listen : (cart_listen_t){0}, .first_soft_key = c->player ? '3' : 0u,
-        .icons = cart_source_icons(&d->source)
+        .icons = cart_source_icons(&d->source), .two_tone = c->fmt != CART_PIX_L8
     };
     err = cart_ui_lvgl_create(&ui, &d->ui);
     if (err != CART_OK) return complain("cannot start the interface", err);
