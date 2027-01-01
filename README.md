@@ -2,7 +2,7 @@
 
 CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、macOS 和 Linux 上。开发者可以把它嵌入产品固件，或用同一套源码构建桌面原生程序。应用通过统一的 ABI 调用宿主提供的排版、音频和 UI 等原生服务。
 
-**当前处于 Phase 0 设计阶段。** 仓库已有[架构设计](docs/design.md)和[宿主接口草案](runtime/include/cart_host.h)。下文的构建产物、命令和目录是设计目标，尚无可运行的宿主或卡带。
+**当前处于 Phase 0 设计阶段。** 仓库已有[架构设计](docs/design.md)、[Phase 0 实施计划](docs/phase0-plan.md)和[内核接口草案](core/include/cart_host.h)。下文的构建产物、命令和目录是设计目标，尚无可运行的宿主或卡带。
 
 ## 内核、系统 APP 与固件
 
@@ -72,11 +72,11 @@ CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、m
 
 ```text
 cartos/
-├── docs/           # 架构、评审与阶段验收
-├── core/           # 纯 C11 内核，独立构建为 libcartos.a
-├── runtime/        # 当前接口草案 include/cart_host.h，规划包含执行器与加载器
+├── docs/           # 架构、评审与 Phase 0 实施计划
+├── core/           # 纯 C11 内核（含 include/cart_host.h），独立构建为 libcartos.a
+├── runtime/        # 执行器（native / mock / 未来 rv32vm）与两段式加载器
 ├── abi/            # 应用契约、IDL 与生成代码
-├── sdk/            # 应用开发工具与共享客户端组件
+├── sdk/            # 应用开发工具、Guest 协同协程与共享客户端组件
 ├── modules/        # 标准服务、可选原生服务与过渡模块
 ├── profiles/       # 产品的默认服务组合与构建配置
 ├── ports/          # ESP32 板级适配、POSIX / SDL2 平台适配

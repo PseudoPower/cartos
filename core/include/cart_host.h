@@ -10,26 +10,29 @@ extern "C" {
 #endif
 
 /* =========================================================================
- * CartOS Host Core (L3) — Minimal Public Interface Skeleton (v0.2 Draft)
+ * CartOS Core (L3) — Minimal Public Host Interface (v0.3 Draft)
  *
  * Cartridge-style microkernel host runtime for ESP32, embedded Linux, and
- * desktop simulators. Completely display- and domain-agnostic at the core.
+ * macOS/Linux native hosts. Pure C11; completely display- and domain-agnostic.
  *
  * Design invariants:
  *   1. Host owns the main event loop; the cartridge runner (VM / native) is
  *      a passive embeddable engine driven via bounded non-blocking steps
  *      with both instruction budget and monotonic wall-clock deadline.
- *   2. Native engines (UI, reader, audio, sensors, protocols) register on
- *      the Host Capability Bus, never owned by a transient VM instance.
+ *   2. Native engines (UI, reader, audio, crypto, archive, protocols) register
+ *      on the Host Capability Bus, never owned by a transient VM instance.
  *   3. Control plane (small events & UI patches) crosses the guest boundary;
- *      data plane (surfaces / blobs) stays in Host RAM/PSRAM via handles.
+ *      data plane (surfaces / blobs / streams) stays in Host RAM/PSRAM.
  *   4. Async workers NEVER create CART_SCOPE_APP handles directly; they
  *      transfer resource ownership into cart_complete_async() so Host binds
  *      the handle atomically under matching app_gen or frees it exactly once.
- *   5. Cartridge startup (CART_EV_APP_START) is an explicit Host lifecycle
- *      state driven to completion BEFORE any retained system events are
- *      popped from the FIFO queue.
- *   6. Accepted svc_start requests pre-reserve a dedicated async completion
+ *   5. Non-blocking PREFLIGHT runs on a pinned load_id BEFORE pausing or
+ *      unloading the active foreground cartridge. Incompatible targets never
+ *      disrupt the running app.
+ *   6. Cartridge startup (CART_EV_APP_START), pause (CART_EV_APP_PAUSE), and
+ *      async launch failure (CART_EV_LAUNCH_FAILED) are managed by Host state
+ *      slots rather than competing with the finite FIFO event queue.
+ *   7. Accepted svc_start requests pre-reserve a dedicated async completion
  *      slot (separate from the general FIFO queue), guaranteeing exactly one
  *      terminal delivery within the same app_gen even if the FIFO is full.
  * ========================================================================= */
@@ -52,9 +55,9 @@ typedef enum {
 
 /* =========================================================================
  * 1. Host Core Minimal System HAL
- *    Only primitives required by the host core itself (memory, monotonic clock,
- *    event-queue/async-table synchronization). Board peripherals (EPD/OLED/LCD,
- *    touch, audio, storage, network) are injected directly into L2 modules.
+ *    Only primitives required by CartOS Core itself (memory, monotonic clock,
+ *    synchronization). Board peripherals (EPD/OLED/LCD, touch, audio, storage,
+ *    network) are injected directly into their respective L2 modules.
  * ========================================================================= */
 typedef struct {
     void *ctx;
@@ -142,25 +145,97 @@ typedef struct {
 } cart_blob_desc_t;
 
 /* =========================================================================
- * 3. Coalescing Event Queue & Ownership-Safe Async Completions
+ * 3. Manifest, Preflight Diagnostics & Authorization Policy
+ *    Core stays format-agnostic (no JSON/file parsing): loaders populate
+ *    cart_manifest_t and Core runs one unified check for scan, preflight,
+ *    and CLI diagnostics.
+ * ========================================================================= */
+#define CART_APP_ID_MAX       32u /* including NUL terminator */
+#define CART_SVC_NAME_MAX     24u /* including NUL terminator */
+#define CART_MANIFEST_MAX_REQ 16u
+#define CART_MANIFEST_MAX_OPT 16u
+#define CART_EVENT_INLINE_MAX 64u
+#define CART_LAUNCH_ARGS_MAX  CART_EVENT_INLINE_MAX
+
+typedef enum {
+    CART_ARCH_NATIVE = 1, /* Phase 0 in-process C cartridge */
+    CART_ARCH_RV32IM = 2  /* Phase 1 RV32IM sandboxed .cart bytecode */
+} cart_arch_t;
+
+typedef struct {
+    char     name[CART_SVC_NAME_MAX];
+    uint16_t major_ver; /* exact major version required (no implicit >= matching) */
+} cart_svc_dep_t;
+
+/* Memory budgets explicitly separate writable runtime RAM from non-XIP image size. */
+typedef struct {
+    char           id[CART_APP_ID_MAX];
+    uint16_t       abi_ver;     /* required CartOS guest ABI version (e.g. 1) */
+    uint16_t       arch;        /* cart_arch_t */
+    uint32_t       ram_bytes;   /* writable data + bss + stack + heap budget */
+    uint32_t       image_bytes; /* code + rodata RAM size if non-XIP (0 if XIP/native) */
+    uint8_t        req_count;   /* <= CART_MANIFEST_MAX_REQ */
+    uint8_t        opt_count;   /* <= CART_MANIFEST_MAX_OPT */
+    cart_svc_dep_t requires_svc[CART_MANIFEST_MAX_REQ];
+    cart_svc_dep_t optional_svc[CART_MANIFEST_MAX_OPT];
+} cart_manifest_t;
+
+typedef enum {
+    CART_PF_OK               = 0,
+    CART_PF_LOAD_ERROR       = 1, /* missing image, IO error, corrupt manifest */
+    CART_PF_MANIFEST_INVALID = 2, /* bad fields, id mismatch, req/opt overlap */
+    CART_PF_ABI_MISMATCH     = 3,
+    CART_PF_ARCH_MISMATCH    = 4,
+    CART_PF_RAM_EXCEEDED     = 5,
+    CART_PF_IMAGE_EXCEEDED   = 6,
+    CART_PF_SVC_MISSING      = 7,
+    CART_PF_SVC_VER_MISMATCH = 8,
+    CART_PF_SVC_DENIED       = 9  /* blocked by authorize_svc policy */
+} cart_preflight_reason_t;
+
+typedef struct {
+    char                    app_id[CART_APP_ID_MAX];
+    cart_preflight_reason_t reason;
+    char                    detail_name[CART_SVC_NAME_MAX]; /* failing service name if any */
+    uint32_t                expected; /* required ABI / arch / major_ver / bytes */
+    uint32_t                actual;   /* host supported ABI / arch / ver / limit */
+    cart_err_t              io_err;   /* underlying error when reason == CART_PF_LOAD_ERROR */
+} cart_preflight_diag_t;
+
+/* Exact 64-byte payload carried inside CART_EV_LAUNCH_FAILED.payload[]
+ * (ev.arg0 = cart_preflight_reason_t, ev.arg1 = io_err). Zero implicit padding. */
+typedef struct {
+    uint32_t expected;
+    uint32_t actual;
+    char     app_id[CART_APP_ID_MAX];
+    char     detail_name[CART_SVC_NAME_MAX];
+} cart_launch_fail_payload_t;
+
+/* Optional per-app service authorization policy shared by PREFLIGHT and svc_bind().
+ * Manifest declarations NEVER grant privilege; returning false denies binding.
+ * NULL allows access to all registered services. */
+typedef bool (*cart_authorize_svc_fn)(void *ctx,
+                                      const char *app_id,
+                                      const char *svc_name,
+                                      uint16_t major_ver);
+
+/* =========================================================================
+ * 4. Coalescing Event Queue & Ownership-Safe Async Completions
  * ========================================================================= */
 typedef enum {
-    CART_EV_APP_START  = 1, /* synthesized by Host lifecycle state (never queued) */
-    CART_EV_APP_PAUSE  = 2, /* synthesized pre-eject notice under pause budget */
-    CART_EV_UI         = 3, /* low-frequency semantic UI event (click/page/etc.) */
-    CART_EV_ASYNC_DONE = 4, /* published from pre-reserved async completion slot */
-    CART_EV_SERVICE    = 5, /* async service state update (audio/sensor/net) */
-    CART_EV_KEY        = 6, /* semantic hardware key (bezel/volume/dpad/power) */
-    CART_EV_TIMER      = 7  /* coalesced periodic or one-shot cartridge timer */
+    CART_EV_APP_START     = 1, /* synthesized by Host lifecycle state (never queued) */
+    CART_EV_APP_PAUSE     = 2, /* synthesized pre-eject notice under pause budget */
+    CART_EV_UI            = 3, /* low-frequency semantic UI event (click/page/etc.) */
+    CART_EV_ASYNC_DONE    = 4, /* published from pre-reserved async completion slot */
+    CART_EV_SERVICE       = 5, /* async service state update (audio/sensor/net) */
+    CART_EV_KEY           = 6, /* semantic hardware key (bezel/volume/dpad/power) */
+    CART_EV_TIMER         = 7, /* coalesced periodic or one-shot cartridge timer */
+    CART_EV_LAUNCH_FAILED = 8  /* synthesized to caller when async preflight fails */
 } cart_event_type_t;
 
 /* Special target_app_gen value: event survives cartridge switches and is
  * delivered to the active cartridge only AFTER CART_EV_APP_START completes. */
-#define CART_APP_GEN_SYSTEM   ((uint32_t)0u)
-
-#define CART_APP_ID_MAX       32u /* including NUL terminator */
-#define CART_EVENT_INLINE_MAX 64u
-#define CART_LAUNCH_ARGS_MAX  CART_EVENT_INLINE_MAX
+#define CART_APP_GEN_SYSTEM ((uint32_t)0u)
 
 /* Bitflags for cart_event_t.flags */
 enum {
@@ -174,8 +249,8 @@ typedef struct {
     uint16_t      source_svc_id;  /* 0 for host system events */
     uint32_t      target_app_gen; /* 0 = system-retained; non-zero = bound to app_gen */
     uint32_t      coalesce_key;   /* 0 = strict FIFO; non-zero = coalesce on (type,source_svc_id,target_app_gen,coalesce_key) */
-    uint32_t      arg0;           /* node_id / req_id / key_code / timer_id */
-    int32_t       arg1;           /* status (cart_err_t) / value / flags */
+    uint32_t      arg0;           /* node_id / req_id / key_code / timer_id / pf_reason */
+    int32_t       arg1;           /* status (cart_err_t) / value / flags / io_err */
     cart_handle_t handle;         /* optional materialized handle (e.g. Surface / Blob) */
     uint16_t      payload_len;    /* <= CART_EVENT_INLINE_MAX */
     uint16_t      flags;          /* CART_EV_FLAG_* */
@@ -219,12 +294,14 @@ cart_err_t cart_complete_async(cart_host_t *host,
                                const cart_async_resource_t *resource);
 
 /* =========================================================================
- * 4. L2 Service Registration Contract (Host Capability Bus)
+ * 5. L2 Service Registration Contract (Host Capability Bus)
  *    Static registration on MCU; optional dlopen(cart_module_init_fn) on POSIX.
+ *    Multiple major versions of the same service name may coexist (e.g. a v1
+ *    compatibility shim alongside v2); duplicate (name, version) is rejected.
  * ========================================================================= */
 typedef struct {
-    const char *name;     /* e.g. "ui.tree", "reader", "audio", "sensor" */
-    uint16_t    version;  /* major protocol version checked by svc_bind */
+    const char *name;     /* e.g. "ui.tree", "reader", "audio", "crypto" */
+    uint16_t    version;  /* exact major version served by this registration */
     void       *ctx;
 
     /* Fast non-blocking call (microseconds to low milliseconds). */
@@ -254,10 +331,21 @@ cart_err_t cart_register_service(cart_host_t *host,
                                  const cart_service_t *svc,
                                  uint16_t *out_svc_id);
 
+/* Binds exact major_ver for the active cartridge (or host when app_id is NULL).
+ * Distinguishes CART_ERR_NOT_FOUND (no service of that name), CART_ERR_VERSION
+ * (name exists but not at major_ver), and CART_ERR_DENIED (policy rejected). */
 cart_err_t cart_bind_service(cart_host_t *host,
                              const char *name,
-                             uint16_t min_ver,
+                             uint16_t major_ver,
                              uint16_t *out_svc_id);
+
+/* Unified read-only manifest compatibility check shared by scan, PREFLIGHT,
+ * and CLI check tools. Evaluates ABI, arch, memory budgets, required services
+ * (exact major_ver), and authorize_svc policy. */
+cart_err_t cart_host_check_manifest(const cart_host_t *host,
+                                    const cart_manifest_t *manifest,
+                                    bool is_xip,
+                                    cart_preflight_diag_t *out_diag);
 
 /* Signal to Host that the UI backend has pending visual changes to flush. */
 void     cart_host_mark_ui_dirty(cart_host_t *host);
@@ -267,21 +355,21 @@ uint32_t cart_host_app_gen(const cart_host_t *host);
 typedef cart_err_t (*cart_module_init_fn)(cart_host_t *host);
 
 /* =========================================================================
- * 5. Pluggable Cartridge Runner & Non-Blocking Cartridge Loader
- *    Phase 0: native_runner (in-process C cartridge) + mock runner for tests
+ * 6. Pluggable Cartridge Runner & Two-Stage Non-Blocking Loader
+ *    Phase 0: native_runner (in-process C) + mock_runner (interruptible tests)
  *    Phase 1: rv32vm_runner (sandboxed RV32IM interpreter executing .cart)
  * ========================================================================= */
 typedef enum {
     CART_STEP_WAITING    = 0, /* event handled or guest yielded at wait_event */
     CART_STEP_BUDGET_HIT = 1, /* hit insn_budget or deadline_us; resume next pump */
-    CART_STEP_EXITED     = 2, /* cartridge exited normally -> return to fallback */
+    CART_STEP_EXITED     = 2, /* cartridge exited normally */
     CART_STEP_FAULT      = 3  /* OOB / illegal opcode / watchdog -> kill & recover */
 } cart_step_status_t;
 
 /* Fixed host primitives exposed to cartridges (VM ecalls map directly here). */
 typedef struct {
     cart_err_t (*svc_bind)(cart_host_t *host,
-                           const char *name, uint16_t min_ver,
+                           const char *name, uint16_t major_ver,
                            uint16_t *out_id);
     cart_err_t (*svc_call)(cart_host_t *host,
                            uint16_t svc_id, uint16_t op,
@@ -301,6 +389,9 @@ typedef struct {
                             uint8_t *dst,
                             size_t *io_len,
                             uint32_t *out_total_len);
+    /* Launcher mode: accepts candidate switch for async PREFLIGHT (CART_OK);
+     * preflight failure notifies caller via CART_EV_LAUNCH_FAILED.
+     * Single-app mode: always returns CART_ERR_DENIED. */
     cart_err_t (*launch_app)(cart_host_t *host,
                              const char *app_id,
                              const uint8_t *args, size_t args_len);
@@ -324,65 +415,111 @@ typedef struct {
 } cart_runner_t;
 
 typedef enum {
-    CART_LOAD_PENDING = 0, /* still loading/verifying off the main loop */
-    CART_LOAD_READY   = 1, /* image buffer ready for runner.load() */
-    CART_LOAD_ERROR   = 2  /* missing / IO error / bad CRC / ABI mismatch */
+    CART_LOAD_PENDING = 0, /* still reading/verifying off the main loop */
+    CART_LOAD_READY   = 1, /* requested stage (inspect or body) completed */
+    CART_LOAD_ERROR   = 2  /* missing / IO error / bad CRC / image changed */
 } cart_load_status_t;
 
-/* Non-blocking cartridge image loader so slow SD card I/O never stalls
- * cart_host_pump(). Flash-XIP / static tables return READY on first poll.
- * Background IO loaders may call sys.wake_host_fn() when ready. */
+/* Two-stage non-blocking loader sharing a single pinned load_id:
+ *   Stage 1 (PREFLIGHT): begin_inspect -> poll_inspect -> manifest & is_xip
+ *     Pins open file or version fingerprint while old cartridge stays running.
+ *   Stage 2 (LOADING):   begin_load_body -> poll_load_body -> image buffer
+ *     Called only after preflight passes and old cartridge is unloaded; verifies
+ *     the loaded body still matches Stage 1 (no Manifest-vs-Body TOCTOU).
+ *   Cleanup:             release_load(load_id, buf_or_null)
+ *     Safe to call after failed preflight, mid-load cancel, or cartridge unload. */
 typedef struct {
     void *ctx;
-    cart_err_t (*begin_load)(void *ctx, const char *app_id, uint32_t load_id);
-    cart_load_status_t (*poll_load)(void *ctx,
-                                    uint32_t load_id,
-                                    const uint8_t **out_buf,
-                                    size_t *out_len,
-                                    cart_err_t *out_err);
+    cart_err_t (*begin_inspect)(void *ctx, const char *app_id, uint32_t load_id);
+    cart_load_status_t (*poll_inspect)(void *ctx,
+                                       uint32_t load_id,
+                                       cart_manifest_t *out_manifest,
+                                       bool *out_is_xip,
+                                       cart_err_t *out_err);
+    cart_err_t (*begin_load_body)(void *ctx, uint32_t load_id);
+    cart_load_status_t (*poll_load_body)(void *ctx,
+                                         uint32_t load_id,
+                                         const uint8_t **out_buf,
+                                         size_t *out_len,
+                                         cart_err_t *out_err);
     void (*release_load)(void *ctx, uint32_t load_id, const uint8_t *buf);
 } cart_app_loader_t;
 
 /* =========================================================================
- * 6. Host Lifecycle, Deferred Cartridge Switching & Non-Blocking Pump
+ * 7. Host Mode, Lifecycle, Safe Shutdown & Non-Blocking Pump
  * ========================================================================= */
+typedef enum {
+    CART_HOST_MODE_LAUNCHER   = 0, /* multi-app device: exit -> home, fault -> fallback */
+    CART_HOST_MODE_SINGLE_APP = 1  /* standalone process: deny switch, exit/fault -> stop */
+} cart_host_mode_t;
+
+typedef enum {
+    CART_STOP_NONE             = 0, /* host still active */
+    CART_STOP_APP_EXITED       = 1, /* single-app exited cleanly (exit code 0) */
+    CART_STOP_PREFLIGHT_FAILED = 2, /* single-app failed manifest/dependency preflight */
+    CART_STOP_LOAD_FAILED      = 3, /* single-app image load/CRC/runner.load failed */
+    CART_STOP_APP_FAULT        = 4, /* single-app faulted or exceeded event timeout */
+    CART_STOP_FALLBACK_FAILED  = 5, /* launcher mode: built-in fallback failed/faulted */
+    CART_STOP_SHUTDOWN         = 6  /* cart_host_shutdown() was requested */
+} cart_stop_reason_t;
+
 typedef struct {
-    cart_sys_hal_t    sys;
-    cart_runner_t     runner;
-    cart_app_loader_t loader;
-    const char       *fallback_app_id;      /* e.g. "launcher" (prefer Flash-XIP) */
-    uint32_t          event_wall_timeout_ms;/* wall-clock cap from first dispatch to WAITING (e.g. 300) */
-    uint32_t          event_exec_timeout_ms;/* optional cumulative exec cap (0 = disabled, e.g. 100) */
-    uint32_t          pause_budget_insns;   /* bounded instructions for CART_EV_APP_PAUSE (e.g. 20000) */
-    uint32_t          pause_wall_timeout_ms;/* wall-clock cap for CART_EV_APP_PAUSE (e.g. 30) */
-    uint32_t          event_queue_cap;      /* 0 = default (e.g. 64) */
-    uint32_t          async_table_cap;      /* 0 = default (e.g. 16); pre-reserved async slots */
-    uint32_t          handle_table_cap;     /* 0 = default (e.g. 256) */
+    cart_sys_hal_t        sys;
+    cart_runner_t         runner;
+    cart_app_loader_t     loader;
+    cart_host_mode_t      mode;
+    const char           *home_app_id;          /* launcher mode: normal exit target (defaults to fallback) */
+    const char           *fallback_app_id;      /* launcher mode: safe Flash-XIP recovery target */
+    cart_authorize_svc_fn authorize_svc;        /* optional policy callback; NULL allows all */
+    void                 *authorize_ctx;
+    uint16_t              supported_abi_ver;    /* e.g. 1 */
+    uint16_t              runner_arch;          /* cart_arch_t */
+    uint32_t              max_app_ram_bytes;    /* 0 = unlimited */
+    uint32_t              max_app_image_bytes;  /* 0 = unlimited (or XIP-only) */
+    uint32_t              event_wall_timeout_ms;/* wall-clock cap from first dispatch to WAITING (e.g. 300) */
+    uint32_t              event_exec_timeout_ms;/* optional cumulative exec cap (0 = disabled, e.g. 100) */
+    uint32_t              pause_budget_insns;   /* bounded instructions for CART_EV_APP_PAUSE (e.g. 20000) */
+    uint32_t              pause_wall_timeout_ms;/* wall-clock cap for CART_EV_APP_PAUSE (e.g. 30) */
+    uint32_t              event_queue_cap;      /* 0 = default (e.g. 64) */
+    uint32_t              async_table_cap;      /* 0 = default (e.g. 16); pre-reserved async slots */
+    uint32_t              handle_table_cap;     /* 0 = default (e.g. 256) */
 } cart_host_cfg_t;
 
 cart_host_t *cart_host_create(const cart_host_cfg_t *cfg);
+
+/* Two-phase clean teardown for multi-threaded hosts:
+ *   1. cart_host_shutdown(host): rejects new switches/async starts, unloads the
+ *      foreground cartridge, invokes on_app_unload, cancels pending loads, and
+ *      reaps CART_SCOPE_APP handles & async slots.
+ *   2. Product host stops and joins all L2 background worker threads.
+ *   3. cart_host_destroy(host): reaps CART_SCOPE_SYSTEM handles and frees host. */
+void         cart_host_shutdown(cart_host_t *host);
 void         cart_host_destroy(cart_host_t *host);
 
-/* Requests switching the foreground cartridge.
+/* Requests starting/switching to app_id.
  * - Synchronously validates and deep-copies app_id (< CART_APP_ID_MAX) and
- *   args (<= CART_LAUNCH_ARGS_MAX) into Host storage BEFORE returning, so the
- *   caller may immediately overwrite or free its buffers.
- * - Returns CART_ERR_OVERFLOW if app_id or args exceeds limits without
- *   altering current or pending state.
- * - Returns CART_ERR_BUSY if a non-fault switch is already pending.
- * - Actual eject/load is deferred safely to cart_host_pump(). */
+ *   args (<= CART_LAUNCH_ARGS_MAX) BEFORE returning; caller may overwrite/free
+ *   its buffers immediately.
+ * - Returns CART_ERR_OVERFLOW if app_id or args exceeds limits without altering state.
+ * - Returns CART_ERR_BUSY if a candidate preflight or non-fault switch is pending.
+ * - In CART_HOST_MODE_SINGLE_APP, allowed once for initial launch; subsequent
+ *   switches return CART_ERR_DENIED. */
 cart_err_t   cart_host_request_switch(cart_host_t *host,
                                       const char *app_id,
                                       const uint8_t *args,
                                       size_t args_len);
 
+/* Returns the most recent preflight diagnostic (valid until next preflight). */
+const cart_preflight_diag_t *cart_host_last_preflight_diag(const cart_host_t *host);
+
 typedef struct {
-    bool did_work;     /* executed a lifecycle step, event, or continuation slice */
-    bool needs_more;   /* Host has immediately runnable work (pending switch, START/PAUSE,
-                        * unfinished BUDGET_HIT slice, ready async slot, or queued event) */
-    bool waiting_load; /* waiting on async cartridge IO loader (no CPU spin needed) */
-    bool ui_dirty;     /* UI backend marked dirty during this pump cycle */
-    bool fault_halted; /* fallback cartridge itself failed/faulted; BSP should show recovery UI */
+    bool               did_work;     /* executed a lifecycle step, event, or continuation slice */
+    bool               needs_more;   /* Host has immediately runnable work (preflight ready,
+                                      * pending switch, START/PAUSE, BUDGET_HIT slice,
+                                      * ready async slot, pending launch-fail, or queued event) */
+    bool               waiting_load; /* waiting on async inspect/body IO with no runnable work */
+    bool               ui_dirty;     /* UI backend marked dirty during this pump cycle */
+    cart_stop_reason_t stop_reason;  /* CART_STOP_NONE while running; tells host why to stop/recover */
 } cart_pump_result_t;
 
 /* Non-blocking main-loop entry point. Call from LVGL timer, FreeRTOS UI task,
