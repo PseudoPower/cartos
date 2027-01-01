@@ -2,7 +2,7 @@
 
 CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、macOS 和 Linux 上。开发者可以把它嵌入产品固件，或用同一套源码构建桌面原生程序。应用通过统一的 ABI 调用宿主提供的排版、音频和 UI 等原生服务。
 
-**当前处于 Phase 0。** 内核（M1）、ABI 与 Native Runner（M2）和桌面宿主（M3）已实现。`cartos-host` 可以在 macOS 和 Linux 上运行桌面、阅读器和音乐三款参考应用，见 [M3 实施计划](docs/m3-plan.md)。真机移植（M4）、与现网固件的双线合流及阶段 B 切流安排见 [M4 与双线合流实施计划](docs/m4-plan.md)。下文与 ESP32 固件有关的产物和目录是设计目标。RV32IM 执行器与 `.cart` 的打包、加载已提前实现，见 [`sdk/cart/README.md`](sdk/cart/README.md)，但还没有接入 `cartos-host`。整体安排见[架构设计](docs/design.md)和 [Phase 0 实施计划](docs/phase0-plan.md)。
+**当前处于 Phase 0。** 内核（M1）、ABI 与 Native Runner（M2）和桌面宿主（M3）已实现。`cartos-host` 可以在 macOS 和 Linux 上运行桌面、阅读器和音乐三款参考应用，见 [M3 实施计划](docs/m3-plan.md)。下一步桌面 `.cart` 运行链闭环与 `tetris.cart` 卡带见 [A0 实施计划](docs/a0-plan.md)，真机移植（M4）、与现网固件的双线合流及阶段 B 切流安排见 [M4 与双线合流实施计划](docs/m4-plan.md)。下文与 ESP32 固件有关的产物和目录是设计目标。RV32IM 执行器与 `.cart` 的打包、加载已提前实现，见 [`sdk/cart/README.md`](sdk/cart/README.md)，但还没有接入 `cartos-host`。整体安排见[架构设计](docs/design.md)和 [Phase 0 实施计划](docs/phase0-plan.md)。
 
 ## 在电脑上试用
 
