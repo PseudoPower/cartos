@@ -297,12 +297,7 @@ static void enter_pause_or_load(cart_host_t *host)
         return;
     }
     host->pause_insns_left = host->cfg.pause_budget_insns;
-    host->event_clock = (cart_event_clock_t){
-        .wall_deadline_us = cart_deadline_us(
-            cart_now_us(host), (uint64_t)host->cfg.pause_wall_timeout_ms * 1000u),
-        .exec_limit_us = 0u,
-        .exec_used_us  = 0u
-    };
+    host->event_clock = (cart_event_clock_t){0}; /* step_pause starts it at the first step */
     host->state = CART_STATE_PAUSING;
 }
 
@@ -393,13 +388,18 @@ static bool step_pause(cart_host_t *host, uint32_t insn_budget, uint64_t pump_de
     }
     if (pump_deadline && before >= pump_deadline) return false;
 
+    const bool first = (host->state == CART_STATE_PAUSING);
+    if (first) {
+        host->event_clock.wall_deadline_us = cart_deadline_us(
+            before, (uint64_t)host->cfg.pause_wall_timeout_ms * 1000u);
+    }
     const uint64_t step_dl = cart_step_deadline(&host->event_clock, before, pump_deadline);
     const uint32_t grant = (insn_budget < host->pause_insns_left)
                                ? insn_budget
                                : host->pause_insns_left;
 
     const cart_event_t *ev_ptr = NULL;
-    if (host->state == CART_STATE_PAUSING) {
+    if (first) {
         host->cur_event = (cart_event_t){
             .type           = CART_EV_APP_PAUSE,
             .target_app_gen = host->live_app_gen
@@ -492,26 +492,16 @@ static void finish_foreground_abnormal(cart_host_t *host, bool clean_exit)
                            clean_exit ? CART_STOP_APP_EXITED : CART_STOP_APP_FAULT);
 }
 
-static bool step_event(cart_host_t *host,
-                       const cart_event_t *ev_or_null,
-                       bool is_start,
-                       uint32_t insn_budget,
-                       uint64_t pump_deadline)
+/* `before` is the clock read that passed the caller's deadline checks. Nothing
+ * may refuse the step after that read: a new event has already left its slot. */
+static void run_event_step(cart_host_t *host,
+                           const cart_event_t *ev_or_null,
+                           bool is_start,
+                           uint32_t insn_budget,
+                           uint64_t pump_deadline,
+                           uint64_t before)
 {
-    const uint64_t before = cart_now_us(host);
     if (ev_or_null) init_event_clock(host, before);
-
-    if (cart_event_expired(&host->event_clock, before)) {
-        finish_foreground_abnormal(host, false);
-        return true;
-    }
-    if (pump_deadline && before >= pump_deadline) {
-        if (ev_or_null) {
-            /* New event not yet started; caller only invokes step_event after checking pump_deadline. */
-            return false;
-        }
-        return false;
-    }
 
     const uint64_t step_dl = cart_step_deadline(&host->event_clock, before, pump_deadline);
     const cart_step_status_t st = host->cfg.runner.step(
@@ -522,7 +512,7 @@ static bool step_event(cart_host_t *host,
 
     if (cart_event_expired(&host->event_clock, after)) {
         finish_foreground_abnormal(host, false);
-        return true;
+        return;
     }
 
     switch (st) {
@@ -540,6 +530,23 @@ static bool step_event(cart_host_t *host,
         finish_foreground_abnormal(host, false);
         break;
     }
+}
+
+/* START, which the STARTING state rebuilds on every attempt, or a NULL resume. */
+static bool step_event(cart_host_t *host,
+                       const cart_event_t *ev_or_null,
+                       bool is_start,
+                       uint32_t insn_budget,
+                       uint64_t pump_deadline)
+{
+    const uint64_t before = cart_now_us(host);
+    if (!ev_or_null && cart_event_expired(&host->event_clock, before)) {
+        finish_foreground_abnormal(host, false);
+        return true;
+    }
+    if (pump_deadline && before >= pump_deadline) return false;
+
+    run_event_step(host, ev_or_null, is_start, insn_budget, pump_deadline, before);
     return true;
 }
 
@@ -548,21 +555,28 @@ static bool dispatch_regular(cart_host_t *host, uint32_t insn_budget, uint64_t p
     const uint64_t now = cart_now_us(host);
     if (pump_deadline && now >= pump_deadline) return false;
 
-    if (cart_take_launch_failure(&host->launch_fail_slot, host->live_app_gen, &host->cur_event)) {
-        return step_event(host, &host->cur_event, false, insn_budget, pump_deadline);
+    const bool has_fail = (host->launch_fail_slot.target_app_gen != 0u);
+    cart_pick_t pick = CART_PICK_NONE;
+    if (!has_fail) {
+        bool has_fifo = false, has_ready = false;
+        cart_lock(host);
+        has_fifo = cart_event_has_queued_locked(host);
+        has_ready = cart_async_has_ready_locked(host);
+        cart_unlock(host);
+
+        pick = cart_pick_regular(host->last_pick, has_fifo, has_ready);
+        if (pick == CART_PICK_NONE) return false;
     }
 
-    bool has_fifo = false, has_ready = false;
-    cart_lock(host);
-    has_fifo = cart_event_has_queued_locked(host);
-    has_ready = cart_async_has_ready_locked(host);
-    cart_unlock(host);
-
-    const cart_pick_t pick = cart_pick_regular(host->last_pick, has_fifo, has_ready);
-    if (pick == CART_PICK_NONE) return false;
+    /* Take the event only after the last deadline check. Until then it stays in
+     * its own slot, where coalescing, switch, shutdown and BUSY rules apply. */
+    const uint64_t before = cart_now_us(host);
+    if (pump_deadline && before >= pump_deadline) return false;
 
     bool got = false;
-    if (pick == CART_PICK_FIFO) {
+    if (has_fail) {
+        got = cart_take_launch_failure(&host->launch_fail_slot, host->live_app_gen, &host->cur_event);
+    } else if (pick == CART_PICK_FIFO) {
         cart_lock(host);
         got = cart_event_pop_locked(host, &host->cur_event);
         cart_unlock(host);
@@ -571,8 +585,9 @@ static bool dispatch_regular(cart_host_t *host, uint32_t insn_budget, uint64_t p
     }
     if (!got) return false;
 
-    host->last_pick = pick;
-    return step_event(host, &host->cur_event, false, insn_budget, pump_deadline);
+    if (!has_fail) host->last_pick = pick;
+    run_event_step(host, &host->cur_event, false, insn_budget, pump_deadline, before);
+    return true;
 }
 
 static void fill_pump_flags(cart_host_t *host, cart_pump_result_t *res)
