@@ -1,6 +1,6 @@
 # M3 实施计划（Phase 0b-2：macOS / Linux 原生宿主与首批真实模块）
 
-> **状态**：已完成，只差 Ubuntu 上的首次 CI 结果。各步进度见 §6，门禁见 §7。基线为 `9d3f80c`。
+> **状态**：已完成。各步进度见 §6，门禁见 §7。基线为 `9d3f80c`。
 >
 > **上游文档**：[Phase 0 实施计划 §4](phase0-plan.md#4-m3phase-0b-2macos--linux-原生宿主与首批真实模块) 规定 M3 交付什么，[架构设计](design.md) 规定契约。本文规定怎么做、按什么顺序做、怎样算完成。标有“新定”的内容是上游没有写明、由本文补上的。
 
@@ -161,7 +161,7 @@ cartos-host services | inspect <id> | check <id>
 | **S5 应用** | SDK 设置面板与目录抽屉，三款应用 | 边界检查通过，在真实模块上跑通 | 完成 |
 | **S6 宿主** | `cartos-host`、命令行、回放 | 两种模式和全部退出码有自动用例 | 完成 |
 | **S7 窗口** | SDL 窗口、键鼠、声卡 | 本机实际运行并截图确认 | 完成 |
-| **S8 验收** | **T23**、连续切换 100 次、CI、文档 | §7 全部满足 | 完成，Ubuntu 待 CI 首次运行 |
+| **S8 验收** | **T23**、连续切换 100 次、CI、文档 | §7 全部满足 | 完成 |
 
 依赖关系：S0 → S1 → S2 → S5 → S6 → S7 → S8。S3、S4 只依赖 S1，S5 需要 S2–S4。
 
@@ -172,7 +172,7 @@ cartos-host services | inspect <id> | check <id>
 - [x] `--launcher` 和 `--app` 的行为符合设计 §5.4，退出码符合 §5.5。
 - [x] 桌面、阅读器、音乐之间连续切换 100 次，三个内存池和存活分配无净增，音频不断流。
 - [x] Release（自有代码 512 B 栈帧检查）、ASan/UBSan、TSan 通过。M1、M2 的检查仍然通过。
-- [ ] macOS 与 Ubuntu 均能构建并通过测试。macOS 已在本机通过，Ubuntu 由 CI 的 `desktop` 任务验证。
+- [x] macOS 与 Ubuntu 均能构建并通过测试，由 CI 的 `desktop` 任务持续检查。
 
 T23、100 次切换和按 Reader 预设额度读完整本书都在 [`test_acceptance.c`](../tests/desktop/test_acceptance.c)。[`check_heap.sh`](../tools/check_heap.sh) 检查 LVGL、`ibreader`、`libikb` 和各模块的目标文件，确认没有直接调用 C 堆。字形缓存随出现的文字逐渐填满，它的分配次数不要求不变，字节数由系统池封顶。
 
