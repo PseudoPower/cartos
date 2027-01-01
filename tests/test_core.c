@@ -1843,6 +1843,27 @@ static void test_t09_two_stage_loader(void)
     assert(mock_loader_live_count(&g_loader) == 0u);
     assert(g_loader.double_release_errors == 0u && g_loader.bad_buf_errors == 0u && g_loader.id_reuse_errors == 0u);
     env_destroy(&g_env);
+
+    /* R3-3: cold-start cart_host_start owns an unaccepted first inspect. */
+    env_init(&g_env);
+    mock_runner_init(&g_runner, NULL, NULL);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_app_entry_t *home = mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    home->begin_inspect_err = CART_ERR_IO;
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_start(host, "home", NULL, 0u) == CART_ERR_IO);
+    assert(g_loader.release_count == 0u);
+    pump_until_running(host, 16u);
+    assert(g_runner.loaded_image == g_img_fb);
+    assert(g_loader.release_count == 0u);
+    cart_host_shutdown(host);
+    assert(cart_host_destroy(host) == CART_OK);
+    assert(g_loader.release_count == 1u); /* only the accepted fallback load_id */
+    assert(strcmp(g_loader.releases[0].app_id, "fallback") == 0);
+    env_destroy(&g_env);
 }
 
 /* =========================================================================
@@ -2180,6 +2201,28 @@ static void test_t12_single_app_mode(void)
         assert(cart_host_destroy(host) == CART_OK);
         env_destroy(&g_env);
     }
+
+    /* R3-3: single-app cold start stops when the first inspect is rejected. */
+    env_init(&g_env);
+    mock_runner_init(&g_runner, NULL, NULL);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_app_entry_t *a = mock_loader_add_app(&g_loader, "appA", g_img_a, sizeof(g_img_a), true);
+    a->begin_inspect_err = CART_ERR_IO;
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.mode = CART_HOST_MODE_SINGLE_APP;
+    g_cfg.home_app_id = NULL;
+    g_cfg.fallback_app_id = NULL;
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_start(host, "appA", NULL, 0u) == CART_ERR_IO);
+    assert(g_loader.release_count == 0u);
+    const cart_pump_result_t stopped = cart_host_pump(host, 50000u, 4000u);
+    assert(stopped.stop_reason == CART_STOP_PREFLIGHT_FAILED && !stopped.needs_more);
+    assert(g_loader.release_count == 0u);
+    cart_host_shutdown(host);
+    assert(cart_host_destroy(host) == CART_OK);
+    assert(g_loader.release_count == 0u);
+    env_destroy(&g_env);
 }
 
 /* =========================================================================

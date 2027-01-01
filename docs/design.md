@@ -190,13 +190,13 @@ L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
 
 1. `app_main()` 初始化存储、内存池、显示、输入与音频等板级资源。
 2. 注入系统 HAL、Runner 和非阻塞加载器，配置内置桌面的 `fallback_app_id`，调用 `cart_host_create()`。
-3. 按 Profile 选择并注册服务，对首个应用和内置恢复桌面检查依赖，通过 `cart_host_request_switch()` 请求启动。
+3. 按 Profile 选择并注册服务，对首个应用和内置恢复桌面检查依赖，通过 `cart_host_start()` 请求启动。`cart_host_start` 拥有未被受理的首次请求：若 `begin_inspect` 同步拒绝，整机模式尝试内置 `fallback_app_id` 一次，单应用模式以 `CART_STOP_PREFLIGHT_FAILED` 停止。`cart_host_request_switch()` 仍同步返回该错误，调用方可重试；后续切换的同步拒绝不会自动回落。
 4. FreeRTOS UI 任务调用 `cart_host_pump(host, 50000, 4000)`，根据 `ui_dirty` 刷新，根据 `stop_reason == CART_STOP_FALLBACK_FAILED` 进入原生恢复流程。
 
 **正常返回和故障恢复可以使用不同的桌面。** 整机固件在 Flash 中保留内置 Launcher。Phase 1 支持从 SD 卡加载替代桌面，两者使用不同的应用 ID。
 
 - 开机、按 Home 或普通应用正常退出时，宿主启动产品选定的桌面。
-- 若目标依赖预检失败，保留仍在运行的前台应用。冷启动失败、卸载后加载失败或运行故障时，宿主通过 `fallback_app_id` 直接选择 Flash 内置的 `launcher.cart`，避免再次打开损坏的外部文件。
+- 若目标依赖预检失败，保留仍在运行的前台应用。冷启动失败、卸载后加载失败或运行故障时，宿主通过 `fallback_app_id` 直接选择 Flash 内置的 `launcher.cart`，避免再次打开损坏的外部文件。冷启动时若首次 `begin_inspect` 同步失败，由 `cart_host_start` 接手：整机尝试内置桌面一次，单应用报告 `CART_STOP_PREFLIGHT_FAILED`。
 - 内置桌面也无法运行时，宿主停止重试，由原生系统 UI 提供恢复入口。恢复界面不依赖任何卡带或外置存储。
 
 ### 3.4 系统服务与 APP 私有库

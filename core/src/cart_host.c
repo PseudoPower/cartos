@@ -881,6 +881,51 @@ cart_err_t cart_host_request_switch(cart_host_t *host,
     return request_switch_internal(host, app_id, args, args_len, false, false);
 }
 
+cart_err_t cart_host_start(cart_host_t *host,
+                           const char *app_id,
+                           const uint8_t *args,
+                           size_t args_len)
+{
+    if (!host) return CART_ERR_INVALID;
+    if (host->shutting_down || host->stop_reason != CART_STOP_NONE) return CART_ERR_STALE;
+    if (host->active_loaded || host->live_app_gen != 0u || host->cand.load.id ||
+        host->pending.load.id || host->loading.load.id) {
+        return CART_ERR_BUSY;
+    }
+
+    const cart_err_t err = request_switch_internal(host, app_id, args, args_len, false, false);
+    if (err == CART_OK) return CART_OK;
+
+    /* Only an inspect rejection is an unaccepted first request. Validation
+     * errors never called begin_inspect and stay with the caller. */
+    if (host->last_preflight_diag.reason != CART_PF_LOAD_ERROR ||
+        host->last_preflight_diag.io_err != err) {
+        return err;
+    }
+
+    if (host->cfg.mode == CART_HOST_MODE_SINGLE_APP) {
+        host->stop_reason = CART_STOP_PREFLIGHT_FAILED;
+        host->state = CART_STATE_STOPPED;
+        return err;
+    }
+
+    const bool first_was_fallback =
+        host->fallback_id[0] != '\0' && strcmp(app_id, host->fallback_id) == 0;
+    if (first_was_fallback) {
+        host->stop_reason = CART_STOP_FALLBACK_FAILED;
+        host->state = CART_STATE_STOPPED;
+        return err;
+    }
+
+    const cart_err_t fb =
+        request_switch_internal(host, host->fallback_id, NULL, 0u, false, true);
+    if (fb != CART_OK) {
+        host->stop_reason = CART_STOP_FALLBACK_FAILED;
+        host->state = CART_STATE_STOPPED;
+    }
+    return err;
+}
+
 const cart_preflight_diag_t *cart_host_last_preflight_diag(const cart_host_t *host)
 {
     return host ? &host->last_preflight_diag : NULL;

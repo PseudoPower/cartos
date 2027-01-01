@@ -677,11 +677,25 @@ cart_err_t   cart_host_destroy(cart_host_t *host);
  *   until a pending launch failure is dispatched to its original app_gen.
  *   Copy the failure into the event before freeing the notification slot.
  * - In CART_HOST_MODE_SINGLE_APP, allowed once for initial launch; subsequent
- *   switches return CART_ERR_DENIED. */
+ *   switches return CART_ERR_DENIED.
+ * - A synchronous begin_inspect failure is returned to the caller and stays
+ *   retryable. It does not start fallback. Cold start uses cart_host_start. */
 cart_err_t   cart_host_request_switch(cart_host_t *host,
                                       const char *app_id,
                                       const uint8_t *args,
                                       size_t args_len);
+
+/* Cold-start entry. Owns an unaccepted first request: if begin_inspect fails
+ * synchronously, launcher mode tries fallback_app_id once and single-app mode
+ * stops with CART_STOP_PREFLIGHT_FAILED. Returns the first request's error
+ * even when launcher fallback was accepted; pump afterwards unless
+ * stop_reason is already set. Later cart_host_request_switch failures stay
+ * retryable. A load_id that begin_inspect never created is never released.
+ * Valid only while the host is idle with no foreground and no in-flight load. */
+cart_err_t   cart_host_start(cart_host_t *host,
+                             const char *app_id,
+                             const uint8_t *args,
+                             size_t args_len);
 
 /* Most recent launch check only, valid until the next launch check. */
 const cart_preflight_diag_t *cart_host_last_preflight_diag(const cart_host_t *host);
