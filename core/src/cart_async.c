@@ -177,6 +177,12 @@ bool cart_async_prepare_ready(cart_host_t *host, cart_event_t *out_ev, uint32_t 
                 need_dtor = true;
             }
             fill_ready_event(s, out_ev);
+            if (host->ready_mat_handle != CART_HANDLE_INVALID && host->ready_mat_idx == idx) {
+                out_ev->handle = host->ready_mat_handle;
+                if (host->ready_mat_type == CART_TYPE_BLOB) {
+                    out_ev->flags |= CART_EV_FLAG_PAYLOAD_BLOB;
+                }
+            }
             break;
         }
     }
@@ -188,42 +194,98 @@ bool cart_async_prepare_ready(cart_host_t *host, cart_event_t *out_ev, uint32_t 
     return true;
 }
 
-bool cart_async_commit_ready(cart_host_t *host, uint32_t idx, cart_event_t *out_ev)
+bool cart_async_ready_slot_locked(const cart_host_t *host, uint32_t idx)
+{
+    if (idx >= host->async_cap || host->live_app_gen == 0u) return false;
+    const cart_async_slot_t *s = &host->async_slots[idx];
+    return s->state == CART_ASYNC_READY && s->app_gen == host->live_app_gen;
+}
+
+/* Create the handle, or convert to NOMEM, while the slot stays READY. */
+bool cart_async_materialize_ready(cart_host_t *host, uint32_t idx, cart_event_t *out_ev)
 {
     cart_async_resource_t res = {0};
     bool found = false;
+    bool need_handle = false;
 
     cart_lock(host);
-    if (idx < host->async_cap && host->live_app_gen != 0u) {
+    if (cart_async_ready_slot_locked(host, idx)) {
         cart_async_slot_t *s = &host->async_slots[idx];
-        if (s->state == CART_ASYNC_READY && s->app_gen == host->live_app_gen) {
-            fill_ready_event(s, out_ev);
+        found = true;
+        fill_ready_event(s, out_ev);
+        if (host->ready_mat_handle != CART_HANDLE_INVALID && host->ready_mat_idx == idx) {
+            out_ev->handle = host->ready_mat_handle;
+            if (host->ready_mat_type == CART_TYPE_BLOB) {
+                out_ev->flags |= CART_EV_FLAG_PAYLOAD_BLOB;
+            }
+        } else if (s->resource.type_id != CART_TYPE_NONE && s->resource.ptr != NULL) {
             res = s->resource;
-            *s = (cart_async_slot_t){0};
-            if (host->async_used > 0u) --host->async_used;
-            host->async_cursor = (idx + 1u) % host->async_cap;
-            found = true;
+            s->resource.ptr = NULL;
+            s->resource.dtor = NULL;
+            s->resource.dtor_ctx = NULL;
+            need_handle = true;
         }
     }
     cart_unlock(host);
 
     if (!found) return false;
+    if (!need_handle) return true;
 
-    if (res.type_id != CART_TYPE_NONE && res.ptr != NULL) {
-        const cart_handle_t h = cart_handle_create(host, res.type_id, CART_SCOPE_APP,
-                                                   res.ptr, res.dtor, res.dtor_ctx);
-        if (h == CART_HANDLE_INVALID) {
-            cart_drop_async_resource(&res);
-            out_ev->arg1 = (int32_t)CART_ERR_NOMEM;
-            out_ev->handle = CART_HANDLE_INVALID;
-        } else {
-            out_ev->handle = h;
-            if (res.type_id == CART_TYPE_BLOB) {
-                out_ev->flags |= CART_EV_FLAG_PAYLOAD_BLOB;
-            }
+    const cart_handle_t h = cart_handle_create(host, res.type_id, CART_SCOPE_APP,
+                                               res.ptr, res.dtor, res.dtor_ctx);
+    if (h == CART_HANDLE_INVALID) {
+        cart_drop_async_resource(&res);
+        cart_lock(host);
+        if (cart_async_ready_slot_locked(host, idx)) {
+            host->async_slots[idx].status = CART_ERR_NOMEM;
+            host->async_slots[idx].resource = (cart_async_resource_t){0};
         }
+        cart_unlock(host);
+        out_ev->arg1 = (int32_t)CART_ERR_NOMEM;
+        out_ev->handle = CART_HANDLE_INVALID;
+        return true;
+    }
+
+    host->ready_mat_handle = h;
+    host->ready_mat_idx = idx;
+    host->ready_mat_type = res.type_id;
+    out_ev->handle = h;
+    if (res.type_id == CART_TYPE_BLOB) {
+        out_ev->flags |= CART_EV_FLAG_PAYLOAD_BLOB;
     }
     return true;
+}
+
+bool cart_async_commit_ready(cart_host_t *host, uint32_t idx, uint64_t pump_deadline,
+                            cart_event_t *out_ev, bool *expired)
+{
+    bool found = false;
+    *expired = false;
+
+    cart_lock(host);
+    if (cart_async_ready_slot_locked(host, idx)) {
+        const uint64_t now = cart_now_us(host);
+        if (pump_deadline && now >= pump_deadline) {
+            *expired = true;
+        } else {
+            fill_ready_event(&host->async_slots[idx], out_ev);
+            if (host->ready_mat_handle != CART_HANDLE_INVALID && host->ready_mat_idx == idx) {
+                out_ev->handle = host->ready_mat_handle;
+                if (host->ready_mat_type == CART_TYPE_BLOB) {
+                    out_ev->flags |= CART_EV_FLAG_PAYLOAD_BLOB;
+                }
+            }
+            host->async_slots[idx] = (cart_async_slot_t){0};
+            if (host->async_used > 0u) --host->async_used;
+            host->async_cursor = (idx + 1u) % host->async_cap;
+            host->ready_mat_handle = CART_HANDLE_INVALID;
+            host->ready_mat_idx = 0u;
+            host->ready_mat_type = CART_TYPE_NONE;
+            found = true;
+        }
+    }
+    cart_unlock(host);
+    return found;
 }
 
 void cart_async_reap_all(cart_host_t *host)

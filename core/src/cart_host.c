@@ -248,6 +248,9 @@ static void unload_active(cart_host_t *host, bool keep_pending, bool is_shutdown
 
     host->launch_fail_slot = (cart_event_t){0};
     host->cur_event = (cart_event_t){0};
+    host->ready_mat_handle = CART_HANDLE_INVALID;
+    host->ready_mat_idx = 0u;
+    host->ready_mat_type = CART_TYPE_NONE;
     host->event_clock = (cart_event_clock_t){0};
     host->pause_insns_left = 0u;
     host->active_grant_bytes = 0u;
@@ -599,22 +602,55 @@ static bool dispatch_regular(cart_host_t *host, uint32_t insn_budget, uint64_t p
     const uint64_t ready_at = cart_now_us(host);
     if (pump_deadline && ready_at >= pump_deadline) return false;
 
+    /* The commit lock wait itself can cross the pump deadline. Recheck after
+     * that wait and before the event leaves its original slot. */
     if (has_fail) {
+        const uint64_t commit_at = cart_now_us(host);
+        if (pump_deadline && commit_at >= pump_deadline) return false;
         got = cart_take_launch_failure(&host->launch_fail_slot, host->live_app_gen, &host->cur_event);
     } else if (pick == CART_PICK_FIFO) {
+        bool expired = false;
         cart_lock(host);
-        got = cart_event_pop_locked(host, &host->cur_event);
+        got = cart_event_peek_locked(host, &prepared);
+        if (got) {
+            const uint64_t commit_at = cart_now_us(host);
+            if (pump_deadline && commit_at >= pump_deadline) {
+                expired = true;
+            } else {
+                got = cart_event_pop_locked(host, &host->cur_event);
+            }
+        }
         cart_unlock(host);
+        if (expired) return false;
     } else {
-        got = cart_async_commit_ready(host, ready_idx, &host->cur_event);
+        bool expired = false;
+        cart_lock(host);
+        got = cart_async_ready_slot_locked(host, ready_idx);
+        if (got) {
+            const uint64_t commit_at = cart_now_us(host);
+            if (pump_deadline && commit_at >= pump_deadline) expired = true;
+        }
+        cart_unlock(host);
+        if (!got || expired) return false;
+
+        got = cart_async_materialize_ready(host, ready_idx, &prepared);
+        if (!got) return false;
+
+        /* Handle creation or a failed-create destructor can also cross the
+         * deadline. The READY slot still owns the result until commit. */
+        const uint64_t after_mat = cart_now_us(host);
+        if (pump_deadline && after_mat >= pump_deadline) return false;
+        bool commit_expired = false;
+        got = cart_async_commit_ready(host, ready_idx, pump_deadline, &host->cur_event,
+                                      &commit_expired);
+        if (commit_expired) return false;
     }
     if (!got) return false;
 
     if (!has_fail) host->last_pick = pick;
 
-    /* Re-read immediately before the first step so the commit lock wait is not
-     * charged to the app. The expiry gate above already kept the event queued
-     * if the pump had ended after prepare. */
+    /* Event time starts at the first step, after commit waits and resource
+     * handling. The slot leave above happens only after the last deadline check. */
     const uint64_t step_at = cart_now_us(host);
     run_event_step(host, &host->cur_event, false, insn_budget, pump_deadline, step_at);
     return true;

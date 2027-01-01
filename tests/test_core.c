@@ -40,6 +40,11 @@ typedef struct {
     uint32_t        script_left;
     uint32_t        lock_wait_us;  /* added on lock once now_us >= lock_wait_after_us */
     uint64_t        lock_wait_after_us;
+    uint32_t        lock_calls;
+    uint32_t        lock_wait_on_nth; /* 0 = every qualifying lock; else 1-based call */
+    uint32_t        fill_handle_on_nth;
+    cart_host_t    *hook_host;
+    uint8_t         hook_obj;
 } test_env_t;
 
 static void *env_alloc(void *ctx, size_t size)
@@ -111,10 +116,21 @@ static void env_lock(void *ctx)
 {
     test_env_t *e = (test_env_t *)ctx;
     assert(pthread_mutex_lock(&e->mu) == 0);
-    if (e->lock_wait_us == 0u) return;
     pthread_mutex_lock(&e->alloc_mu);
-    if (e->now_us >= e->lock_wait_after_us) e->now_us += e->lock_wait_us;
+    ++e->lock_calls;
+    if (e->lock_wait_us != 0u &&
+        (e->lock_wait_on_nth == 0u || e->lock_calls == e->lock_wait_on_nth) &&
+        e->now_us >= e->lock_wait_after_us) {
+        e->now_us += e->lock_wait_us;
+    }
+    const bool fill = e->fill_handle_on_nth != 0u && e->lock_calls == e->fill_handle_on_nth &&
+                      e->hook_host != NULL;
+    cart_host_t *hook_host = e->hook_host;
     pthread_mutex_unlock(&e->alloc_mu);
+    if (fill) {
+        (void)cart_handle_create(hook_host, CART_TYPE_SURFACE, CART_SCOPE_APP,
+                                 &e->hook_obj, NULL, NULL);
+    }
 }
 
 static void env_unlock(void *ctx)
@@ -239,9 +255,13 @@ static cart_pump_result_t pump_with_clock_reads(cart_host_t *host, test_env_t *e
     e->script_base_us = e->now_us;
     e->script = reads;
     e->script_left = nreads;
+    e->lock_calls = 0u;
     pthread_mutex_unlock(&e->alloc_mu);
     const cart_pump_result_t r = cart_host_pump(host, 50000u, max_time_us);
-    assert(e->script_left == 0u);
+    pthread_mutex_lock(&e->alloc_mu);
+    const uint32_t left = e->script_left;
+    pthread_mutex_unlock(&e->alloc_mu);
+    assert(left == 0u);
     return r;
 }
 
@@ -1231,6 +1251,34 @@ static void t04_r5_lock_wait_matches_script(bool switch_after)
     t04_teardown(host);
 }
 
+/* After ready_at passes, the commit lock wait must not start a new slice. */
+static void t04_commit_lock_wait_crosses_deadline(void)
+{
+    static const uint32_t reads[] = {0u, 3998u, 3999u, 3999u};
+    cart_host_t *host = t04_boot_for_boundary();
+    const uint32_t gen = cart_host_app_gen(host);
+    assert(post_ev(host, CART_EV_KEY, 0u, gen, 7u, 1u, 0) == CART_OK);
+
+    pthread_mutex_lock(&g_env.alloc_mu);
+    g_env.lock_wait_us = 2u;
+    g_env.lock_wait_after_us = 0u;
+    g_env.lock_wait_on_nth = 3u; /* query, peek, then FIFO commit */
+    pthread_mutex_unlock(&g_env.alloc_mu);
+
+    const cart_pump_result_t r = pump_with_clock_reads(host, &g_env, 4000u, reads, 4u);
+    pthread_mutex_lock(&g_env.alloc_mu);
+    g_env.lock_wait_us = 0u;
+    g_env.lock_wait_on_nth = 0u;
+    pthread_mutex_unlock(&g_env.alloc_mu);
+
+    assert(!r.did_work && r.needs_more && g_runner.log_count == 0u);
+    assert(post_ev(host, CART_EV_KEY, 0u, gen, 7u, 2u, 0) == CART_OK);
+    assert(post_ev(host, CART_EV_KEY, 0u, gen, 8u, 3u, 0) == CART_ERR_OVERFLOW);
+    pump_until_running(host, 8u);
+    assert(g_runner.log_count == 1u && g_runner.log[0].ev.arg0 == 2u);
+    t04_teardown(host);
+}
+
 static void test_t04_deadline_slow_load_and_r2_2(void)
 {
     env_init(&g_env);
@@ -1353,6 +1401,7 @@ static void test_t04_deadline_slow_load_and_r2_2(void)
     t04_r5_deferred_fifo_coalesce(false);
     t04_r5_lock_wait_matches_script(true);
     t04_r5_lock_wait_matches_script(false);
+    t04_commit_lock_wait_crosses_deadline();
 }
 
 /* =========================================================================
@@ -1665,11 +1714,14 @@ static void test_t06_async_full_fifo_and_fairness(void)
     t06_full_table_dtor_budget(true, 2);
 }
 
+static void t06_commit_dtor_crosses_deadline(void);
+
 static void test_t06_r5_deferred_dispatch(void)
 {
     t06_r5_deferred_ready_then_other_side();
     t06_r5_deferred_key_then_ready();
     t06_r5_deferred_resource_outcomes();
+    t06_commit_dtor_crosses_deadline();
 }
 
 /* R4-1: destructor time after a full handle table must not start a late slice
@@ -1820,6 +1872,67 @@ static void t06_full_table_dtor_budget(bool pump_cap, int outcome)
     const uint32_t dtors = ctx.dtor_calls;
     assert(cart_host_destroy(host) == CART_OK);
     assert(ctx.dtor_calls == dtors);
+    env_destroy(&g_env);
+}
+
+/* Commit-path handle creation can fail if the table fills after prepare.
+ * The destructor then runs while the READY slot still owns the result. */
+static void t06_commit_dtor_crosses_deadline(void)
+{
+    static const uint32_t reads[] = {0u, 3998u, 3999u, 3999u};
+    env_init(&g_env);
+    static t06_r4_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.env = &g_env;
+    ctx.dtor_cost_us = 2u;
+    mock_runner_init(&g_runner, t06_r4_step, &ctx);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+
+    static const cart_service_t svc = {
+        .name = "fast", .version = 1u, .memory = {.max_app_bytes = UINT32_MAX},
+        .call_async = t06_noop_async
+    };
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.handle_table_cap = 1u;
+    g_cfg.async_table_cap = 1u;
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_register_service(host, &svc, &ctx.svc_id) == CART_OK);
+    assert(cart_host_request_switch(host, "home", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    const uint32_t gen = cart_host_app_gen(host);
+
+    assert(post_ev(host, CART_EV_UI, 0u, gen, 0u, 0u, 0) == CART_OK);
+    pump_until_running(host, 8u);
+    static uint8_t surf = 2u;
+    const cart_async_resource_t res = {CART_TYPE_SURFACE, &surf, t06_r4_dtor, &ctx};
+    assert(cart_complete_async(host, gen, ctx.req_id, CART_OK, NULL, 0u, &res) == CART_OK);
+    mock_runner_clear_log(&g_runner);
+
+    pthread_mutex_lock(&g_env.alloc_mu);
+    g_env.fill_handle_on_nth = 3u; /* query, prepare, then READY commit check */
+    g_env.hook_host = host;
+    g_env.hook_obj = 1u;
+    pthread_mutex_unlock(&g_env.alloc_mu);
+
+    const cart_pump_result_t r = pump_with_clock_reads(host, &g_env, 4000u, reads, 4u);
+    pthread_mutex_lock(&g_env.alloc_mu);
+    g_env.fill_handle_on_nth = 0u;
+    g_env.hook_host = NULL;
+    pthread_mutex_unlock(&g_env.alloc_mu);
+
+    assert(!r.did_work && r.needs_more && g_runner.log_count == 0u);
+    assert(ctx.done_count == 0u && ctx.dtor_calls == 1u);
+
+    const cart_pump_result_t next = cart_host_pump(host, 50000u, 4000u);
+    assert(next.did_work && ctx.done_count == 1u && ctx.status == CART_ERR_NOMEM);
+    assert(ctx.handle == CART_HANDLE_INVALID && ctx.dtor_calls == 1u);
+    assert(cart_host_app_gen(host) == gen);
+
+    cart_host_shutdown(host);
+    assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
 }
 

@@ -60,7 +60,10 @@ void       cart_async_rollback_slot(cart_host_t *host,
                                     uint32_t req_id);
 bool       cart_async_has_ready_locked(const cart_host_t *host);
 bool       cart_async_prepare_ready(cart_host_t *host, cart_event_t *out_ev, uint32_t *out_idx);
-bool       cart_async_commit_ready(cart_host_t *host, uint32_t idx, cart_event_t *out_ev);
+bool       cart_async_materialize_ready(cart_host_t *host, uint32_t idx, cart_event_t *out_ev);
+bool       cart_async_commit_ready(cart_host_t *host, uint32_t idx, uint64_t pump_deadline,
+                                  cart_event_t *out_ev, bool *expired);
+bool       cart_async_ready_slot_locked(const cart_host_t *host, uint32_t idx);
 void       cart_async_reap_all(cart_host_t *host);
 
 cart_err_t cart_service_check_dep(const cart_host_t *host,
