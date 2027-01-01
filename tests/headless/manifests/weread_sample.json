@@ -1,0 +1,15 @@
+{
+  "id": "weread",
+  "name": "微信\"读书\"?",
+  "version": "1.2.0",
+  "runtime": { "abi": 1, "arch": "native", "ram_bytes": 262144 },
+  "resources": {
+    "host_memory_min_bytes": 1572864,
+    "host_memory_preferred_bytes": 3145728
+  },
+  "requires": {
+    "ui.tree": 1, "reader": 1, "http": 1, "fs": 1,
+    "kv": 1, "timer": 1, "archive": 1, "crypto": 1
+  },
+  "optional": { "audio": 1, "frontlight": 1 }
+}

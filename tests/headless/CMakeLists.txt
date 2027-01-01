@@ -15,3 +15,9 @@ cartos_apply_strict_warnings(cartos_headless_env)
 
 cartos_add_app(app_script apps/app_script.c)
 cartos_headless_test(test_native_runtime app_script cartos_headless_env)
+
+cartos_add_manifests(headless_sample_manifests
+    manifests/weread_sample.json manifests/bare_sample.json)
+cartos_headless_test(test_manifest headless_sample_manifests)
+add_test(NAME test_manifest_gen
+    COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/test_manifest_gen.py)

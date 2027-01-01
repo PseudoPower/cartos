@@ -92,6 +92,7 @@ if(BUILD_TESTING)
 endif()
 
 if(CARTOS_BUILD_HEADLESS)
+    include(cmake/CartosManifest.cmake)
     add_subdirectory(sdk)
     add_subdirectory(runtime)
     if(BUILD_TESTING)

@@ -12,6 +12,9 @@ dependencies.lock
 sdkconfig
 sdkconfig.old
 
+# Python
+__pycache__/
+
 # C / C++ / Object files
 *.o
 *.obj
