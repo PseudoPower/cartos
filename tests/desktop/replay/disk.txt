@@ -1,0 +1,73 @@
+# Lending the card to a computer. Music first: it has to let go.
+focus 音乐
+key select
+focus 夜曲
+key down
+focus 1 晨光
+key select
+wait 500
+audio playing
+key back
+key back
+app launcher
+key right
+key right
+see U 盘
+key select
+app disk
+see 让电脑直接读写存储卡
+see 连接
+key select
+audio idle
+see 等待电脑
+miss 连接
+computer lent
+wait 300
+see 电脑正在使用存储卡
+# not without a question
+key back
+app disk
+see 电脑还没有推出磁盘
+see 断开
+key select
+see 电脑正在使用存储卡
+key back
+see 断开
+computer ejected
+wait 300
+see 电脑已推出，可以退出了
+see 退出
+computer failed
+wait 300
+see 存储卡读写出错
+computer lent
+wait 300
+key back
+key back
+app launcher
+# taken back, and the music goes on where it was
+focus 音乐
+key right
+key right
+key select
+see 让电脑直接读写存储卡
+key back
+app launcher
+key select
+see 上次听到这里
+key menu
+wait 300
+audio playing
+# without a card
+key back
+key back
+computer no-card
+key right
+key right
+key select
+see 没有读到存储卡
+miss 连接
+key select
+see 没有读到存储卡
+key back
+app launcher

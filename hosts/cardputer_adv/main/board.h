@@ -9,6 +9,7 @@
 #include "driver/i2c_master.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sd_protocol_types.h"
 
 #define ADV_WIDTH  240
 #define ADV_HEIGHT 135
@@ -52,5 +53,6 @@ void adv_store_save_bytes(const char *name, const void *data, size_t len);
 /* ---- microSD on SPI2. NOT_FAT: the card answers, but cannot be mounted. ---- */
 typedef enum { ADV_SD_READY, ADV_SD_NO_CARD, ADV_SD_NOT_FAT } adv_sd_t;
 adv_sd_t adv_sd_mount(const char **out_music); /* where the music is */
+sdmmc_card_t *adv_sd_card(void); /* NULL before READY. CartOS never writes to it. */
 
 #endif /* ADV_BOARD_H */

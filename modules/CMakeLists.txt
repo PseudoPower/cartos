@@ -28,6 +28,11 @@ target_include_directories(cartos_mod_settings PUBLIC mod_settings)
 target_link_libraries(cartos_mod_settings PUBLIC cartos_core)
 cartos_apply_strict_warnings(cartos_mod_settings)
 
+add_library(cartos_mod_disk STATIC mod_disk/mod_disk.c)
+target_include_directories(cartos_mod_disk PUBLIC mod_disk)
+target_link_libraries(cartos_mod_disk PUBLIC cartos_core)
+cartos_apply_strict_warnings(cartos_mod_disk)
+
 if(NOT CARTOS_BUILD_HEADLESS)
     add_library(cartos_mod_audio STATIC mod_audio/mod_audio.c mod_audio/decoder.c mod_audio/wav.c
         mod_audio/mp3.c mod_audio/mp3_dec.c)

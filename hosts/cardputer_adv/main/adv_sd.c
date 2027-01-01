@@ -13,6 +13,10 @@
 #define PIN_SCLK 40
 #define PIN_MISO 39
 
+static sdmmc_card_t *card;
+
+sdmmc_card_t *adv_sd_card(void) { return card; }
+
 adv_sd_t adv_sd_mount(const char **out_music)
 {
     static bool bus_ready;
@@ -31,9 +35,9 @@ adv_sd_t adv_sd_mount(const char **out_music)
     slot.gpio_cs = PIN_CS;
     /* Never formats: the card is the user's. */
     const esp_vfs_fat_mount_config_t mount = {.format_if_mount_failed = false, .max_files = 4};
-    sdmmc_card_t *card;
     const esp_err_t err = esp_vfs_fat_sdspi_mount("/sd", &host, &slot, &mount, &card);
     if (err != ESP_OK) {
+        card = NULL;
         static esp_err_t last;
         if (err != last) ESP_LOGE("sd", "%s", esp_err_to_name(err));
         last = err;

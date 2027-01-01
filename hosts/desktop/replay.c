@@ -145,6 +145,15 @@ static bool audio(run_t *x, const char *arg)
     return s.status == pick(arg, names, 6) || fail(x, "the player is ", names[s.status]);
 }
 
+static bool computer(run_t *x, const char *arg)
+{
+    static const char *const names[] = {"no-card", "ours", "waiting", "lent", "ejected", "failed"};
+    const int i = pick(arg, names, 6);
+    if (i < 0) return fail(x, "no such state of the card: ", arg);
+    desk_computer(x->d, (cart_disk_state_t)i);
+    return (int)x->d->disk_state == i || fail(x, "the card is not lent", "");
+}
+
 static const char *stop_name(cart_stop_reason_t stop)
 {
     static const char *const names[] = {"running", "exited", "preflight", "load", "fault", "fallback", "shutdown"};
@@ -185,6 +194,7 @@ static bool command(run_t *x, const char *cmd, const char *arg)
     if (strcmp(cmd, "swipe") == 0) return swipe(x, arg);
     if (strcmp(cmd, "key") == 0) return key(x, arg);
     if (strcmp(cmd, "audio") == 0) return audio(x, arg);
+    if (strcmp(cmd, "computer") == 0) return computer(x, arg);
     if (strcmp(cmd, "app") == 0) {
         return strcmp(desk_foreground(x->d), arg) == 0 || fail(x, "in front is ", desk_foreground(x->d));
     }

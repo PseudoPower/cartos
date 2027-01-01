@@ -6,5 +6,6 @@
 
 extern const cart_registry_t cart_ref_apps;
 extern const cart_registry_t cart_ref_player_apps; /* launcher, music and settings */
+extern const cart_registry_t cart_ref_player_disk_apps; /* and disk, for what can be a USB drive */
 
 #endif /* CARTOS_REF_APPS_H */

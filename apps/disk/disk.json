@@ -1,0 +1,5 @@
+{
+  "id": "disk", "name": "U 盘", "icon": "disk.png",
+  "runtime": { "abi": 1, "ram_bytes": 12288 },
+  "requires": { "ui.tree": 1, "disk": 1 }
+}

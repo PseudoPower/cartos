@@ -186,7 +186,25 @@ static bool authorize(void *ctx, const char *app_id, const char *service, uint16
 {
     (void)ctx;
     (void)version;
+    if (strcmp(service, CART_DISK_SERVICE) == 0) return strcmp(app_id, "disk") == 0;
     return strcmp(service, CART_LIBRARY_SERVICE) != 0 || strcmp(app_id, "music") == 0;
+}
+
+static cart_disk_state_t disk_state(void *ctx) { return ((desk_t *)ctx)->disk_state; }
+
+static cart_err_t disk_lend(void *ctx)
+{
+    desk_t *d = (desk_t *)ctx;
+    (void)mod_audio_park(d->audio);
+    d->disk_state = CART_DISK_WAITING;
+    return CART_OK;
+}
+
+static void disk_take_back(void *ctx) { ((desk_t *)ctx)->disk_state = CART_DISK_OURS; }
+
+void desk_computer(desk_t *d, cart_disk_state_t state)
+{
+    if (mod_disk_is_lent(&d->disk) || state <= CART_DISK_OURS) d->disk_state = state;
 }
 
 /* A window has no light of its own, so brightness and the time until the screen
@@ -351,6 +369,11 @@ static bool create_host(desk_t *d)
     d->services = 2u;
     if (d->reader) impls[d->services++] = mod_ibreader_service(d->reader);
     if (d->settings) impls[d->services++] = mod_settings_service(d->settings);
+    if (c->disk) {
+        d->disk_state = CART_DISK_OURS;
+        mod_disk_init(&d->disk, &(mod_disk_port_t){d, disk_state, disk_lend, disk_take_back});
+        impls[d->services++] = mod_disk_service(&d->disk);
+    }
     if (!c->small) {
         impls[d->services++] = mod_library_service(d->library);
         impls[d->services++] = mod_audio_service(d->audio);
@@ -506,6 +529,8 @@ uint32_t desk_step(desk_t *d)
     uint32_t wait = cart_ui_lvgl_tick(d->ui);
     const uint32_t timer = mod_timer_tick(d->timer);
     if (timer < wait) wait = timer;
+    const uint32_t disk = d->cfg.disk && d->host ? mod_disk_tick(&d->disk, d->host) : UINT32_MAX;
+    if (disk < wait) wait = disk;
     if (!d->cfg.threads) {
         const uint32_t audio = until(sys_now(&d->sys[DESK_SYS_AUDIO]), d->audio_at);
         if (audio < wait) wait = audio;

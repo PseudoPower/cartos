@@ -559,6 +559,17 @@ void mod_audio_step(mod_audio_t *m, cart_host_t *host, int way)
     (void)step(m, host, svc_id, way);
 }
 
+bool mod_audio_park(mod_audio_t *m)
+{
+    lock(m);
+    m->steps = 0;
+    if (is_loaded(&m->state) || m->state.status == CART_AUDIO_LOADING) enter(m, CART_AUDIO_IDLE);
+    const bool closed = !m->buf; /* which the worker takes back last */
+    unlock(m);
+    cart_notify(&m->notify);
+    return closed;
+}
+
 /* What fails to play does not take the place of what did. */
 uint32_t mod_audio_tick(mod_audio_t *m)
 {

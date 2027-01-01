@@ -17,14 +17,16 @@ cartos_add_app(app_launcher_ref launcher/launcher.c)
 cartos_add_app(app_inkbook_reader inkbook_reader/inkbook_reader.c)
 cartos_add_app(app_music music/music.c)
 cartos_add_app(app_settings settings/settings.c)
+cartos_add_app(app_disk disk/disk.c)
 cartos_add_manifests(cartos_ref_manifests
-    launcher/launcher.json inkbook_reader/inkbook_reader.json music/music.json settings/settings.json)
+    launcher/launcher.json inkbook_reader/inkbook_reader.json music/music.json settings/settings.json
+    disk/disk.json)
 
 # One table of all of them, for the host and the tests.
 add_library(cartos_ref_apps STATIC ../hosts/common/ref_apps.c)
 target_include_directories(cartos_ref_apps PUBLIC ../hosts/common)
 target_link_libraries(cartos_ref_apps PUBLIC
-    app_launcher_ref app_inkbook_reader app_music app_settings cartos_ref_manifests cartos_native_runtime)
+    app_launcher_ref app_inkbook_reader app_music app_settings app_disk cartos_ref_manifests cartos_native_runtime)
 cartos_apply_strict_warnings(cartos_ref_apps)
 
 if(CARTOS_RISCV_CC)

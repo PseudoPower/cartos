@@ -55,6 +55,8 @@ uint8_t        mod_audio_volume(mod_audio_t *m);
 void           mod_audio_set_volume(mod_audio_t *m, cart_host_t *host, uint8_t volume); /* host may be NULL */
 void           mod_audio_toggle(mod_audio_t *m, cart_host_t *host); /* pauses or goes on, if there is anything */
 void           mod_audio_step(mod_audio_t *m, cart_host_t *host, int way); /* as STEP */
+/* Stops and lets go of the file, for RESUME later. True once the worker has; ask again until then. */
+bool           mod_audio_park(mod_audio_t *m);
 /* Main thread. Keeps the place when it is time. Milliseconds until then, UINT32_MAX
  * for not before the next event. */
 uint32_t       mod_audio_tick(mod_audio_t *m);

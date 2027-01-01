@@ -1,15 +1,17 @@
 /* A music player: launcher, Music and Settings on ui_lvgl, sound, a card with MP3
- * files and with more applications.
+ * files and with more applications, which can be lent to a computer.
  * The main task runs CartOS, draws and reads the keyboard, one worker decodes. */
 #include "board.h"
 
 #include "cart_audio_v1.h"
+#include "cart_disk_v1.h"
 #include "cart_esp32.h"
 #include "cart_pixel_font.h"
 #include "cart_profile.h"
 #include "cart_ui_lvgl.h"
 #include "mod_audio.h"
 #include "mod_catalog.h"
+#include "mod_disk.h"
 #include "mod_library.h"
 #include "mod_settings.h"
 #include "mod_timer.h"
@@ -17,10 +19,12 @@
 #include "ref_apps.h"
 #include "rv32vm_runner.h"
 #include "static_loader.h"
+#include "usb_disk.h"
 
 #include "driver/usb_serial_jtag.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 
 #include <stdlib.h>
@@ -30,7 +34,8 @@
 #define KIB(n)        ((uint32_t)(n) * 1024u)
 #define HOME          "launcher"
 #define PLAYER        "music"
-#define SERVICES      5u
+#define LENDER        "disk"
+#define SERVICES      6u
 #define AUDIO_BYTES   KIB(40)
 #define LIBRARY_BYTES KIB(12)
 #define AUDIO_STACK   KIB(24)
@@ -38,6 +43,7 @@
 #define REPEAT_EVERY  120
 #define REPORT_EVERY  10000
 #define CARD_EVERY    1000
+#define PARK_MS       2000 /* a slow card may keep the music busy */
 #define ICON_SIDE     (CART_ICON_SIDE / 2u)
 #define CARTS         16u /* from the card, at most; each takes 2.5 KiB */
 /* In the store, next to CART_SETTING_*. */
@@ -63,6 +69,7 @@ static struct {
     mod_library_t       *library;
     mod_settings_t      *settings;
     mod_timer_t         *timer;
+    mod_disk_t           disk;
     cart_native_runner_t runner;
     cart_rv32vm_runner_t vm_runner;
     cart_static_loader_t loader;
@@ -105,6 +112,7 @@ static bool authorize(void *ctx, const char *app_id, const char *service, uint16
 {
     (void)ctx;
     (void)version;
+    if (strcmp(service, CART_DISK_SERVICE) == 0) return strcmp(app_id, LENDER) == 0;
     return strcmp(service, CART_LIBRARY_SERVICE) != 0 || strcmp(app_id, PLAYER) == 0;
 }
 
@@ -152,6 +160,42 @@ static void apply_setting(void *ctx, uint32_t id, uint32_t value)
     if (id == CART_SETTING_BRIGHTNESS && !d.dark) adv_lcd_light(value);
 }
 
+/* ---- The card, lent to a computer ---- */
+
+static cart_disk_state_t disk_state(void *ctx)
+{
+    (void)ctx;
+    switch (usb_disk_state()) {
+    case USB_DISK_WAITING: return CART_DISK_WAITING;
+    case USB_DISK_IN_USE:  return CART_DISK_LENT;
+    case USB_DISK_EJECTED: return CART_DISK_EJECTED;
+    case USB_DISK_FAILED:  return CART_DISK_FAILED;
+    default:               return d.files.root ? CART_DISK_OURS : CART_DISK_NO_CARD;
+    }
+}
+
+static cart_err_t disk_lend(void *ctx)
+{
+    (void)ctx;
+    const int64_t until = now_ms() + PARK_MS;
+    while (!mod_audio_park(d.audio)) {
+        if (now_ms() >= until) return CART_ERR_BUSY;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    (void)mod_audio_tick(d.audio); /* the place */
+    if (!usb_disk_start(adv_sd_card())) return CART_ERR_IO;
+    d.files.root = d.cart_files.root = NULL; /* nothing opens from now on */
+    return CART_OK;
+}
+
+/* What the computer did to the card, only a new start finds out. */
+static void disk_take_back(void *ctx)
+{
+    (void)ctx;
+    usb_disk_stop();
+    esp_restart();
+}
+
 static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audio_sys)
 {
     const cart_ui_lvgl_cfg_t ui = {
@@ -178,11 +222,12 @@ static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audi
     };
     must(mod_library_create(&library, &d.library), "library");
     must(mod_timer_create(sys, &d.timer), "timer");
+    mod_disk_init(&d.disk, &(mod_disk_port_t){.state = disk_state, .lend = disk_lend, .take_back = disk_take_back});
 }
 
 static void create_host(const cart_sys_hal_t *sys)
 {
-    const cart_registry_t *apps = &cart_ref_player_apps;
+    const cart_registry_t *apps = &cart_ref_player_disk_apps;
     cart_native_runner_init(&d.runner, sys, apps);
     cart_static_loader_init(&d.loader, apps);
     cart_rv32vm_runner_init(&d.vm_runner, sys);
@@ -211,7 +256,7 @@ static void create_host(const cart_sys_hal_t *sys)
     must(cart_register_service(d.host, &d.catalog, NULL), "catalog");
     const cart_service_t impls[SERVICES] = {
         cart_ui_lvgl_service(d.ui), mod_timer_service(d.timer), mod_library_service(d.library),
-        mod_settings_service(d.settings), mod_audio_service(d.audio)
+        mod_settings_service(d.settings), mod_disk_service(&d.disk), mod_audio_service(d.audio)
     };
     must(cart_profile_assemble(d.host, &cart_profile_player, impls, SERVICES, d.service, SERVICES, NULL), "services");
 }
@@ -250,6 +295,7 @@ static void change(uint32_t key)
 static void act(uint32_t key)
 {
     if (d.stop != CART_STOP_NONE) return;
+    if (key == KEY_HOME && mod_disk_is_lent(&d.disk)) key = CART_KEY_BACK; /* which asks first */
     if (key == KEY_HOME) {
         /* Busy means a switch is under way; the next press will do. */
         if (strcmp(in_front(), HOME) != 0) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
@@ -315,6 +361,7 @@ static bool act_in_the_dark(uint32_t key)
         change(key);
         return true;
     }
+    if (mod_disk_is_lent(&d.disk)) return false; /* no files, no music */
     uint32_t means = key;
     if (key == KEY_SOFT + 1u) means = CART_KEY_PREV;
     if (key == KEY_SOFT + 2u) means = CART_KEY_MENU;
@@ -452,7 +499,7 @@ static void look_for_carts(const char *dir)
 
 static void look_for_card(void)
 {
-    if (d.files.root || now_ms() < d.card_at) return;
+    if (d.files.root || mod_disk_is_lent(&d.disk) || now_ms() < d.card_at) return;
     d.card_at = now_ms() + CARD_EVERY;
     const char *music;
     const adv_sd_t sd = adv_sd_mount(&music);
@@ -501,6 +548,8 @@ static uint32_t step(void)
     if (settings < wait) wait = settings;
     const uint32_t place = mod_audio_tick(d.audio);
     if (place < wait) wait = place;
+    const uint32_t disk = mod_disk_tick(&d.disk, d.host);
+    if (disk < wait) wait = disk;
     return more ? 0u : wait;
 }
 
@@ -519,7 +568,7 @@ void app_main(void)
     const cart_sys_hal_t sys = cart_esp32_hal_interface(&d.hal), audio_sys = cart_esp32_hal_interface(&d.audio_hal);
     adv_store_init();
     d.dark = true;
-    cart_source_init(&d.source, &cart_ref_player_apps, NULL, 0u);
+    cart_source_init(&d.source, &cart_ref_player_disk_apps, NULL, 0u);
     create_modules(&sys, &audio_sys);
     create_host(&sys);
     look_for_card();

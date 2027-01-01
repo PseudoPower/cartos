@@ -35,7 +35,9 @@ static int usage(const char *problem, const char *detail)
                 "  --player          a pocket music player: 240x135, keys only, its memory, no books.\n"
                 "                    3 to 7 the buttons below, arrows and Enter, Esc back,\n"
                 "                    Tab play or pause, - and = volume\n"
-                "  --headless-replay SCRIPT\n", problem ? stderr : stdout);
+                "  --headless-replay SCRIPT\n"
+                "  --disk            with both of these: an application that lends the card to\n"
+                "                    a computer, which the script plays\n", problem ? stderr : stdout);
     return problem ? EXIT_USAGE : EXIT_FINE;
 }
 
@@ -117,6 +119,10 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
             o->desk.fmt = CART_PIX_L8;
             continue;
         }
+        if (strcmp(a, "--disk") == 0 && product->disk_apps) {
+            o->desk.disk = true;
+            continue;
+        }
         if (strcmp(a, "services") == 0 && !o->command) {
             o->command = a;
             continue;
@@ -151,6 +157,7 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
             return usage("unknown: ", a);
         }
     }
+    if (o->desk.disk && !(o->desk.player && o->replay)) return usage("--disk needs --player and a script", "");
     if (o->desk.player && !o->app && !o->command && !open_path) o->launcher = true;
     if (open_path) {
         if (o->desk.player) return usage("no books with --player", "");
@@ -334,7 +341,7 @@ int cartos_host_main(int argc, char **argv, const host_product_t *product)
     if (!o.desk.library) o.desk.library = ".";
     if (o.desk.font && strcmp(o.desk.font, "none") == 0) o.desk.font = NULL;
     else if (!o.desk.font && !o.command && !o.desk.player) o.desk.font = system_font();
-    o.desk.apps = o.desk.player ? product->player_apps : product->apps;
+    o.desk.apps = o.desk.disk ? product->disk_apps : o.desk.player ? product->player_apps : product->apps;
     o.desk.max_alloc = product->max_alloc;
     if (o.command) {
         o.desk.home = NULL;

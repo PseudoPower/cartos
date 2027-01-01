@@ -16,6 +16,7 @@
 #include "cart_soft_panel.h"
 #include "cart_ui_lvgl.h"
 #include "mod_audio.h"
+#include "mod_disk.h"
 #include "mod_library.h"
 #include "mod_settings.h"
 #include "mod_timer.h"
@@ -26,7 +27,7 @@
 #include <stdatomic.h>
 
 #define DESK_IDLE UINT32_MAX
-#define DESK_SERVICES 6u
+#define DESK_SERVICES 7u
 #define DESK_MAX_CARTS 64u
 
 /* CART_KEY_* and the keys that stay with the host. */
@@ -51,6 +52,7 @@ typedef struct {
     void                 (*wake)(void *ctx);   /* any thread: call desk_step() soon */
     void                  *ctx;      /* of now_us and wake */
     bool                   small;    /* services and memory of a reading device, without audio */
+    bool                   disk;     /* the card can be lent, to a computer desk_computer() plays. For tests. */
     bool                   player;   /* a pocket player: keys, a bitmap font, its memory, no books */
     size_t                 max_alloc; /* larger requests fail, 0 = no limit */
 } desk_cfg_t;
@@ -87,6 +89,8 @@ struct desk {
     mod_timer_t         *timer;
     mod_library_t       *library;
     mod_settings_t      *settings; /* in a player; nothing outlives the process */
+    mod_disk_t           disk;
+    cart_disk_state_t    disk_state;  /* what desk_computer() made of it */
     cart_worker_t        worker[2];   /* reader, audio */
     cart_native_runner_t runner;
     cart_static_loader_t loader;
@@ -119,6 +123,7 @@ void desk_key(desk_t *d, uint32_t key);
 const char *desk_foreground(const desk_t *d);
 /* What an application would be told. */
 bool desk_audio(desk_t *d, cart_audio_state_t *out);
+void desk_computer(desk_t *d, cart_disk_state_t state); /* if the card is lent */
 const cart_profile_t *desk_profile(const desk_t *d);
 size_t desk_peak_bytes(const desk_t *d);
 
