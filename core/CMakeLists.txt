@@ -18,4 +18,7 @@ target_include_directories(cartos_core
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+# Header-only, types shared with Guest code. Core needs nothing else.
+target_link_libraries(cartos_core PUBLIC cartos_abi)
+
 cartos_apply_strict_warnings(cartos_core)

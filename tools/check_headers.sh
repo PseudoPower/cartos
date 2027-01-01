@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 
 set -- -O2 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror \
-    -Wframe-larger-than=512 -Icore/include -Icore/src
+    -Wframe-larger-than=512 -Iabi/include -Icore/include -Icore/src
 "${CC:-cc}" -std=c11 -DCARTOS_CONTRACTS_OBJ_ONLY "$@" -c tests/test_contracts.c -o "$tmp/contracts.o"
 for std in c++11 c++17; do
     "${CXX:-c++}" -std="$std" -x c++ -DCARTOS_CONTRACTS_OBJ_ONLY "$@" -c tests/test_contracts.c -o "$tmp/$std.o"

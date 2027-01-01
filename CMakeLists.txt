@@ -38,6 +38,7 @@ function(cartos_apply_strict_warnings target_name)
     endif()
 endfunction()
 
+add_subdirectory(abi)
 add_subdirectory(core)
 
 # CARTOS_BUILD_CORE_ONLY keeps the tree limited to Core. Headless parts are
@@ -79,4 +80,8 @@ if(BUILD_TESTING)
     target_link_libraries(test_core PRIVATE cartos_mock_runtime Threads::Threads)
     cartos_apply_strict_warnings(test_core)
     add_test(NAME test_core COMMAND test_core)
+endif()
+
+if(CARTOS_BUILD_HEADLESS AND BUILD_TESTING)
+    add_subdirectory(tests/headless)
 endif()

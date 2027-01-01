@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash # enables pipefail
+
 jobs:
   core:
     runs-on: ubuntu-latest
@@ -26,8 +30,32 @@ jobs:
       # TSan cannot map its shadow memory with the runner's default ASLR entropy.
       - run: sudo sysctl vm.mmap_rnd_bits=28
       - run: cmake -S . -B build-core -DCARTOS_BUILD_CORE_ONLY=ON -DCMAKE_C_COMPILER=${{ matrix.cc }} ${{ matrix.flags }}
-      - run: cmake --build build-core -j
-      - run: ctest --test-dir build-core --no-tests=error --output-on-failure
+      - run: cmake --build build-core -j 2>&1 | tee ci.log
+      - run: ctest --test-dir build-core --no-tests=error --output-on-failure 2>&1 | tee ci.log
+      - name: Annotate failures
+        if: failure()
+        run: grep -iE 'error|assert|failed' ci.log | head -20 | sed 's/^/::error::/'
+
+  headless:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: release-gcc, cc: gcc, flags: "-DCMAKE_BUILD_TYPE=Release -DCARTOS_CHECK_FRAMES=ON" }
+          - { name: asan-ubsan, cc: clang, flags: "-DCARTOS_SANITIZER=address-undefined" }
+          - { name: tsan, cc: clang, flags: "-DCARTOS_SANITIZER=thread" }
+    name: headless (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: cmake -S . -B build-headless -DCARTOS_BUILD_HEADLESS=ON -DCMAKE_C_COMPILER=${{ matrix.cc }} ${{ matrix.flags }}
+      - run: cmake --build build-headless -j 2>&1 | tee ci.log
+      - run: ctest --test-dir build-headless --no-tests=error --output-on-failure 2>&1 | tee ci.log
+      - name: Annotate failures
+        if: failure()
+        run: grep -iE 'error|assert|failed' ci.log | head -20 | sed 's/^/::error::/'
 
   checks:
     runs-on: ubuntu-latest
@@ -38,6 +66,7 @@ jobs:
         env:
           CC: clang
           CXX: clang++
+      - run: ./tools/check_boundaries.sh
       - name: Core alone, without tests or a thread library
         run: |
           cmake -S . -B build-alone -DCARTOS_BUILD_CORE_ONLY=ON -DBUILD_TESTING=OFF
