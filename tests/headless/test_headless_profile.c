@@ -160,17 +160,18 @@ static void test_presets(void)
 {
     static const cart_profile_t *const all[] = {
         &cart_profile_minimal, &cart_profile_standard, &cart_profile_reader,
-        &cart_profile_audio, &cart_profile_desktop
+        &cart_profile_audio, &cart_profile_desktop, &cart_profile_player
     };
-    static const uint8_t counts[] = {0u, 4u, 9u, 6u, 10u};
-    for (size_t i = 0u; i < 5u; ++i) {
+    static const uint8_t counts[] = {0u, 4u, 9u, 7u, 11u, 4u};
+    for (size_t i = 0u; i < 6u; ++i) {
         const cart_profile_t *p = all[i];
         assert(p->count == counts[i]);
         assert(p->memory.max_app_host_bytes <= p->memory.app_pool_bytes);
         for (uint32_t s = 0u; s < p->count; ++s) {
             const cart_profile_service_t *v = &p->services[s];
             assert(strlen(v->name) < CART_SVC_NAME_MAX && v->memory.max_app_bytes > 0u);
-            assert(v->required == (strcmp(v->name, "ui.tree") == 0));
+            assert(v->required == (p == &cart_profile_player ? strcmp(v->name, "timer") != 0
+                                                             : strcmp(v->name, "ui.tree") == 0));
             assert(!v->memory.allow_background || p->memory.background_pool_bytes > 0u);
             assert(!v->memory.allow_system || p->memory.system_pool_bytes > 0u);
             for (uint32_t o = 0u; o < s; ++o) assert(strcmp(p->services[o].name, v->name) != 0);

@@ -2,6 +2,7 @@
 #define CARTOS_POSIX_H
 
 /* macOS and Linux primitives for the host and its modules. */
+#include "cart_dir.h"
 #include "cart_file.h"
 #include "cart_host.h"
 #include "cart_work.h"
@@ -49,6 +50,7 @@ typedef struct {
 cart_err_t      cart_posix_files_init(cart_posix_files_t *f, const char *directory);
 void            cart_posix_files_deinit(cart_posix_files_t *f);
 cart_file_api_t cart_posix_files_interface(cart_posix_files_t *f);
+cart_dir_api_t  cart_posix_dirs_interface(cart_posix_files_t *f);
 
 /* Sorted non-hidden regular files. No partial results on overflow. */
 #define CART_POSIX_NAME_MAX 256u

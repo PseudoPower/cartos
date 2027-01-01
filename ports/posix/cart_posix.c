@@ -200,18 +200,26 @@ static int open_below(int root, char *path, cart_err_t *out_err)
 static void *from_fd(int fd) { return (void *)((intptr_t)fd + 1); } /* never NULL */
 static int to_fd(const void *file) { return (int)((intptr_t)file - 1); }
 
+/* As open_below, for a uri that is not terminated. */
+static int open_uri(const cart_posix_files_t *f, const char *uri, size_t len, cart_err_t *out_err)
+{
+    *out_err = CART_ERR_INVALID;
+    if (len == 0u || len >= PATH_LIMIT || memchr(uri, '\0', len)) return -1;
+    char *path = (char *)malloc(len + 1u);
+    *out_err = CART_ERR_NOMEM;
+    if (!path) return -1;
+    memcpy(path, uri, len);
+    path[len] = '\0';
+    const int fd = open_below(f->root, path, out_err);
+    free(path);
+    return fd;
+}
+
 static cart_err_t file_open(void *ctx, const char *uri, size_t len, void **out_file, uint64_t *out_size)
 {
     const cart_posix_files_t *f = (const cart_posix_files_t *)ctx;
-    if (len == 0u || len >= PATH_LIMIT || memchr(uri, '\0', len)) return CART_ERR_INVALID;
-    char *path = (char *)malloc(len + 1u);
-    if (!path) return CART_ERR_NOMEM;
-    memcpy(path, uri, len);
-    path[len] = '\0';
-
     cart_err_t err;
-    const int fd = open_below(f->root, path, &err);
-    free(path);
+    const int fd = open_uri(f, uri, len, &err);
     if (fd < 0) return err;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -260,6 +268,45 @@ void cart_posix_files_deinit(cart_posix_files_t *f)
 cart_file_api_t cart_posix_files_interface(cart_posix_files_t *f)
 {
     return (cart_file_api_t){.ctx = f, .open = file_open, .read_at = file_read_at, .close = file_close};
+}
+
+static cart_err_t dir_scan(void *ctx, const char *uri, size_t len,
+                           bool (*each)(void *to, const char *name, bool is_dir), void *to)
+{
+    const cart_posix_files_t *f = (const cart_posix_files_t *)ctx;
+    cart_err_t err = CART_OK;
+    /* "." is opened anew, so that scans have independent offsets. */
+    const int fd = len == 0u ? openat(f->root, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                             : open_uri(f, uri, len, &err);
+    if (fd < 0) return err != CART_OK ? err : open_error(errno);
+    err = CART_OK;
+    DIR *dir = fdopendir(fd);
+    if (!dir) {
+        err = errno == ENOTDIR ? CART_ERR_NOT_FOUND : CART_ERR_IO;
+        (void)close(fd);
+        return err;
+    }
+    for (;;) {
+        errno = 0;
+        const struct dirent *e = readdir(dir);
+        if (!e) {
+            if (errno != 0) err = CART_ERR_IO;
+            break;
+        }
+        struct stat st;
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0 ||
+            fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) {
+            continue;
+        }
+        if (!each(to, e->d_name, S_ISDIR(st.st_mode))) break;
+    }
+    (void)closedir(dir);
+    return err;
+}
+
+cart_dir_api_t cart_posix_dirs_interface(cart_posix_files_t *f)
+{
+    return (cart_dir_api_t){.ctx = f, .scan = dir_scan};
 }
 
 static int by_name(const void *a, const void *b)

@@ -22,17 +22,28 @@
 
 #define HTTP_SERVICE  {"http",  1u, false, {KIB(512), false, false}}
 /* Playback outlives the app that started it. */
-#define AUDIO_SERVICE {"audio", 1u, false, {KIB(256), false, true}}
+#define AUDIO_SERVICES                                        \
+    {"audio",   1u, false, {KIB(256), false, true}},          \
+    {"library", 1u, false, {KIB(64),  false, false}}
 
 static const cart_profile_service_t standard_services[] = {STANDARD_SERVICES};
 static const cart_profile_service_t reader_services[] = {
     STANDARD_SERVICES, READER_SERVICES(2048), HTTP_SERVICE
 };
 static const cart_profile_service_t audio_services[] = {
-    STANDARD_SERVICES, HTTP_SERVICE, AUDIO_SERVICE
+    STANDARD_SERVICES, HTTP_SERVICE, AUDIO_SERVICES
 };
 static const cart_profile_service_t desktop_services[] = {
-    STANDARD_SERVICES, READER_SERVICES(6144), HTTP_SERVICE, AUDIO_SERVICE
+    STANDARD_SERVICES, READER_SERVICES(6144), HTTP_SERVICE, AUDIO_SERVICES
+};
+
+/* A pocket player without external memory: pages of 240 x 135, 100 ms of sound
+ * ahead and some 400 tracks to a directory. */
+static const cart_profile_service_t player_services[] = {
+    {"ui.tree", 1u, true,  {KIB(32), false, false}},
+    {"timer",   1u, false, {KIB(1),  false, false}},
+    {"audio",   1u, true,  {KIB(40), false, true}},
+    {"library", 1u, true,  {KIB(12), false, false}}
 };
 
 #define LIST(a) .services = (a), .count = (uint8_t)(sizeof(a) / sizeof((a)[0]))
@@ -51,6 +62,9 @@ const cart_profile_t cart_profile_audio = {
 const cart_profile_t cart_profile_desktop = {
     .name = "desktop", .memory = {KIB(8192), KIB(16384), KIB(4096), KIB(1024)},
     LIST(desktop_services)
+};
+const cart_profile_t cart_profile_player = {
+    .name = "player", .memory = {KIB(48), KIB(48), 0u, KIB(40)}, LIST(player_services)
 };
 
 static bool profile_ok(const cart_profile_t *p)

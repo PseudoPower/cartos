@@ -18,6 +18,11 @@ target_include_directories(cartos_mod_timer PUBLIC mod_timer)
 target_link_libraries(cartos_mod_timer PUBLIC cartos_core)
 cartos_apply_strict_warnings(cartos_mod_timer)
 
+add_library(cartos_mod_library STATIC mod_library/mod_library.c)
+target_include_directories(cartos_mod_library PUBLIC mod_library)
+target_link_libraries(cartos_mod_library PUBLIC cartos_core cartos_module_api)
+cartos_apply_strict_warnings(cartos_mod_library)
+
 if(NOT CARTOS_BUILD_HEADLESS)
     add_library(cartos_mod_audio STATIC mod_audio/mod_audio.c mod_audio/decoder.c mod_audio/wav.c
         mod_audio/mp3.c mod_audio/mp3_dec.c)

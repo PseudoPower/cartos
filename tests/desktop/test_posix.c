@@ -83,6 +83,39 @@ static cart_err_t try_open(const cart_file_api_t *api, const char *uri)
     return err;
 }
 
+static uint32_t found, limit;
+
+static bool each(void *to, const char *name, bool is_dir)
+{
+    char *all = (char *)to;
+    (void)snprintf(all + strlen(all), 64u - strlen(all), "%s%s ", name, is_dir ? "/" : "");
+    return ++found != limit;
+}
+
+static cart_err_t scan(const cart_dir_api_t *dirs, const char *uri, char *all)
+{
+    all[0] = '\0';
+    found = 0u;
+    return dirs->scan(dirs->ctx, uri, strlen(uri), each, all);
+}
+
+static void test_dirs(cart_posix_files_t *f)
+{
+    const cart_dir_api_t dirs = cart_posix_dirs_interface(f);
+    char all[64];
+    limit = 0u;
+    for (uint32_t i = 0u; i < 2u; ++i) { /* from the start each time, without the links */
+        assert(scan(&dirs, "", all) == CART_OK && found == 2u && strstr(all, "sub/ ") && strstr(all, "书.txt "));
+    }
+    assert(scan(&dirs, "sub", all) == CART_OK && strcmp(all, "a ") == 0);
+    limit = 1u;
+    assert(scan(&dirs, "", all) == CART_OK && found == 1u);
+    static const char *const bad[] = {"missing", "书.txt", "..", "linkdir", "/", "sub/.."};
+    static const cart_err_t why[] = {CART_ERR_NOT_FOUND, CART_ERR_NOT_FOUND, CART_ERR_DENIED,
+                                     CART_ERR_DENIED, CART_ERR_DENIED, CART_ERR_DENIED};
+    for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); ++i) assert(scan(&dirs, bad[i], all) == why[i] && found == 0u);
+}
+
 static void test_files(void)
 {
     char base[] = "/tmp/cartos-posix-XXXXXX", root[64], path[128], target[128];
@@ -123,6 +156,7 @@ static void test_files(void)
     }
     assert(try_open(&api, "") == CART_ERR_INVALID);
     assert(api.open(api.ctx, "sub\0/a", 6u, &file, &size) == CART_ERR_INVALID);
+    test_dirs(&f);
     put(root, "z.cart", "test");
     put(root, "A.cart", "test");
     put(root, ".hidden.cart", "test");
