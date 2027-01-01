@@ -70,7 +70,7 @@ cartos/
 ### 2.3 `cart_host_pump()` 单拍核心逻辑检查点
 
 1. **先检查停机，再轮询一次候选。** `begin_inspect` 成功才持有非零 ID。`poll_inspect` 只向宿主复用的清单缓冲写入。`PENDING` 不阻塞前台。用独立的请求 ID、清单与 `is_xip` 调用 `cart_host_check_manifest`。通过后将加载引用移入 `pending_switch`。失败归还候选，保存首项快照。发起应用的 `pending_launch_fail` 派发前拒绝新请求（`CART_ERR_BUSY`），拷出原事件后才清槽。冷启动按模式回落或结束。
-2. **每拍最多一次 step。** 复用 `cart_rules.h`。在派发、续跑前以及每次返回后检查事件墙钟和累计执行时间。先计最后一拍再解释返回值，包括 `WAITING`、`EXITED`。单拍耗尽只让出。普通事件在最后一次单拍检查通过后才出槽，未通过则留在原处并置 `needs_more`。传入最早非零截止时间。暂停按独立墙钟和剩余指令授权处理，`BUDGET_HIT` 扣除整次授权。详见设计 §4.2。
+2. **每拍最多一次 step。** 复用 `cart_rules.h`。在派发、续跑前以及每次返回后检查事件墙钟和累计执行时间。先计最后一拍再解释返回值，包括 `WAITING`、`EXITED`。单拍耗尽只让出。普通事件在最后一次单拍检查通过后才出槽，未通过则留在原处并置 `needs_more`。传入最早非零截止时间。暂停按独立墙钟和剩余指令授权处理，墙钟从 `PAUSE` 首次 step 起算，`BUDGET_HIT` 扣除整次授权。详见设计 §4.2。
 3. **优先完成原事件。** 已切片的 `START`、普通事件或 `PAUSE` 均传 `NULL` 续跑。`RUNNING` 边界先处理待切换，再派发失败事件，最后按上次普通派发轮转 FIFO 与 READY，完成槽按游标循环取。新应用首次 `START` 完成前禁止普通派发。
 4. **唯一持有者与回落。** 按设计 §5.2 从 `candidate_pf → pending_switch → loading → active` 移交。进入暂停前退出、故障或停机须撤销所有非活跃目标。正常退出走 home，故障走 fallback，停机无后继。进入暂停后即使超限或故障也继续原切换，停机除外。未拿到正文时归还 NULL，拿到后归还原指针，成功装载的镜像先 unload。
 5. **先封闭旧代际再卸载。** `on_app_unload` 解绑 UI、撤销排队任务并请求在途任务停止。清通知和旧切片、摘下异步资源并锁外析构、回收 APP 句柄、卸载和归还镜像、过滤旧 FIFO。输入引用存活到实际读完。停机由产品入口在 destroy 前完成生产者的 join。
@@ -100,7 +100,7 @@ cartos/
 | T10 | `test_service_version_and_policy_parity` | 同时注册 `reader` v1/v2 时绑定准确；仅注册 v2 时预检与 `svc_bind` 均拒绝 v1（`CART_ERR_VERSION`）；`authorize_svc` 拒绝返回 `CART_ERR_DENIED`。**R2-7** 用 RV32IM Mock Runner，按目标身份遍历 Audio 对设计 §3.6 样例的 reader、archive、crypto 三项必需缺失及可选 frontlight，首项为 reader。仅缺可选项通过。清单非法终止遍历。非 XIP 镜像上限为 0 或刚好等于大小通过，超 1 B 拒绝，XIP 携带非零大小非法 |
 | T11 | `test_launcher_home_vs_fallback_halt` | 整机模式正常退出回 `home_app_id`，故障直切 `fallback_app_id`；模拟 `fallback_app_id` 自身加载失败/故障，进入 `CART_STOP_FALLBACK_FAILED` 无重试死循环。**R2-1** A 在 RUNNING_SLICE 等待时 B 预检通过，再分别注入 A 故障、退出、shutdown，B 仅一次 `release_load(id, NULL)` 且无正文请求。分别断言后继为 fallback、home、无，B、home 和 fallback 的 ID 各异 |
 | T12 | `test_single_app_mode_lifecycle` | 单应用模式拒绝 `launch_app`（`CART_ERR_DENIED`）；正常退出返回 `CART_STOP_APP_EXITED`；预检/加载/运行故障分别返回对应 `CART_STOP_*` |
-| T13 | `test_pause_budget_and_wall_cap` | 卡带在 `CART_EV_APP_PAUSE` 死循环时，触达 `pause_budget_insns` 或 `pause_wall_timeout_ms` 即强行推进卸载，不卡住切换。**R2-2** `max_time_us = 0` 时仍传暂停绝对时限。总量 20,000、每拍 8,000 时授权 8,000/8,000/4,000。暂停最后一拍过期、故障和正常退出均继续 B，不转 fallback |
+| T13 | `test_pause_budget_and_wall_cap` | 卡带在 `CART_EV_APP_PAUSE` 死循环时，触达 `pause_budget_insns` 或 `pause_wall_timeout_ms` 即强行推进卸载，不卡住切换。**R2-2** `max_time_us = 0` 时仍传暂停绝对时限。总量 20,000、每拍 8,000 时授权 8,000/8,000/4,000。暂停最后一拍过期、故障和正常退出均继续 B，不转 fallback。**R3-2** 两拍间隔 16、30、33 ms 时 PAUSE 首次派发恰好一次，首次截止为派发时刻加 30 ms，续跑不延长。单拍截止推迟首次调用时墙钟不起算。墙钟上限为 0 时只受指令限制，指令总量为 0 时不派发 PAUSE |
 | T14 | `test_two_phase_shutdown_multithread` | 多线程 Worker 并发 `post_event` + `complete_async` 期间执行 `cart_host_shutdown -> join workers -> cart_host_destroy`，分别检查内存错误和竞态，断言资源计数归零。**R2-3** 在 Worker 持有文档、加载器持有 I/O 时停机。原请求可覆写，旧句柄已失效，放行后输入和迟到输出各回收一次，全部生产者退出后才 destroy |
 
 ---

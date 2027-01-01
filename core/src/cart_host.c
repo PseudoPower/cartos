@@ -297,12 +297,7 @@ static void enter_pause_or_load(cart_host_t *host)
         return;
     }
     host->pause_insns_left = host->cfg.pause_budget_insns;
-    host->event_clock = (cart_event_clock_t){
-        .wall_deadline_us = cart_deadline_us(
-            cart_now_us(host), (uint64_t)host->cfg.pause_wall_timeout_ms * 1000u),
-        .exec_limit_us = 0u,
-        .exec_used_us  = 0u
-    };
+    host->event_clock = (cart_event_clock_t){0}; /* step_pause starts it at the first step */
     host->state = CART_STATE_PAUSING;
 }
 
@@ -393,13 +388,18 @@ static bool step_pause(cart_host_t *host, uint32_t insn_budget, uint64_t pump_de
     }
     if (pump_deadline && before >= pump_deadline) return false;
 
+    const bool first = (host->state == CART_STATE_PAUSING);
+    if (first) {
+        host->event_clock.wall_deadline_us = cart_deadline_us(
+            before, (uint64_t)host->cfg.pause_wall_timeout_ms * 1000u);
+    }
     const uint64_t step_dl = cart_step_deadline(&host->event_clock, before, pump_deadline);
     const uint32_t grant = (insn_budget < host->pause_insns_left)
                                ? insn_budget
                                : host->pause_insns_left;
 
     const cart_event_t *ev_ptr = NULL;
-    if (host->state == CART_STATE_PAUSING) {
+    if (first) {
         host->cur_event = (cart_event_t){
             .type           = CART_EV_APP_PAUSE,
             .target_app_gen = host->live_app_gen

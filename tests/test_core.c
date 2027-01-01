@@ -1919,6 +1919,7 @@ typedef struct {
     uint64_t           pause_consume_us;
     uint32_t           grants[8];
     uint64_t           deadlines[8];
+    uint64_t           step_us[8];
     uint32_t           pause_steps;
 } t13_ctx_t;
 
@@ -1933,11 +1934,102 @@ static cart_step_status_t t13_step(mock_runner_t *r, void *ctx, cart_host_t *hos
         assert(c->pause_steps < 8u);
         c->grants[c->pause_steps] = insn;
         c->deadlines[c->pause_steps] = dl;
+        c->step_us[c->pause_steps] = env_now_us(c->env);
         ++c->pause_steps;
         env_advance_us(c->env, c->pause_consume_us);
         return c->pause_ret;
     }
     return CART_STEP_WAITING;
+}
+
+static cart_host_t *t13_boot_and_request_b(t13_ctx_t *ctx, uint32_t insns, uint32_t wall_ms)
+{
+    env_init(&g_env);
+    g_env.now_us = 10000u;
+    *ctx = (t13_ctx_t){
+        .env = &g_env, .pause_ret = CART_STEP_BUDGET_HIT, .pause_consume_us = 1000u
+    };
+    mock_runner_init(&g_runner, t13_step, ctx);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "appA", g_img_a, sizeof(g_img_a), true);
+    mock_loader_add_app(&g_loader, "appB", g_img_b, sizeof(g_img_b), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.pause_budget_insns = insns;
+    g_cfg.pause_wall_timeout_ms = wall_ms;
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_request_switch(host, "appA", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    assert(g_runner.loaded_image == g_img_a);
+    mock_runner_clear_log(&g_runner);
+    assert(cart_host_request_switch(host, "appB", NULL, 0u) == CART_OK);
+    return host;
+}
+
+static void t13_pump_until_b(cart_host_t *host, uint32_t insns, uint32_t gap_us)
+{
+    for (int i = 0; i < 16; ++i) {
+        const cart_pump_result_t r = cart_host_pump(host, insns, 0u);
+        if (!r.needs_more && !r.waiting_load) break;
+        env_advance_us(&g_env, gap_us);
+    }
+    assert(g_runner.loaded_image == g_img_b);
+    assert(count_logged(&g_runner, CART_EV_APP_START) == 1u);
+}
+
+static void t13_teardown(cart_host_t *host)
+{
+    cart_host_shutdown(host);
+    cart_host_destroy(host);
+    env_destroy(&g_env);
+}
+
+/* R3-2: the PAUSE wall starts at its first step, not at the switch decision. */
+static void t13_pause_wall_starts_at_first_step(void)
+{
+    static t13_ctx_t ctx;
+    static const uint32_t gaps_us[] = {16000u, 30000u, 33000u};
+    for (size_t i = 0; i < sizeof(gaps_us) / sizeof(gaps_us[0]); ++i) {
+        cart_host_t *host = t13_boot_and_request_b(&ctx, 20000u, 30u);
+        t13_pump_until_b(host, 1000u, gaps_us[i]);
+
+        assert(count_logged(&g_runner, CART_EV_APP_PAUSE) == 1u);
+        assert(ctx.step_us[0] == 10000u + gaps_us[i]);
+        assert(ctx.deadlines[0] == ctx.step_us[0] + 30000u);
+        /* 16 ms apart only the slice at +17 ms fits, still under the first deadline. */
+        assert(ctx.pause_steps == ((gaps_us[i] == 16000u) ? 2u : 1u));
+        if (ctx.pause_steps == 2u) assert(ctx.deadlines[1] == ctx.deadlines[0]);
+        t13_teardown(host);
+    }
+
+    /* A pump that expires before the first step must not start the wall either. */
+    cart_host_t *host = t13_boot_and_request_b(&ctx, 20000u, 30u);
+    cart_host_pump(host, 1000u, 0u); /* preflight passes, PAUSING */
+    static const uint32_t late[] = {0u, 4000u};
+    g_env.script_base_us = g_env.now_us;
+    g_env.script = late;
+    g_env.script_left = 2u;
+    const cart_pump_result_t r = cart_host_pump(host, 1000u, 4000u);
+    assert(!r.did_work && r.needs_more && ctx.pause_steps == 0u);
+    env_advance_us(&g_env, 33000u);
+    t13_pump_until_b(host, 1000u, 16000u);
+    assert(count_logged(&g_runner, CART_EV_APP_PAUSE) == 1u);
+    assert(ctx.deadlines[0] == ctx.step_us[0] + 30000u);
+    t13_teardown(host);
+
+    /* Zero wall: no deadline however slow the pumps are, gas alone ends PAUSE. */
+    host = t13_boot_and_request_b(&ctx, 3000u, 0u);
+    t13_pump_until_b(host, 1000u, 33000u);
+    assert(ctx.pause_steps == 3u && ctx.deadlines[0] == 0u && ctx.deadlines[2] == 0u);
+    t13_teardown(host);
+
+    /* Zero gas: unload without any PAUSE. */
+    host = t13_boot_and_request_b(&ctx, 0u, 30u);
+    t13_pump_until_b(host, 1000u, 16000u);
+    assert(ctx.pause_steps == 0u && count_logged(&g_runner, CART_EV_APP_PAUSE) == 0u);
+    t13_teardown(host);
 }
 
 static void test_t13_pause_budget_and_wall(void)
@@ -1988,6 +2080,8 @@ static void test_t13_pause_budget_and_wall(void)
         cart_host_destroy(host);
         env_destroy(&g_env);
     }
+
+    t13_pause_wall_starts_at_first_step();
 }
 
 /* =========================================================================
