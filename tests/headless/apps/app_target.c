@@ -10,7 +10,11 @@ static cart_app_result_t on_event(void *state, const cart_event_t *ev)
 {
     state_t *s = (state_t *)state;
     if (!ev) return CART_APP_WAIT;
-    if (ev->type == CART_EV_KEY) return CART_APP_EXIT;
+    if (ev->type == CART_EV_KEY) {
+        if (ev->arg0 == 0u) return CART_APP_EXIT;
+        return cart_svc_call(s->reader, (uint16_t)ev->arg0, NULL, 0u, NULL, NULL) == CART_OK
+                   ? CART_APP_WAIT : CART_APP_FAIL;
+    }
     if (ev->type != CART_EV_APP_START) return CART_APP_WAIT;
 
     if (cart_svc_bind("probe", 1u, &s->probe) != CART_OK) return CART_APP_FAIL;

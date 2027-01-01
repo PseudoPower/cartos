@@ -1,0 +1,4 @@
+add_library(cartos_profiles STATIC cart_profile.c)
+target_include_directories(cartos_profiles PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(cartos_profiles PUBLIC cartos_core)
+cartos_apply_strict_warnings(cartos_profiles)

@@ -28,3 +28,7 @@ cartos_add_app(app_launcher apps/app_launcher.c)
 cartos_add_app(app_target apps/app_target.c)
 cartos_headless_test(test_headless_catalog
     app_launcher app_target headless_app_manifests cartos_mod_catalog cartos_headless_env)
+
+cartos_headless_test(test_headless_profile
+    app_launcher app_target headless_app_manifests headless_sample_manifests
+    cartos_mod_catalog cartos_profiles cartos_headless_env)
