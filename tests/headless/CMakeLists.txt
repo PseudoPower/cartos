@@ -83,11 +83,11 @@ cartos_headless_test(test_abi_media cartos_abi cartos_headless_golden)
 
 # Doubles for services that arrive in later milestones.
 add_library(cartos_headless_stubs STATIC stub_ui.c stub_audio.c stub_reader.c)
-target_link_libraries(cartos_headless_stubs PUBLIC cartos_headless_env)
+target_link_libraries(cartos_headless_stubs PUBLIC cartos_ui_surface cartos_headless_env)
 cartos_apply_strict_warnings(cartos_headless_stubs)
 if(HL_CARTS)
     add_library(cartos_headless_stubs_cart STATIC stub_ui.c stub_audio.c stub_reader.c)
-    target_link_libraries(cartos_headless_stubs_cart PUBLIC cartos_headless_env_cart)
+    target_link_libraries(cartos_headless_stubs_cart PUBLIC cartos_ui_surface cartos_headless_env_cart)
     cartos_apply_strict_warnings(cartos_headless_stubs_cart)
 endif()
 cartos_headless_app_test(test_canvas app_script cartos_headless_stubs)

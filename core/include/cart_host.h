@@ -123,16 +123,8 @@ static inline bool cart_surface_valid(const cart_surface_desc_t *s)
     if (!s || !s->pixels || !s->width || !s->height ||
         ((s->retain == NULL) != (s->release == NULL))) return false;
 
-    size_t row_bytes;
-    switch (s->fmt) {
-    case CART_PIX_I1:       row_bytes = ((size_t)s->width + 7u) / 8u; break;
-    case CART_PIX_I4:       row_bytes = ((size_t)s->width + 1u) / 2u; break;
-    case CART_PIX_L8:       row_bytes = s->width; break;
-    case CART_PIX_RGB565:   row_bytes = (size_t)s->width * 2u; break;
-    case CART_PIX_RGBA8888: row_bytes = (size_t)s->width * 4u; break;
-    default: return false;
-    }
-    return s->stride >= row_bytes && s->pixel_bytes >= (size_t)s->stride * s->height;
+    const size_t row_bytes = cart_pixel_row_bytes(s->width, s->fmt);
+    return row_bytes != 0u && s->stride >= row_bytes && s->pixel_bytes >= (size_t)s->stride * s->height;
 }
 
 /* Read-only host buffer exposed to cartridges via CART_TYPE_BLOB + blob_read(). */

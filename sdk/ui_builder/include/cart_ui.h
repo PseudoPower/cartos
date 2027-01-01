@@ -35,4 +35,10 @@ cart_err_t cart_ui_metrics(const cart_ui_t *ui, cart_ui_metrics_t *out);
 cart_err_t cart_ui_size(const cart_ui_t *ui, uint32_t node,
                         uint16_t *out_width, uint16_t *out_height);
 
+/* Leave CART_UI_SURFACE_HEAD_SIZE bytes before the first row in buf.
+ * Drop the returned handle after committing it to the tree. */
+cart_err_t cart_ui_surface(const cart_ui_t *ui, uint8_t *buf, size_t cap, uint16_t width,
+                           uint16_t height, uint16_t stride, cart_pixel_fmt_t fmt,
+                           cart_refresh_hint_t hint, cart_handle_t *out);
+
 #endif /* CARTOS_SDK_UI_H */

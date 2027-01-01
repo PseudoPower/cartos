@@ -63,3 +63,25 @@ cart_err_t cart_ui_size(const cart_ui_t *ui, uint32_t node,
     return len <= sizeof(resp) && cart_ui_size_decode(resp, len, out_width, out_height)
                ? CART_OK : CART_ERR_FAULT;
 }
+
+cart_err_t cart_ui_surface(const cart_ui_t *ui, uint8_t *buf, size_t cap, uint16_t width,
+                           uint16_t height, uint16_t stride, cart_pixel_fmt_t fmt,
+                           cart_refresh_hint_t hint, cart_handle_t *out)
+{
+    if (!ui || !buf || !out || fmt < CART_PIX_I1 || fmt > CART_PIX_RGBA8888 ||
+        (uint32_t)hint > CART_REFRESH_FULL) return CART_ERR_INVALID;
+    *out = CART_HANDLE_INVALID;
+    const size_t bytes = (size_t)stride * height;
+    if (cap < CART_UI_SURFACE_HEAD_SIZE || bytes > cap - CART_UI_SURFACE_HEAD_SIZE) return CART_ERR_OVERFLOW;
+    cart_wr_t w = cart_wr_init(buf, cap);
+    const cart_ui_surface_head_t head = {width, height, stride, fmt, hint};
+    cart_ui_surface_head_encode(&w, &head);
+    uint8_t resp[CART_UI_SURFACE_RESP_SIZE];
+    size_t len = sizeof(resp);
+    const cart_err_t err = cart_svc_call(ui->svc_id, CART_UI_OP_SURFACE, buf, w.len + bytes, resp, &len);
+    if (err != CART_OK) return err;
+    if (len != sizeof(resp)) return CART_ERR_FAULT;
+    cart_rd_t r = cart_rd_init(resp, len);
+    *out = cart_rd_u32(&r);
+    return *out == CART_HANDLE_INVALID ? CART_ERR_FAULT : CART_OK;
+}

@@ -19,14 +19,19 @@ static uint32_t key_of(int32_t key)
     case SDLK_BACKSPACE: return CART_KEY_BACK;
     case SDLK_m:
     case SDLK_TAB:       return CART_KEY_MENU;
-    case SDLK_RETURN:    return CART_KEY_SELECT;
-    case SDLK_LEFT:
-    case SDLK_UP:
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+    case SDLK_SPACE:     return CART_KEY_SELECT;
     case SDLK_PAGEUP:    return CART_KEY_PREV;
-    case SDLK_RIGHT:
-    case SDLK_DOWN:
-    case SDLK_SPACE:
     case SDLK_PAGEDOWN:  return CART_KEY_NEXT;
+    case SDLK_LEFT:
+    case SDLK_a:         return CART_KEY_LEFT;
+    case SDLK_RIGHT:
+    case SDLK_d:         return CART_KEY_RIGHT;
+    case SDLK_UP:
+    case SDLK_w:         return CART_KEY_UP;
+    case SDLK_DOWN:
+    case SDLK_s:         return CART_KEY_DOWN;
     case SDLK_h:
     case SDLK_HOME:      return DESK_KEY_HOME;
     default:             return 0u;

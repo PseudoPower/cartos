@@ -45,6 +45,19 @@ typedef enum {
     CART_PIX_RGBA8888 = 5  /* 32-bit color with alpha (Linux / desktop) */
 } cart_pixel_fmt_t;
 
+/* Packed rows, excluding any stride padding. Zero for an unknown format. */
+static inline size_t cart_pixel_row_bytes(uint16_t width, cart_pixel_fmt_t fmt)
+{
+    switch (fmt) {
+    case CART_PIX_I1:       return ((size_t)width + 7u) / 8u;
+    case CART_PIX_I4:       return ((size_t)width + 1u) / 2u;
+    case CART_PIX_L8:       return width;
+    case CART_PIX_RGB565:   return (size_t)width * 2u;
+    case CART_PIX_RGBA8888: return (size_t)width * 4u;
+    default: return 0u;
+    }
+}
+
 /* Display-agnostic refresh semantics:
  *   - E-Ink backends map this to waveform policy (A2/DU, GC16/GL16, full clear).
  *   - OLED/LCD backends map this to frame pacing / power mode or ignore. */
@@ -98,7 +111,8 @@ typedef enum {
 /* CART_EV_KEY arg0. Home, volume and power stay with the host and never reach an
  * app. Page keys reach it only when the UI backend has nothing to turn. */
 typedef enum {
-    CART_KEY_BACK = 1, CART_KEY_MENU = 2, CART_KEY_SELECT = 3, CART_KEY_PREV = 4, CART_KEY_NEXT = 5
+    CART_KEY_BACK = 1, CART_KEY_MENU = 2, CART_KEY_SELECT = 3, CART_KEY_PREV = 4, CART_KEY_NEXT = 5,
+    CART_KEY_UP = 6, CART_KEY_DOWN = 7, CART_KEY_LEFT = 8, CART_KEY_RIGHT = 9
 } cart_key_t;
 
 /* cart_log_msg levels. Longer messages are cut at a character boundary. */

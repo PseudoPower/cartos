@@ -1,3 +1,4 @@
+#include "ui_surface.h"
 #include "ui_lvgl_priv.h"
 
 #include <string.h>
@@ -774,6 +775,9 @@ static cart_err_t ui_call(void *ctx, cart_host_t *host, cart_mem_account_t accou
     cart_ui_lvgl_t *ui = (cart_ui_lvgl_t *)ctx;
     ui->host = host;
     ui->svc_id = account.svc_id;
+    if (op == CART_UI_OP_SURFACE) {
+        return ui_upload_surface(&ui->cfg.sys, host, account, req, req_len, resp, resp_io_len);
+    }
     if (op == CART_UI_OP_APPLY_BATCH) {
         if (resp_io_len) *resp_io_len = 0u;
         return apply(ui, account, req, req_len);

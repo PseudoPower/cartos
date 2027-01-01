@@ -3,6 +3,11 @@ add_library(cartos_module_api INTERFACE)
 target_include_directories(cartos_module_api INTERFACE include)
 target_link_libraries(cartos_module_api INTERFACE cartos_abi)
 
+add_library(cartos_ui_surface STATIC ui_surface/ui_surface.c)
+target_include_directories(cartos_ui_surface PUBLIC ui_surface)
+target_link_libraries(cartos_ui_surface PUBLIC cartos_core)
+cartos_apply_strict_warnings(cartos_ui_surface)
+
 add_library(cartos_mod_catalog STATIC mod_catalog/mod_catalog.c)
 target_include_directories(cartos_mod_catalog PUBLIC mod_catalog)
 target_link_libraries(cartos_mod_catalog PUBLIC cartos_native_runtime)
@@ -24,7 +29,7 @@ if(NOT CARTOS_BUILD_HEADLESS)
     add_library(cartos_ui_lvgl STATIC
         ui_lvgl/cart_ui_lvgl.c ui_lvgl/uil_surface.c ui_lvgl/uil_font.c)
     target_include_directories(cartos_ui_lvgl PUBLIC ui_lvgl)
-    target_link_libraries(cartos_ui_lvgl PUBLIC cartos_core cartos_module_api cartos_mod_font lvgl)
+    target_link_libraries(cartos_ui_lvgl PUBLIC cartos_ui_surface cartos_module_api cartos_mod_font lvgl)
     # LVGL calls back into this for its heap, so it is part of that library.
     target_sources(lvgl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ui_lvgl/uil_mem.c)
     target_include_directories(lvgl PUBLIC ui_lvgl)

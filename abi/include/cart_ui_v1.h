@@ -38,7 +38,45 @@
 #define CART_UI_SERVICE "ui.tree"
 #define CART_UI_VERSION 1u
 
-enum { CART_UI_OP_APPLY_BATCH = 1, CART_UI_OP_GET_METRICS = 2, CART_UI_OP_GET_SIZE = 3 };
+enum { CART_UI_OP_APPLY_BATCH = 1, CART_UI_OP_GET_METRICS = 2, CART_UI_OP_GET_SIZE = 3,
+       CART_UI_OP_SURFACE = 4 };
+
+/* SURFACE: an 8-byte header, then height raw rows including padding. Returns
+ * one application-owned handle (u32). Pixels are copied before returning. */
+#define CART_UI_SURFACE_HEAD_SIZE 8u
+#define CART_UI_SURFACE_RESP_SIZE 4u
+#define CART_UI_SURFACE_MAX_BYTES (256u * 1024u)
+
+typedef struct {
+    uint16_t width, height, stride;
+    cart_pixel_fmt_t fmt;
+    cart_refresh_hint_t hint;
+} cart_ui_surface_head_t;
+
+static inline void cart_ui_surface_head_encode(cart_wr_t *w, const cart_ui_surface_head_t *s)
+{
+    cart_wr_u16(w, s->width);
+    cart_wr_u16(w, s->height);
+    cart_wr_u16(w, s->stride);
+    cart_wr_u8(w, (uint8_t)s->fmt);
+    cart_wr_u8(w, (uint8_t)s->hint);
+}
+
+static inline cart_err_t cart_ui_surface_decode(const uint8_t *buf, size_t len, cart_ui_surface_head_t *s)
+{
+    if (!s || !buf || len < CART_UI_SURFACE_HEAD_SIZE) return CART_ERR_INVALID;
+    cart_rd_t r = cart_rd_init(buf, len);
+    s->width = cart_rd_u16(&r);
+    s->height = cart_rd_u16(&r);
+    s->stride = cart_rd_u16(&r);
+    s->fmt = (cart_pixel_fmt_t)cart_rd_u8(&r);
+    s->hint = (cart_refresh_hint_t)cart_rd_u8(&r);
+    const size_t row = cart_pixel_row_bytes(s->width, s->fmt);
+    const size_t bytes = (size_t)s->stride * s->height;
+    if (!row || !s->height || s->stride < row || s->hint > CART_REFRESH_FULL ||
+        bytes != len - CART_UI_SURFACE_HEAD_SIZE) return CART_ERR_INVALID;
+    return bytes > CART_UI_SURFACE_MAX_BYTES ? CART_ERR_QUOTA : CART_OK;
+}
 
 #define CART_UI_BATCH_MAX 4096u
 #define CART_UI_TEXT_MAX  1024u /* bytes of UTF-8, no NUL on the wire */

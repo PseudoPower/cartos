@@ -183,6 +183,54 @@ static void test_pixels(void)
     finish();
 }
 
+static uint32_t charged(void)
+{
+    cart_mem_stats_t m;
+    assert(cart_mem_snapshot(cart_host_memory(env.host), &m) == CART_OK);
+    assert(m.active.reserved_bytes == 0u);
+    return m.active.committed_bytes;
+}
+
+static cart_err_t upload(size_t capacity, cart_handle_t *out)
+{
+    static uint8_t pixels[CART_UI_SURFACE_HEAD_SIZE + CART_UI_SURFACE_MAX_BYTES];
+    cart_wr_t q = cart_wr_init(pixels, sizeof(pixels));
+    const cart_ui_surface_head_t head = {512u, 512u, 512u, CART_PIX_L8, CART_REFRESH_FAST};
+    cart_ui_surface_head_encode(&q, &head);
+    uint8_t resp[4];
+    const cart_mem_account_t account = {cart_host_app_gen(env.host), ui_id, CART_MEM_APP};
+    pixels[q.len] = 51u;
+    const cart_err_t err = svc.call_sync(svc.ctx, env.host, account, CART_UI_OP_SURFACE, pixels,
+                                         sizeof(pixels), resp, &capacity);
+    pixels[q.len] = 0u;
+    if (err == CART_OK) {
+        cart_rd_t r = cart_rd_init(resp, capacity);
+        *out = cart_rd_u32(&r);
+        assert(cart_rd_done(&r) && *out != CART_HANDLE_INVALID);
+    }
+    return err;
+}
+
+static void test_upload(void)
+{
+    boot(CART_PIX_L8);
+    canvas_tree();
+    const uint32_t tree = charged();
+    cart_handle_t h = 0u;
+    env.fail_allocs = 1u;
+    assert(upload(3u, &h) == CART_ERR_OVERFLOW);
+    assert(upload(4u, &h) == CART_ERR_NOMEM && charged() == tree);
+    assert(upload(4u, &h) == CART_OK && charged() > tree + CART_UI_SURFACE_MAX_BYTES);
+    assert(show(h) == CART_OK && cart_handle_release(env.host, h) == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(cart_soft_panel_grey(&panel, 0u, 0u) == 51u);
+    const uint32_t pinned = charged();
+    assert(upload(4u, &h) == CART_ERR_QUOTA && charged() == pinned);
+    assert(show(0u) == CART_OK && charged() == tree);
+    assert(upload(4u, &h) == CART_OK && show(h) == CART_OK);
+    finish(); /* handle and tree still own the frame */
+}
+
 static void test_lifetime(void)
 {
     boot(CART_PIX_L8);
@@ -627,6 +675,7 @@ static void test_order(void)
 int main(void)
 {
     test_pixels();
+    test_upload();
     test_lifetime();
     test_batches_are_atomic();
     test_quota();

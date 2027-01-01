@@ -352,8 +352,10 @@ void desk_key(desk_t *d, uint32_t key)
         }
         return;
     }
-    if (key == CART_KEY_PREV && cart_ui_lvgl_turn(d->ui, -1)) return;
-    if (key == CART_KEY_NEXT && cart_ui_lvgl_turn(d->ui, 1)) return;
+    if ((key == CART_KEY_PREV || key == CART_KEY_LEFT || key == CART_KEY_UP) &&
+         cart_ui_lvgl_turn(d->ui, -1)) return;
+    if ((key == CART_KEY_NEXT || key == CART_KEY_RIGHT || key == CART_KEY_DOWN) &&
+         cart_ui_lvgl_turn(d->ui, 1)) return;
     const cart_event_t ev = {
         .type = CART_EV_KEY, .target_app_gen = cart_host_app_gen(d->host), .arg0 = key
     };

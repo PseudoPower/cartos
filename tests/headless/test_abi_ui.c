@@ -209,8 +209,32 @@ static void test_events(void)
     assert(!cart_ui_event_decode(&ev, 3u, &out));
 }
 
+static bool surface_ok(const uint8_t *buf, size_t len)
+{
+    cart_ui_surface_head_t h;
+    return cart_ui_surface_decode(buf, len, &h) == CART_OK;
+}
+
+static void test_surface(void)
+{
+    static const uint8_t sample[] = {3, 0, 2, 0, 2, 0, 2, 1, 0xab, 0xc0, 0xde, 0xf0};
+    cart_ui_surface_head_t h = {3u, 2u, 2u, CART_PIX_I4, CART_REFRESH_FAST};
+    uint8_t buf[8];
+    cart_wr_t w = cart_wr_init(buf, sizeof(buf));
+    cart_ui_surface_head_encode(&w, &h);
+    assert(!w.bad && w.len == sizeof(buf) && memcmp(buf, sample, w.len) == 0);
+    golden_cuts(sample, sizeof(sample), surface_ok);
+    golden_poke(sample, sizeof(sample), 0u, 0u, surface_ok);
+    golden_poke(sample, sizeof(sample), 0u, 5u, surface_ok);
+    golden_poke(sample, sizeof(sample), 6u, 6u, surface_ok);
+    golden_poke(sample, sizeof(sample), 7u, 4u, surface_ok);
+    static const uint8_t large[] = {1, 0, 0xff, 0xff, 0xff, 0xff, 3, 0};
+    assert(cart_ui_surface_decode(large, 8u + 65535u * 65535u, &h) == CART_ERR_QUOTA);
+}
+
 int main(void)
 {
+    test_surface();
     test_batch();
     test_commit_and_limits();
     test_utf8();

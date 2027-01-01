@@ -27,7 +27,7 @@ static void boot(void)
     hl_create(&env);
     hl_probe_init(&probe);
     hl_register(&env, &probe.svc, NULL);
-    stub_ui_init(&ui);
+    stub_ui_init(&ui, &env.cfg.sys);
     hl_register(&env, &ui.svc, &ui_id);
     stub_reader_init(&reader, &env, 1u);
     hl_register(&env, &reader.svc, &reader_id);

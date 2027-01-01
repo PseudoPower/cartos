@@ -24,6 +24,7 @@ typedef struct {
 } stub_ui_tree_t;
 
 typedef struct {
+    cart_sys_hal_t      sys;
     cart_service_t      svc;
     uint16_t            svc_id; /* learned from the first call */
     cart_ui_metrics_t   metrics;
@@ -33,7 +34,7 @@ typedef struct {
     cart_refresh_hint_t hint;
 } stub_ui_t;
 
-void stub_ui_init(stub_ui_t *ui);
+void stub_ui_init(stub_ui_t *ui, const cart_sys_hal_t *sys);
 const stub_ui_node_t *stub_ui_find(const stub_ui_t *ui, uint32_t id);
 /* nth child (from 0) or NULL. */
 const stub_ui_node_t *stub_ui_child(const stub_ui_t *ui, uint32_t parent, uint32_t nth);

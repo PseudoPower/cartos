@@ -1,3 +1,4 @@
+#include "ui_surface.h"
 #include "stub_ui.h"
 
 static uint32_t find(const stub_ui_tree_t *t, uint32_t id)
@@ -198,6 +199,9 @@ static cart_err_t ui_call(void *ctx, cart_host_t *host, cart_mem_account_t accou
 {
     stub_ui_t *ui = (stub_ui_t *)ctx;
     ui->svc_id = account.svc_id;
+    if (op == CART_UI_OP_SURFACE) {
+        return ui_upload_surface(&ui->sys, host, account, req, req_len, resp, resp_io_len);
+    }
     if (op == CART_UI_OP_APPLY_BATCH) {
         if (resp_io_len) *resp_io_len = 0u;
         return apply(ui, host, req, req_len);
@@ -232,9 +236,10 @@ static void ui_unload(void *ctx, cart_host_t *host, uint32_t old_app_gen)
     ui->tree.count = 0u;
 }
 
-void stub_ui_init(stub_ui_t *ui)
+void stub_ui_init(stub_ui_t *ui, const cart_sys_hal_t *sys)
 {
     memset(ui, 0, sizeof(*ui));
+    ui->sys = *sys;
     ui->metrics = (cart_ui_metrics_t){
         .width = 480u, .height = 800u, .dpi = 220u, .caps = CART_UI_CAP_GRAY | CART_UI_CAP_TOUCH
     };

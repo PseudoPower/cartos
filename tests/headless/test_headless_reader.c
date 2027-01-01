@@ -24,7 +24,7 @@ static void boot(void)
     hl_init(&env, &reg, "reading", "reading");
     env.cfg.memory = cart_profile_reader.memory;
     hl_create(&env);
-    stub_ui_init(&ui);
+    stub_ui_init(&ui, &env.cfg.sys);
     stub_reader_init(&reader, &env, 1u);
     const cart_service_t impls[] = {ui.svc, reader.svc};
     uint32_t missing = 0u;
