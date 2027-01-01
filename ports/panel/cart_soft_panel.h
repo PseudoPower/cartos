@@ -15,6 +15,9 @@ typedef struct {
 } cart_soft_panel_t;
 
 cart_err_t   cart_soft_panel_init(cart_soft_panel_t *p, uint16_t width, uint16_t height, cart_pixel_fmt_t fmt);
+/* On pixels of somebody else, as they are: no deinit then. */
+cart_err_t   cart_soft_panel_wrap(cart_soft_panel_t *p, uint16_t width, uint16_t height, cart_pixel_fmt_t fmt,
+                                  uint8_t *pixels, uint32_t stride);
 void         cart_soft_panel_deinit(cart_soft_panel_t *p);
 cart_panel_t cart_soft_panel_interface(cart_soft_panel_t *p, uint16_t dpi, uint32_t caps);
 

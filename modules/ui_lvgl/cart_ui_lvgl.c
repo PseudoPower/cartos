@@ -1659,6 +1659,13 @@ void cart_ui_lvgl_sleep(cart_ui_lvgl_t *ui, bool on)
     ui->stale = true;
 }
 
+void cart_ui_lvgl_redraw(cart_ui_lvgl_t *ui, cart_refresh_hint_t hint)
+{
+    lv_obj_invalidate(lv_display_get_screen_active(ui->display));
+    ui->dirty = ui->stale = true;
+    if (hint > ui->hint) ui->hint = hint;
+}
+
 /* Where a title ends at the upper edge, and makes the title leave room. */
 static void place_battery(cart_ui_lvgl_t *ui)
 {

@@ -66,6 +66,9 @@ bool cart_ui_lvgl_soft_key(cart_ui_lvgl_t *ui, uint32_t nth);
 /* The screen is dark: nothing is drawn until it is on again. */
 void cart_ui_lvgl_sleep(cart_ui_lvgl_t *ui, bool on);
 
+/* Something else was on the panel: the next tick draws all of it again. */
+void cart_ui_lvgl_redraw(cart_ui_lvgl_t *ui, cart_refresh_hint_t hint);
+
 /* Shows for a moment, along the upper edge, what a key of the host has set. */
 void cart_ui_lvgl_level(cart_ui_lvgl_t *ui, const char *name, uint32_t percent);
 

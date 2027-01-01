@@ -128,6 +128,10 @@ for f in $(find modules -name '*.[ch]' | sort); do module_source_ok "$f"; done
 # The port for all ESP32 devices knows no board and no product.
 bad=$(grep -nE 'eink_bsp|bsp_[a-z]+\.h|CONFIG_EINK|cardputer|GPIO_NUM' ports/esp32/* || true)
 [ -z "$bad" ] || { echo "ports/esp32 depends on a board: $bad"; exit 1; }
+# The one for electronic paper knows the public headers of eink_bsp and no board.
+bad=$(grep -nE '#[[:space:]]*include[[:space:]]*"(boards|drivers|main|ui)/|CONFIG_|cardputer|metalio|epdiy|ssd1677|GPIO_NUM' \
+    ports/esp32_eink/* || true)
+[ -z "$bad" ] || { echo "ports/esp32_eink depends on a board: $bad"; exit 1; }
 
 # SDK sources may call each other; applications may call the SDK.
 app_unit_ok sdk ""

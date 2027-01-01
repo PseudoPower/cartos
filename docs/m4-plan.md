@@ -160,23 +160,20 @@
 
 ```text
 ports/esp32/                # 所有 ESP32 设备共用，不依赖 eink_bsp
-├── CMakeLists.txt          # 仅在 ESP_PLATFORM 下构建，依赖 cartos_core / modules 接口
-├── include/
-│   └── cart_esp32.h        # HAL、Worker、受限文件与存储事务/调频注入钩子
-├── esp32_hal.c             # esp_timer_get_time + FreeRTOS Mutex + TaskNotify + SRAM/PSRAM 统计分配器（没有 PSRAM 时只用片内）
-├── esp32_work.c            # FreeRTOS Worker 封装 cart_work.h，支持 storage_begin/end 事务包裹、暂停与停机 join
-└── esp32_files.c           # 受限根目录只读文件实现（cart_file.h），拒绝 .. 与越界路径，支持待机关闭与按需重开
+├── cart_guard.h            # 一次访问前后要做的事（存储事务、调频锁），由产品注入
+├── cart_esp32.{h,c}        # HAL（可把不小于给定大小的内存块放进 PSRAM）、Worker 与两次任务之间的暂停
+└── cart_esp32_files.{h,c}  # 受限根目录的只读文件与目录，待机前收起、下次读取时重开；不用 FreeRTOS，主机可测
 
-ports/esp32_eink/           # 墨水屏设备，依赖 ports/esp32 与 eink_bsp 公开头文件
-├── CMakeLists.txt
-├── include/cart_esp32_eink.h
-├── esp32_panel.c           # cart_panel_t -> 整屏原生帧 + 显示任务 -> bsp_display_ops_t.submit()（D3）
-├── esp32_input.c           # bsp_input_ops_t 采样：系统键留宿主，语义键与触控转交 ui_lvgl / cart_post_input
-└── esp32_recovery.c        # CART_STOP_FALLBACK_FAILED 零卡带/零 LVGL 原生恢复屏（复用显示任务的整屏帧，不再分配）
+ports/esp32_eink/           # 墨水屏设备，依赖 ports/esp32 与 eink_bsp 公开头文件，主机可测
+└── cart_eink.{h,c}         # cart_panel_t -> 整屏原生帧 -> 显示任务 -> submit()（D3）；触摸与按键队列；不经 LVGL 的整屏图片
+ports/sim/                  # 平台无关的无声输出端 cart_sim_pcm
+cmake/CartosEsp.cmake       # 把 CartOS 编成一个 ESP-IDF 组件，各设备宿主共用
+hosts/esp32_ref/            # 最小宿主：测试图、桌面、设置
 ```
 
-- **文件**：`esp32_files` 给模块的是自己的句柄，记录路径、大小和修改时间。待机前关闭底层文件，唤醒后首次读取时重开并核对，文件变了或卡被拔出则返回 `CART_ERR_IO`，由应用提示重新打开（G7）。
-- **刷新提示**：`AUTO → BALANCED`，`FAST → FAST`，`QUALITY → CLEAR`，`FULL → FULL`。397 驱动把 `BALANCED` 与 `FAST` 同样当作局部刷新处理。
+- **文件**：`cart_esp32_files` 给模块的是自己的句柄，记录路径、大小和修改时间。待机前关闭底层文件，唤醒后首次读取时重开并核对，文件变了或卡被拔出则返回 `CART_ERR_IO`，由应用提示重新打开（G7）。
+- **刷新提示**：`AUTO → BALANCED`，`FAST → FAST`，`QUALITY → CLEAR`，`FULL → FULL`。397 驱动把 `BALANCED` 与 `FAST` 同样当作局部刷新处理。`clear_every` 让每第 N 帧自动升为 `CLEAR`，开机第一帧和刷新失败后的一帧用 `FULL`。刷新失败时隔 100 ms 再试，最多三次。
+- **选板**：ESP-IDF 收集组件依赖时看不到 CMake 变量，`-DBSP_BOARD` 传不进去。`hosts/esp32_ref` 用 `idf_build_set_property()` 传递，S3 的运行时选择也用这个办法。
 - **无声输出端**：使用平台无关的 `cart_sim_pcm`，不在 `ports/` 下另写（D7）。470 在 S4b 换成真实输出。
 
 > **边界红线**：`ports/esp32/` 不引用 `eink_bsp`；`ports/esp32_eink/` 只引用其公开契约头文件（`bsp_types.h`、`bsp_profile.h`、`bsp_display.h`、`bsp_input.h`、`bsp_power.h`、`bsp_frontlight.h`、`bsp_storage.h`）。两者都严禁 `#include` `eink-firmware/main/*` 或任何 `CONFIG_BOARD_TYPE_*` / `CONFIG_DISPLAY_BACKEND_*` / `CONFIG_METALIO_*` 宏。外部存储事务（`SdAccessTransaction`）与 CPU 调频锁（`PowerCpuWorkHold`）通过 `cart_esp32.h` 中的函数指针注入，`hosts/esp32_ref/` 不链接 `eink-firmware/main`，可独立编过。`eink_bsp` 尚未拆仓，用 `EINK_BSP_DIR` 指向 `eink-firmware` 检出中的组件目录。
@@ -283,8 +280,8 @@ hosts/cardputer_adv/        # 独立 ESP-IDF 工程，板级引脚和驱动只�
 | 步骤 | 涉及仓库 | 交付内容 | 验证与完成标准 |
 |---|---|---|---|
 | **S0 桌面 `.cart` 混用（已实现）** | `cartos` | 详见并由 [A0 实施计划](a0-plan.md) 扩展执行：统一应用来源；`cartos-host` 接入 `rv32vm_runner`、`cart_loader_pair_t`、`--app <id\|path.cart>` 与 `inspect`/`check`；自动发现 `CARTOS_RISCV_CC` 并编出 `.cart`（含 `starsand.cart`）；补齐 `CART_UI_OP_SURFACE`、`timer.v1` 与方向键；启用 `event_exec_timeout_ms = 100`（G6） | `build-desktop` 与 `build-headless`（含 `CARTOS_WITH_VM=ON`）全过；新增用例验证越界写及 `while(1)` 在 `< 500 ms` 内隔离并回落原生 `launcher`；`replay_starsand` 通过；CI 的 `desktop` 任务装上 RISC-V 编译器并实跑 `.cart` 用例 |
-| **S1 清理与 `sysmgmt` 解耦** | `eink-firmware` | 删除 `main/business/weread/*` 及 `tools/firmware/test_weread.{py,cc}` 并更新 `TODO.md`；在 `sysmgmt/` 抽出 `RuntimeLifecycleHooks`，收纳三个由 `ui/` 实现的头文件，去掉待复用文件对 `Board` 的调用；`system_presentation` 例外只剩 `application.cc` | `check_dependencies.py` PASS；新增链接测试，证明待复用的 `sysmgmt/`、`infra/`、`boards/common/` 白名单在没有 `ui/` 和 `Board` 时能链接；`test_eink_pal_integration.py`、`test_lifecycle_fixes.py` 及现网 4 目标洁净构建全绿 |
-| **S2 ESP32 端口层** | `cartos` | 先实现共用的 `ports/esp32/`，再实现 `ports/esp32_eink/` 与最小验证入口 `hosts/esp32_ref/`；`cart_sim_pcm` 移到平台无关目录；`ui_lvgl` 增加整屏重绘接口；扩展 `tools/check_boundaries.sh` 守卫 `ports/esp32*/` 零产品/板型宏，且 `ports/esp32/` 不引用 `eink_bsp` | `check_boundaries.sh`、`build-core`、`build-headless`、`build-desktop` 不退化；像素转换与文件重开逻辑有主机单元测试；在 ESP-IDF 6.1 下为 `esp32s31`、`esp32s3` 独立编过 `hosts/esp32_ref/`。**有真机时先在 470 上刷一张测试图**，尽早验证 `submit()`（G1） |
+| **S1 清理与 `sysmgmt` 解耦（已完成，未在真机上复测）** | `eink-firmware` | 删除 `main/business/weread/*` 及 `tools/firmware/test_weread.{py,cc}` 并更新 `TODO.md`；在 `sysmgmt/` 抽出 `RuntimeLifecycleHooks`，收纳三个由 `ui/` 实现的头文件，去掉待复用文件对 `Board` 的调用；`system_presentation` 例外只剩 `application.cc` | `check_dependencies.py` PASS；新增链接测试，证明待复用的 `sysmgmt/`、`infra/`、`boards/common/` 白名单在没有 `ui/` 和 `Board` 时能链接；`test_eink_pal_integration.py`、`test_lifecycle_fixes.py` 及现网 4 目标洁净构建全绿 |
+| **S2 ESP32 端口层（已完成，真机画面未测）** | `cartos` | 先实现共用的 `ports/esp32/`，再实现 `ports/esp32_eink/` 与最小验证入口 `hosts/esp32_ref/`；`cart_sim_pcm` 移到平台无关目录；`ui_lvgl` 增加整屏重绘接口；扩展 `tools/check_boundaries.sh` 守卫 `ports/esp32*/` 零产品/板型宏，且 `ports/esp32/` 不引用 `eink_bsp` | `check_boundaries.sh`、`build-core`、`build-headless`、`build-desktop` 不退化；像素转换与文件重开逻辑有主机单元测试；在 ESP-IDF 6.1 下为 `esp32s31`、`esp32s3` 独立编过 `hosts/esp32_ref/`。**有真机时先在 470 上刷一张测试图**，尽早验证 `submit()`（G1） |
 | **S3 同仓双入口装配** | `eink-firmware` | Pin 固定提交引入 `cartos`（及 `cartvm`）；新增 `CONFIG_EINK_RUNTIME_CARTOS` 与 `470-cartos`/`397-cartos` 配置；隔离旧 `ui/`、`boards/`、`--wrap=lv_malloc_core` 与 LVGL I1 补丁，接入 `ports/esp32`、`ports/esp32_eink`、内嵌字体子集与 Flash XIP `launcher.cart`；实现按键切回另一启动槽；桌面首帧画出后才确认新固件有效 | `LEGACY` 既有 4 目标构建零退化；`470-cartos`（`esp32s31`）与 `397-cartos`（`esp32s3`）洁净构建通过，`check_dependencies.py` 通过；镜像小于 5 MiB 应用槽并记录余量 |
 | **S4 真机 M4 与 VM 测速** | `eink-firmware`、`cartos` | 在 `470` 与 `397` 实机执行 **T17**（分阶段 SRAM/PSRAM 水位、零拷贝像素地址、最多两页）、**T24**（100 次切换、低内存降级、原生恢复屏）与 **T26**（待机，见 §5.2），实测 `cartvm` 指令吞吐与单拍耗时 | 实机通过 T17/T24/T26，原生与 `.cart` 两种形态各跑一遍；新固件故意崩溃时自动回滚，按键能切回 `LEGACY`；100 次切换后 SRAM/PSRAM 净增与最大连续块无劣化；实测并回填 `cartvm` 吞吐与单拍耗时到文档 |
 | **S4b 470 出声** | `eink-firmware`、`cartos` | `eink_bsp` 增加 `bsp_audio.h` 并恢复蓝牙音频芯片的本地喇叭通路；`ports/esp32_eink/` 接成 `cart_pcm_api_t`，含采样率转换（§4.6） | 先用独立测试固件放正弦波，确认喇叭通路；再从 SD 卡连续播放 MP3 30 分钟不断流，期间翻页和切换应用正常；停止后功放断电，待机功耗不高于 S4 的实测值 |
@@ -369,7 +366,7 @@ S5、S5b 的桌面部分在 S0 完成后即可开始，真机部分等 S3。真�
 
 | 风险 | 触发原因 | 防护措施 |
 |---|---|---|
-| **LVGL 堆接管与 I1 补丁冲突** | 现网 `main/CMakeLists.txt` 全局 `--wrap=lv_malloc_core` 并重写 `lv_draw_sw_blend_to_i1.c`；CartOS `ui_lvgl` 依赖 `LV_STDLIB_CUSTOM`（`uil_mem.c`）与 8-bit 灰度条带 | S3 在 `CONFIG_EINK_RUNTIME_CARTOS` 下完全跳过现网 LVGL `--wrap=lv_malloc_core` 和 I1 补丁，使用独立 `lv_conf.h` 与 `uil_mem.c` 记账，条带到 `I1`/`I4` 转换留在 `esp32_panel.c`。 |
+| **LVGL 堆接管与 I1 补丁冲突** | 现网 `main/CMakeLists.txt` 全局 `--wrap=lv_malloc_core` 并重写 `lv_draw_sw_blend_to_i1.c`；CartOS `ui_lvgl` 依赖 `LV_STDLIB_CUSTOM`（`uil_mem.c`）与 8-bit 灰度条带 | S3 在 `CONFIG_EINK_RUNTIME_CARTOS` 下完全跳过现网 LVGL `--wrap=lv_malloc_core` 和 I1 补丁，使用独立 `lv_conf.h` 与 `uil_mem.c` 记账，条带到 `I1`/`I4` 转换留在 `ports/esp32_eink`。 |
 | **`EPDiy` LGPL-3.0 与 LTO 边界被破坏** | `eink-firmware` 对多个目标开启 LTO，若错误修改 `components/eink_bsp` 链接选项会破坏 LGPL-3.0 方案 B 可重链接要求 | 严禁改动 `components/eink_bsp/CMakeLists.txt` 的 `-fno-lto` 隔离；仅在 `cartvm` 与 `cartos_core` 目标上启用 `-O3` / LTO。 |
 | **`submit()` 首次用于产品显示** | 现网界面没有使用过它，局部刷新、残影和灰度效果未知 | S2 先刷测试图。效果不及现网时在 `eink_bsp` 内修驱动，不在 `ports/esp32_eink` 绕过。470 声明的 `supports_partial_rect = true` 与实现不符，一并改正。 |
 | **切到 `CARTOS` 后回不去** | 新固件没有更新入口，或启动即崩溃 | 按键切槽在启动代码中实现；首帧画出后才确认固件有效，崩溃由 Bootloader 回滚。两种固件都不改分区表和 `font_data`，NVS 新增键使用独立命名空间。 |

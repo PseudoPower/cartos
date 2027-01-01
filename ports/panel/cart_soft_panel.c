@@ -48,18 +48,34 @@ static void flush(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h, con
     }
 }
 
+static uint32_t stride_of(uint16_t width, cart_pixel_fmt_t fmt)
+{
+    return fmt == CART_PIX_I1 ? (width + 7u) / 8u : fmt == CART_PIX_I4 ? (width + 1u) / 2u : width;
+}
+
+cart_err_t cart_soft_panel_wrap(cart_soft_panel_t *p, uint16_t width, uint16_t height, cart_pixel_fmt_t fmt,
+                                uint8_t *pixels, uint32_t stride)
+{
+    memset(p, 0, sizeof(*p));
+    if (width == 0u || height == 0u || fmt < CART_PIX_I1 || fmt > CART_PIX_L8 || !pixels ||
+        stride < stride_of(width, fmt)) return CART_ERR_INVALID;
+    p->width = width;
+    p->height = height;
+    p->fmt = fmt;
+    p->stride = stride;
+    p->pixels = pixels;
+    return CART_OK;
+}
+
 cart_err_t cart_soft_panel_init(cart_soft_panel_t *p, uint16_t width, uint16_t height, cart_pixel_fmt_t fmt)
 {
     memset(p, 0, sizeof(*p));
     if (width == 0u || height == 0u || fmt < CART_PIX_I1 || fmt > CART_PIX_L8) return CART_ERR_INVALID;
-    p->width = width;
-    p->height = height;
-    p->fmt = fmt;
-    p->stride = fmt == CART_PIX_I1 ? (width + 7u) / 8u : fmt == CART_PIX_I4 ? (width + 1u) / 2u : width;
-    p->pixels = (uint8_t *)malloc((size_t)p->stride * height);
-    if (!p->pixels) return CART_ERR_NOMEM;
-    memset(p->pixels, 0xFF, (size_t)p->stride * height);
-    return CART_OK;
+    const size_t bytes = (size_t)stride_of(width, fmt) * height;
+    uint8_t *pixels = (uint8_t *)malloc(bytes);
+    if (!pixels) return CART_ERR_NOMEM;
+    memset(pixels, 0xFF, bytes);
+    return cart_soft_panel_wrap(p, width, height, fmt, pixels, stride_of(width, fmt));
 }
 
 void cart_soft_panel_deinit(cart_soft_panel_t *p)

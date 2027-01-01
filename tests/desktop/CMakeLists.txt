@@ -9,6 +9,22 @@ endfunction()
 
 cartos_desktop_test(test_posix cartos_port_posix)
 
+# The files of the ESP32 port, which need only a clock of ESP-IDF.
+cartos_desktop_test(test_esp32_files cartos_module_api)
+target_sources(test_esp32_files PRIVATE ${PROJECT_SOURCE_DIR}/ports/esp32/cart_esp32_files.c)
+target_include_directories(test_esp32_files PRIVATE ${PROJECT_SOURCE_DIR}/ports/esp32 esp_stub)
+
+# The port to electronic paper, against the public headers of eink_bsp.
+set(CARTOS_EINK_BSP_DIR ${PROJECT_SOURCE_DIR}/../eink-firmware/components/eink_bsp CACHE PATH "The component eink_bsp")
+if(EXISTS ${CARTOS_EINK_BSP_DIR}/include/bsp_display.h)
+    cartos_desktop_test(test_eink cartos_core cartos_port_panel)
+    target_sources(test_eink PRIVATE ${PROJECT_SOURCE_DIR}/ports/esp32_eink/cart_eink.c)
+    target_include_directories(test_eink PRIVATE ${PROJECT_SOURCE_DIR}/ports/esp32 ${PROJECT_SOURCE_DIR}/ports/esp32_eink)
+    target_include_directories(test_eink SYSTEM PRIVATE ${CARTOS_EINK_BSP_DIR}/include)
+else()
+    message(STATUS "No eink_bsp at CARTOS_EINK_BSP_DIR: test_eink is left out")
+endif()
+
 cartos_add_app(app_echo apps/app_echo.c)
 cartos_desktop_test(test_ui_lvgl
     app_echo cartos_ui_lvgl cartos_pixel_font cartos_port_panel cartos_profiles cartos_headless_stubs)
@@ -42,7 +58,7 @@ cartos_desktop_test(test_library cartos_test_driver cartos_mod_library)
 add_library(cartos_mp3_gen STATIC mp3_gen.c)
 target_include_directories(cartos_mp3_gen PUBLIC .)
 cartos_apply_test_warnings(cartos_mp3_gen)
-cartos_desktop_test(test_audio cartos_test_driver cartos_mod_audio cartos_port_posix cartos_mp3_gen)
+cartos_desktop_test(test_audio cartos_test_driver cartos_mod_audio cartos_port_posix cartos_port_sim cartos_mp3_gen)
 cartos_desktop_test(fuzz_music cartos_mod_audio cartos_mp3_gen)
 
 # The host as a whole. The library of the tour has a book and 30 s of music.

@@ -197,6 +197,11 @@ static void test_pixels(void)
             expect_fixture(shown[i]);
             (void)cart_ui_lvgl_tick(ui);
             assert(panel.frames == frames + 1u); /* nothing changed, nothing drawn */
+            memset(panel.pixels, 0, (size_t)panel.stride * panel.height);
+            cart_ui_lvgl_redraw(ui, CART_REFRESH_FULL); /* the host had something else there */
+            (void)cart_ui_lvgl_tick(ui);
+            assert(panel.frames == frames + 2u && panel.hint == CART_REFRESH_FULL);
+            expect_fixture(shown[i]);
         }
         finish();
     }
@@ -1209,6 +1214,13 @@ static void test_visual(void)
     cart_ui_lvgl_sleep(ui, false);
     (void)cart_ui_lvgl_tick(ui);
     assert(region(0u, 15u) != title);
+
+    /* After something else was on the panel. */
+    const uint64_t before = region(0u, 15u);
+    memset(panel.pixels, 0, (size_t)panel.stride * panel.height);
+    cart_ui_lvgl_redraw(ui, CART_REFRESH_FULL);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(region(0u, 15u) == before);
 
     /* The host's level goes away by itself, and leaves the picture alone. */
     const uint64_t other = region(0u, 15u);
