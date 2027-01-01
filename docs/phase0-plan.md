@@ -27,7 +27,7 @@
 
 ```text
 cartos/
-├── CMakeLists.txt                   # 支持 -DCARTOS_BUILD_CORE_ONLY=ON 零依赖独立构建
+├── CMakeLists.txt                   # include(CTest)；BUILD_TESTING=OFF 时只构建 cartos_core
 ├── core/
 │   ├── CMakeLists.txt               # 产出静态库 cartos_core (libcartos.a)，仅暴露 core/include
 │   ├── include/cart_host.h          # 唯一公开头文件（v0.5）
@@ -217,7 +217,7 @@ cartos/
 
 ### 6.2 构建与检查
 
-以下命令按里程碑启用。当前仅第一条脚本可直接运行。M1 负责维护该脚本并交付 Core 构建、线程测试和 CMake 选项。M2 再交付边界脚本与独立无头集成目标。测试目标由 CTest 注册，空测试集视为失败。
+以下命令按里程碑启用。当前仅第一条脚本可直接运行。M1 负责维护该脚本并交付 Core 构建、线程测试和 CMake 选项。M2 再交付边界脚本与独立无头集成目标。测试目标由 CTest 注册，空测试集视为失败。`-DBUILD_TESTING=OFF` 只构建 `cartos_core`，且不查找 Threads。`CARTOS_BUILD_CORE_ONLY` 仍表示只构建零依赖内核；M1 测试是否加入由 `BUILD_TESTING` 决定。
 
 ```sh
 set -eu
