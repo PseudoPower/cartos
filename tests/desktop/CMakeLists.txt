@@ -84,6 +84,7 @@ if(CARTOS_WITH_VM AND CARTOS_RISCV_CC)
         --size 480x800 --format i1 --library ${library}
         --headless-replay ${CMAKE_CURRENT_SOURCE_DIR}/replay/starsand.txt)
     add_dependencies(test_host music_cart)
+    cartos_replay(player_carts --player --carts "${carts}" --library ${library})
     target_compile_definitions(test_host PRIVATE MUSIC_CART="${carts}/music.cart")
 endif()
 cartos_replay(tour --launcher --library ${library})

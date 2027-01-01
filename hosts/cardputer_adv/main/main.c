@@ -1,4 +1,5 @@
-/* A music player: launcher, Music and Settings on ui_lvgl, sound, a card with MP3 files.
+/* A music player: launcher, Music and Settings on ui_lvgl, sound, a card with MP3
+ * files and with more applications.
  * The main task runs CartOS, draws and reads the keyboard, one worker decodes. */
 #include "board.h"
 
@@ -14,6 +15,7 @@
 #include "mod_timer.h"
 #include "native_runner.h"
 #include "ref_apps.h"
+#include "rv32vm_runner.h"
 #include "static_loader.h"
 
 #include "driver/usb_serial_jtag.h"
@@ -21,7 +23,9 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define KIB(n)        ((uint32_t)(n) * 1024u)
 #define HOME          "launcher"
@@ -34,6 +38,12 @@
 #define REPEAT_EVERY  120
 #define REPORT_EVERY  10000
 #define CARD_EVERY    1000
+#define ICON_SIDE     (CART_ICON_SIDE / 2u)
+#define CARTS         16u /* from the card, at most; each takes 2.5 KiB */
+#define CART_NAME     96u /* of a file, with its NUL */
+/* For one application from the card. Some 150 KiB are free while music plays. */
+#define CART_RAM      KIB(48)
+#define CART_IMAGE    KIB(64)
 
 /* What the keys mean to the host itself, next to CART_KEY_*. */
 enum { KEY_HOME = 100, KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_BRIGHTER, KEY_DIMMER, KEY_SCREEN,
@@ -43,7 +53,7 @@ static const char TAG[] = "player";
 
 static struct {
     cart_esp32_hal_t     hal, audio_hal;
-    cart_esp32_files_t   files;
+    cart_esp32_files_t   files, cart_files;
     cart_esp32_worker_t  worker;
     cart_ui_lvgl_t      *ui;
     mod_audio_t         *audio;
@@ -51,7 +61,10 @@ static struct {
     mod_settings_t      *settings;
     mod_timer_t         *timer;
     cart_native_runner_t runner;
+    cart_rv32vm_runner_t vm_runner;
     cart_static_loader_t loader;
+    cart_loader_t        cart_loader;
+    cart_loader_pair_t   loaders;
     cart_source_t        source;
     cart_service_t       catalog;
     cart_service_t       service[SERVICES]; /* audio last */
@@ -83,7 +96,8 @@ static void log_line(void *ctx, const char *app_id, int level, const char *msg, 
     ESP_LOGI(TAG, "%s (%d): %.*s", app_id, level, (int)len, msg);
 }
 
-/* The names of the files on a card are nobody's business but the player's. */
+/* The names of the files on a card are nobody's business but the player's. No
+ * application from a card can have its ID, see cart_source_add_file. */
 static bool authorize(void *ctx, const char *app_id, const char *service, uint16_t version)
 {
     (void)ctx;
@@ -116,7 +130,7 @@ static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audi
     const cart_ui_lvgl_cfg_t ui = {
         .sys = *sys, .panel = adv_lcd_panel((uint32_t)CART_UI_CAP_KEYS | (uint32_t)CART_UI_CAP_GRAY),
         .fallback = &cart_pixel_12, .app_bytes = cart_profile_player.services[0].memory.max_app_bytes,
-        .listen = adv_audio_listen(), .first_soft_key = '3'
+        .listen = adv_audio_listen(), .icons = cart_source_icons(&d.source), .first_soft_key = '3'
     };
     must(cart_ui_lvgl_create(&ui, &d.ui), "interface");
     const mod_audio_cfg_t audio = {
@@ -140,19 +154,28 @@ static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audi
 static void create_host(const cart_sys_hal_t *sys)
 {
     const cart_registry_t *apps = &cart_ref_player_apps;
-    cart_source_init(&d.source, apps, NULL, 0u);
     cart_native_runner_init(&d.runner, sys, apps);
     cart_static_loader_init(&d.loader, apps);
+    cart_rv32vm_runner_init(&d.vm_runner, sys);
+    cart_loader_init(&d.cart_loader, &(cart_loader_cfg_t){
+        .sys = *sys, .files = cart_esp32_files_interface(&d.cart_files), .isa_flags = cart_rv32vm_isa_flags(),
+        .find = cart_source_find_location, .find_ctx = &d.source
+    });
+    const cart_app_loader_t builtin = cart_static_loader_interface(&d.loader);
+    const cart_app_loader_t card = cart_loader_interface(&d.cart_loader);
+    cart_loader_pair_init(&d.loaders, &builtin, &card);
     cart_host_cfg_t cfg = {
         .sys = *sys, .mode = CART_HOST_MODE_LAUNCHER, .home_app_id = HOME, .fallback_app_id = HOME,
         .supported_abi_ver = CART_GUEST_ABI_VERSION, .memory = cart_profile_player.memory,
+        .max_app_ram_bytes = CART_RAM, .max_app_image_bytes = CART_IMAGE,
         .authorize_svc = authorize,
         /* Listing a large folder from a slow card is one event. */
         .event_exec_timeout_ms = 5000u, .event_wall_timeout_ms = 10000u,
         .pause_budget_insns = 20000u, .pause_wall_timeout_ms = 500u, .log_fn = log_line
     };
     cfg.runners[CART_ARCH_NATIVE] = cart_native_runner_interface(&d.runner);
-    cfg.loader = cart_static_loader_interface(&d.loader);
+    cfg.runners[CART_ARCH_RV32IM] = cart_rv32vm_runner_interface(&d.vm_runner);
+    cfg.loader = cart_loader_pair_interface(&d.loaders);
     d.host = cart_host_create(&cfg);
     if (!d.host) must(CART_ERR_NOMEM, "host");
     d.catalog = cart_mod_catalog_source_service(&d.source);
@@ -171,6 +194,9 @@ static const char *in_front(void)
 {
     for (uint32_t i = 0u; i < CART_STATIC_LOADER_SLOTS; ++i) {
         if (d.loader.slots[i].load_id != 0u && d.loader.slots[i].body) return d.loader.slots[i].app->id;
+    }
+    for (uint32_t i = 0u; i < CART_LOADER_SLOTS; ++i) {
+        if (d.cart_loader.slots[i].load_id != 0u && d.cart_loader.slots[i].body) return d.cart_loader.slots[i].app_id;
     }
     return "";
 }
@@ -342,6 +368,59 @@ static void read_keys(void)
     }
 }
 
+/* ---- Applications on the card ---- */
+
+typedef struct {
+    char     (*names)[CART_NAME];
+    uint32_t count;
+} cart_list_t;
+
+static bool list_cart(void *to, const char *name, bool is_dir)
+{
+    cart_list_t *l = (cart_list_t *)to;
+    const size_t len = strlen(name);
+    /* macOS leaves ._ files behind */
+    if (is_dir || name[0] == '.' || len <= 5u || strcasecmp(name + len - 5u, ".cart") != 0) return true;
+    if (len >= CART_NAME) {
+        ESP_LOGW(TAG, "%s: name too long", name);
+        return true;
+    }
+    if (l->count == CARTS) {
+        ESP_LOGW(TAG, "more than %u applications, the rest is left out", (unsigned)CARTS);
+        return false;
+    }
+    memcpy(l->names[l->count++], name, len + 1u);
+    return true;
+}
+
+static int by_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+
+/* Once, when the card is there. Broken files are left out, built-in
+ * applications and the first of two with the same ID win. */
+static void look_for_carts(const char *dir)
+{
+    const int64_t from = now_ms();
+    d.cart_files.root = dir;
+    cart_list_t l = {calloc(CARTS, CART_NAME), 0u};
+    if (!l.names) return;
+    const cart_dir_api_t dirs = cart_esp32_dirs_interface(&d.cart_files);
+    (void)dirs.scan(dirs.ctx, "", 0u, list_cart, &l); /* most cards have no such directory */
+    qsort(l.names, l.count, CART_NAME, by_name);
+    if (l.count != 0u) {
+        const size_t icon = ICON_SIDE * ICON_SIDE / 2u;
+        d.source.ext = (cart_ext_app_t *)calloc(l.count, sizeof(cart_ext_app_t));
+        d.source.icons = (uint8_t *)malloc(l.count * icon); /* does without */
+        d.source.icon_side = ICON_SIDE;
+        d.source.cap = d.source.ext ? (uint16_t)l.count : 0u;
+    }
+    for (uint32_t i = 0u; i < l.count; ++i) {
+        const cart_err_t err = cart_source_add_file(&d.source, &d.cart_loader, l.names[i], true);
+        if (err != CART_OK) ESP_LOGW(TAG, "%s: not used, error %d", l.names[i], (int)err);
+    }
+    free(l.names);
+    ESP_LOGI(TAG, "%u applications in %s, %u ms", d.source.count, dir, (unsigned)(now_ms() - from));
+}
+
 /* ---- Running ---- */
 
 static void look_for_card(void)
@@ -362,7 +441,10 @@ static void look_for_card(void)
         return;
     }
     d.files.root = music;
+    look_for_carts("/sd/apps");
     cart_ui_lvgl_notice(d.ui, NULL, NULL);
+    /* The launcher counts when it starts. */
+    if (d.source.count != 0u && strcmp(in_front(), HOME) == 0) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
 }
 
 static uint32_t sooner(uint32_t wait, int64_t at)
@@ -408,6 +490,7 @@ void app_main(void)
     const cart_sys_hal_t sys = cart_esp32_hal_interface(&d.hal), audio_sys = cart_esp32_hal_interface(&d.audio_hal);
     adv_store_init();
     d.dark = true;
+    cart_source_init(&d.source, &cart_ref_player_apps, NULL, 0u);
     create_modules(&sys, &audio_sys);
     create_host(&sys);
     look_for_card();

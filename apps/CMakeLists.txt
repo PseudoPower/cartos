@@ -1,9 +1,13 @@
 # The reference applications, built from abi/ and sdk/ alone.
 cartos_add_app(app_starsand starsand/starsand.c starsand/sand.c)
 cartos_add_manifests(starsand_manifest starsand/starsand.json)
+# For a card only. The native build checks that it compiles everywhere.
+cartos_add_app(app_stopwatch stopwatch/stopwatch.c)
 if(CARTOS_RISCV_CC)
     cartos_add_cart(starsand_cart OUTPUT_DIR ${CMAKE_BINARY_DIR}/carts OUTPUT_NAME starsand
         ENTRY app_starsand MANIFEST starsand/starsand.json SOURCES starsand/starsand.c starsand/sand.c)
+    cartos_add_cart(stopwatch_cart OUTPUT_DIR ${CMAKE_BINARY_DIR}/carts OUTPUT_NAME stopwatch
+        ENTRY app_stopwatch MANIFEST stopwatch/stopwatch.json SOURCES stopwatch/stopwatch.c)
 endif()
 if(CARTOS_BUILD_HEADLESS)
     return()

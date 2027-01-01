@@ -2,7 +2,7 @@
 
 **CartOS 是面向嵌入式设备的应用运行平台。** 它可以嵌入产品固件，也可以随 macOS 或 Linux 原生程序运行。应用通过统一的二进制接口（ABI）调用宿主提供的 UI、排版和音频等服务。只要执行器、服务和资源满足要求，同一份 `.cart` 卡带就能在不同宿主上运行。
 
-**当前处于 Phase 0。** CartOS Core（M1）、ABI 与 Native Runner（M2）、桌面宿主（M3）以及桌面卡带混用（A0）已实现。macOS 和 Linux 上的 `cartos-host` 可在内置原生应用和 RV32IMC 卡带之间切换。示例包括桌面、阅读器、音乐和只从文件加载的游戏《星砂》。见 [A0 实施与验收](docs/a0-plan.md) 和 [卡带 SDK](sdk/cart/README.md)。
+**当前处于 Phase 0。** CartOS Core（M1）、ABI 与 Native Runner（M2）、桌面宿主（M3）以及桌面卡带混用（A0）已实现。macOS 和 Linux 上的 `cartos-host` 可在内置原生应用和 RV32IMC 卡带之间切换。示例包括桌面、阅读器、音乐，以及只从文件加载的游戏《星砂》和秒表。见 [A0 实施与验收](docs/a0-plan.md) 和 [卡带 SDK](sdk/cart/README.md)。
 
 M5Stack Cardputer ADV 上的音乐播放器已能在真机运行，其他 ESP32 设备的移植仍在规划中。详见[架构设计](docs/design.md)、[Phase 0 实施计划](docs/phase0-plan.md)和 [M4 与双线合流实施计划](docs/m4-plan.md)。
 
@@ -37,6 +37,8 @@ esptool --chip esp32s3 write-flash 0 factory.bin
 ```
 
 microSD 卡用 exFAT 或 FAT32 格式，分区方案为主引导记录（MBR）。歌放在 `music` 或 `mp3` 文件夹，两者都没有时读整张卡。
+
+要装更多应用，把 `.cart` 文件放进卡上的 `apps` 文件夹，重新开机后就会出现在桌面上，最多 16 个。可以先试 `build-desktop/carts/stopwatch.cart`（编译 `.cart` 需要 RV32 编译器，见 [卡带 SDK](sdk/cart/README.md)）。《星砂》和阅读器需要的内存超过这台设备，点开会说明原因。
 
 真机按键：
 

@@ -1,0 +1,5 @@
+{
+  "id": "stopwatch", "name": "秒表", "icon": "stopwatch.png",
+  "runtime": { "abi": 1, "ram_bytes": 12288 },
+  "requires": { "ui.tree": 1, "timer": 1 }
+}

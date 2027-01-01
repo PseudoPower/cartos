@@ -7,6 +7,8 @@
 > **审核修订（2026-12-31）**：对照 `cartos`、`eink-firmware`、`libweread`、`weread-app` 的实际代码核对后，改正了显示提交、字体来源、复用边界和网络分层，补上了音频、系统设置、切回旧固件和微信读书章节接入的缺口。结论见 [§2.3](#23-审核发现的缺口)。核对只读代码，没有上真机。
 >
 > **范围变更（2027-01-01，Han 决定）**：M4 包含真机出声，目标设备是 M5Stack Cardputer ADV，用途是 MP3 播放器，见 [§4.5](#45-cardputer-adv-播放器)。电子书仍用无声输出端，阅读与微信读书切流路线不变。
+>
+> **范围变更（2027-01-01，Han 决定，取代上一条中电子书无声的部分）**：470（Metalio E-Ink4-Plus）也要真实出声，新增步骤 **S4b**。以后在电子书上做 TTS 听书，见 [§4.6](#46-电子书出声与听书)。397 是否有喇叭未核实，暂时仍用无声输出端。
 
 ## 1. 双线管理总纲与三步止血路线
 
@@ -62,7 +64,7 @@
 |---|---|---|---|
 | **G1** | `bsp_display_ops_t.submit()` 在两块板上都只收**整屏**帧，忽略 `dirty`，并阻塞到刷新结束（`supports_async_submit = false`）。397 没有可借用的帧缓冲。现网显示走 `lv_adapter_*`，没有调用过 `submit()`，也未找到它的真机验证记录 | 逐条带提交行不通，直接在 `flush()` 中提交会卡住主循环。显示质量也是未知数 | D3，S2、S4 |
 | **G2** | `cart_font_create()` 需要 TTF / OTF，`font_data` 是 EFNT 字库包。10 MiB `user_font` 只存在于单槽分区表，由用户写入，内容不可信 | 双槽机型没有可用字体。改写 `font_data` 又会让切回的旧固件没有字库 | D4，S3 |
-| **G3** | `eink_bsp` v1.0 没有音频接口，现网音频驱动已在 `59f48c2` 删除。470 的 I2S 时钟由蓝牙音频芯片提供，需要恢复那部分控制代码 | T17 要求“开启音频”，音乐应用在电子书上没有声音出口 | D7，S2、S4；真实出声由 Cardputer ADV 完成 |
+| **G3** | `eink_bsp` v1.0 没有音频接口，现网音频驱动已在 `59f48c2` 删除。470 的 I2S 时钟由蓝牙音频芯片提供，需要恢复那部分控制代码 | T17 要求“开启音频”，音乐应用在电子书上没有声音出口 | D7，S2、S4b |
 | **G4** | `CARTOS` 去掉旧界面后，没有配网、时间、前光、固件更新和切回旧固件的入口 | 微信读书无法联网，OTA 只能单向，不能升为主力固件 | D8，S3、S5b |
 | **G5** | `reader.v1` 只能打开完整的 `.ikb` 文件或 Blob。微信读书按章缓存 `.ikc`，缺章边读边下 | 仅有 `weread.v1` 时，卡带拿到了章节也无法交给阅读服务 | §4.4，S5 |
 | **G6** | A0 已为桌面启用 100 ms 累计执行上限 | 真机需要复测执行预算与回落耗时 | S0 已完成 |
@@ -83,7 +85,7 @@
 | **D4** | 字体来源与归账 | 构建时用 `tools/firmware/subset_ttf.py` 从霞鹜臻楷（OFL-1.1，原文件 3.0 MiB）生成子集，**作为只读数据嵌入 `CARTOS` 应用镜像**，指针传入 `cart_font_create()`。字形缓存按 `cart_font_footprint()` 一次性向 `CART_SCOPE_SYSTEM` 记账。`font_data` 与 `user_font` 分区保持原样 | 字体随固件校验，满足 `mod_font` 对可信输入的要求，切回旧固件时字库仍在（G2）。代价是镜像变大：应用槽为 5 MiB，现网 470 镜像为 3.58 MiB，S3 记录实际大小，放不下就缩小字符集。不支持的字符显示缺字符号，不崩溃 |
 | **D5** | 执行器与桌面先行 | S0 已在 `cartos-host` 接通 `rv32vm_runner`、`.cart` 文件加载与统一应用来源（设计 §7.3）；ESP32 宿主同时开启 `native_runner` 与 `rv32vm_runner`，Flash XIP 内置 `launcher.cart`（`is_xip = true, image_bytes = 0`）优先于 SD 卡 `/sd/apps/*.cart` | 桌面先打通统一目录与恶意卡带 `< 500 ms` 故障隔离，再上真机。ESP32 的查找顺序是内置原生表、Flash 内的 `.cart`、SD 卡，用两个 `cart_loader_pair_t` 嵌套实现。**发布配置的原生表不含 `launcher`**，否则会遮住同名的 `launcher.cart`；内置 `launcher.cart` 走 XIP 且运行在 VM 沙箱内，崩溃时转原生恢复屏而不重启整机。 |
 | **D6** | SRAM / PSRAM 双池划分 | `ports/esp32` 按用途分配物理内存：`cart_host` 固定表、FreeRTOS 任务栈与预留的原生恢复缓冲使用内部 SRAM（`MALLOC_CAP_INTERNAL \| MALLOC_CAP_8BIT`）；服务大块池（`mod_font`、`mod_ibreader`、`ui_lvgl`、`mod_audio`）与 `.cart` 的 `ram_bytes` / 非 XIP 段使用 PSRAM（`MALLOC_CAP_SPIRAM \| MALLOC_CAP_8BIT`） | 保护 DMA 与系统栈所需的片内 SRAM 余量，同时逻辑上统一受 `cart_host` 三池账本配额约束。执行 Flash 写入或分区映射的任务必须使用内部 RAM 栈。LVGL 改用启动时一次预留的固定内存（M3 §8 遗留项），避免运行中分配失败触发断言。 |
-| **D7** | 真机音频 | **真实出声在 Cardputer ADV 上实现并验收**。电子书为 `cart_pcm_api_t` 接**按时钟消费数据的无声输出端**（由 `cart_sim_pcm` 移到平台无关目录得到），`mod_audio` 的解码、后台池和切换逻辑照常运行 | Han 的出声需求来自 MP3 播放器，不是电子书。电子书要出声须先恢复蓝牙音频芯片驱动（G3），微信读书用不到，因此不做。Phase 0 的“后台播音稳定”由 Cardputer ADV 的 T27 验收 |
+| **D7** | 真机音频 | **Cardputer ADV 先出声，470 随后在 S4b 出声**。S4b 之前，电子书为 `cart_pcm_api_t` 接**按时钟消费数据的无声输出端**（由 `cart_sim_pcm` 移到平台无关目录得到），`mod_audio` 的解码、后台池和切换逻辑照常运行 | 470 的音乐应用和以后的听书都需要声音。它要先恢复蓝牙音频芯片驱动（G3），与微信读书切流互不依赖，所以单列一步。Phase 0 的“后台播音稳定”仍由 Cardputer ADV 的 T27 验收 |
 | **D8** | 系统设置与切回旧固件 | 开机时按住指定键即把启动分区切回另一槽，由启动代码直接处理，不依赖卡带、字体和 SD 卡。配网、时间、前光、固件更新由产品私有的 `device.v1` 服务加 `apps/settings` 提供（S5b） | 切回入口必须先于首次内测存在。Settings 本来就是系统应用（设计 §3.2），不另做一套原生菜单（G4） |
 | **D9** | Cardputer ADV 的裁剪 | 独立宿主 `hosts/cardputer_adv/` 放在 `cartos` 仓，不进 `eink-firmware`。只装 `ui_lvgl`、`mod_audio`、`mod_catalog` 与曲目列表服务，不装 `mod_ibreader`、`mod_font`，不启用 Wi-Fi 和蓝牙。新增 `cart_profile_player`；`ui_lvgl`、`mod_audio` 的固定额度改为创建时传入，默认值不变 | 它与电子书没有共用的板级代码，放进 `eink-firmware` 只会增加耦合。片内内存放得下这套组合（§4.5 预算），但放不下阅读引擎和 TrueType 字体引擎 |
 | **D10** | MP3 解码库 | 采用 `minimp3`（CC0-1.0，单个 C 头文件），固定提交并放进 `mod_audio` 的解码器接口后面，桌面与真机共用 | 纯 C，许可证没有附加义务。用 ESP32-S3 的 GCC `-O2` 实测：代码 19.6 KB，状态 6,668 B，单帧解码栈 16.6 KB。它用单精度浮点，ESP32-S3 有硬件 FPU，但实际速度要在 P2 测。若解一帧的平均耗时超过该帧播放时长的 30%，换成定点的 `micro-mp3`：官方数据为 ESP32-S3 上约 7.6%（128 kbps），但它是 C++ |
@@ -175,7 +177,7 @@ ports/esp32_eink/           # 墨水屏设备，依赖 ports/esp32 与 eink_bsp 
 
 - **文件**：`esp32_files` 给模块的是自己的句柄，记录路径、大小和修改时间。待机前关闭底层文件，唤醒后首次读取时重开并核对，文件变了或卡被拔出则返回 `CART_ERR_IO`，由应用提示重新打开（G7）。
 - **刷新提示**：`AUTO → BALANCED`，`FAST → FAST`，`QUALITY → CLEAR`，`FULL → FULL`。397 驱动把 `BALANCED` 与 `FAST` 同样当作局部刷新处理。
-- **无声输出端**：使用平台无关的 `cart_sim_pcm`，不在 `ports/` 下另写（D7）。
+- **无声输出端**：使用平台无关的 `cart_sim_pcm`，不在 `ports/` 下另写（D7）。470 在 S4b 换成真实输出。
 
 > **边界红线**：`ports/esp32/` 不引用 `eink_bsp`；`ports/esp32_eink/` 只引用其公开契约头文件（`bsp_types.h`、`bsp_profile.h`、`bsp_display.h`、`bsp_input.h`、`bsp_power.h`、`bsp_frontlight.h`、`bsp_storage.h`）。两者都严禁 `#include` `eink-firmware/main/*` 或任何 `CONFIG_BOARD_TYPE_*` / `CONFIG_DISPLAY_BACKEND_*` / `CONFIG_METALIO_*` 宏。外部存储事务（`SdAccessTransaction`）与 CPU 调频锁（`PowerCpuWorkHold`）通过 `cart_esp32.h` 中的函数指针注入，`hosts/esp32_ref/` 不链接 `eink-firmware/main`，可独立编过。`eink_bsp` 尚未拆仓，用 `EINK_BSP_DIR` 指向 `eink-firmware` 检出中的组件目录。
 
@@ -238,6 +240,9 @@ ESP-IDF 自带的 FatFs 关闭了 exFAT，也没有提供选项。工程在构�
 5. **底部按键栏、设置、关屏、特效**（已实现）：`ui.tree` v1 增加 `KEY_BAR`（底部五个按钮，对应屏幕下方的 3–7 键）、`STEP_ROW`（左右调节的一行）和 `VISUAL`（宿主绘制的声音画面）。新增 `settings.v1`，管音量、亮度、自动关屏时间和特效样式，最后一次改动 2 秒后写入 NVS。特效取输出队列里即将听到的 1024 个样本，由宿主绘制，应用拿不到声音数据。熄屏时不取样也不绘制。
 6. **字体**：离线生成 12 像素中文点阵字体，覆盖 GB2312，放在 Flash 中直接读取。`cart_ui_lvgl_cfg_t` 增加备用字体指针。实际采用缝合像素字体 12 px（OFL-1.1），1 bpp，7,675 个字符，约 192 KB。字体本身缺 GB2312 中约 50 个生僻字；繁体和日文专用汉字不在字符集内，`tools/pixel_font.py` 可以扩充。
 
+7. **图标桌面与 SD 卡应用**（已实现）：桌面横排图标，一屏三个，左右键选择。开机或插卡时扫描卡上 `/sd/apps` 里的 `.cart`，最多 16 个，坏文件跳过并写日志，与内置应用同 ID 的不采用。每个应用运行内存上限 48 KiB，程序上限 64 KiB，每登记一个约占 2.5 KiB。真机实测：`stopwatch.cart` 在 CartVM 里运行、音乐同时在后台播放时没有断流，片内空闲最低 113 KiB。实测用的 `.cart` 编在测试固件里，走同一套扫描、加载和执行代码，只有从卡上读文件这一段换成了读内存。
+   《星砂》要 264 KiB 宿主内存，放不下，桌面会说明原因。
+
 ```text
 hosts/cardputer_adv/        # 独立 ESP-IDF 工程，板级引脚和驱动只出现在这里
 ├── partitions.csv          # 8 MB，单应用分区，USB 刷写
@@ -252,6 +257,20 @@ hosts/cardputer_adv/        # 独立 ESP-IDF 工程，板级引脚和驱动只�
 
 键盘与 ES8311 共用一条 I2C 总线，统一由主任务访问。首次刷写会覆盖原厂固件，可用官方 Easyloader 恢复，刷写由 Han 确认后进行。
 
+### 4.6 电子书出声与听书
+
+**470 的硬件**（取自 `eink-firmware` 的板级配置和 `docs/ble_chip-audio-protocol.md`）：喇叭由 NS4150 功放驱动，声音经外接的蓝牙音频芯片输出。主控用 UART 发 AT 命令控制该芯片，用 I2S 送 PCM，I2S 的时钟由芯片提供，旧驱动用 16 kHz。功放与芯片电源各由扩展 IO 的一个引脚控制。旧驱动已在 `59f48c2` 删除，硬件测试表中喇叭一项仍是“未实测”。
+
+**做法**：
+
+1. 驱动放进 `eink_bsp` 的新契约 `bsp_audio.h`，由 `bsp_profile` 报告这块板子有没有喇叭。从 `59f48c2` 之前的历史取回需要的部分，只保留上电、切到本地喇叭、写 PCM 和断电，不恢复蓝牙耳机、通话和录音。
+2. `ports/esp32_eink/` 把它接成 `cart_pcm_api_t`。旧驱动按 16 kHz 配置，这时 44.1 / 48 kHz 的音乐要在端口层转换，听书足够，听音乐会损失高频。芯片协议另有 `AT+SAMPLE` 命令，列出 44.1 与 48 kHz，但没有用过，先在真机上试，可用就不转换。`mod_audio` 与应用都不改。
+3. 停止播放后延时关闭功放和芯片。播放期间不进入待机。
+
+`apps/music` 不需要改动。桌面模拟器已用同一份 `music.cart` 在 680 × 1212 触摸屏和 240 × 135 按键屏上运行。
+
+**听书（以后做，不在 M4 内）**：`reader.v1` 提供当前位置之后的文字，新增 `tts.v1` 服务把文字变成 PCM，经 `mod_audio` 的同一输出播放。朗读在后台继续，翻页跟随朗读位置。语音在设备上合成还是由网络服务合成尚未决定，它决定内存、联网和费用，动手前先由 Han 选定。
+
 ---
 
 ## 5. 实施步骤
@@ -265,6 +284,7 @@ hosts/cardputer_adv/        # 独立 ESP-IDF 工程，板级引脚和驱动只�
 | **S2 ESP32 端口层** | `cartos` | 先实现共用的 `ports/esp32/`，再实现 `ports/esp32_eink/` 与最小验证入口 `hosts/esp32_ref/`；`cart_sim_pcm` 移到平台无关目录；`ui_lvgl` 增加整屏重绘接口；扩展 `tools/check_boundaries.sh` 守卫 `ports/esp32*/` 零产品/板型宏，且 `ports/esp32/` 不引用 `eink_bsp` | `check_boundaries.sh`、`build-core`、`build-headless`、`build-desktop` 不退化；像素转换与文件重开逻辑有主机单元测试；在 ESP-IDF 6.1 下为 `esp32s31`、`esp32s3` 独立编过 `hosts/esp32_ref/`。**有真机时先在 470 上刷一张测试图**，尽早验证 `submit()`（G1） |
 | **S3 同仓双入口装配** | `eink-firmware` | Pin 固定提交引入 `cartos`（及 `cartvm`）；新增 `CONFIG_EINK_RUNTIME_CARTOS` 与 `470-cartos`/`397-cartos` 配置；隔离旧 `ui/`、`boards/`、`--wrap=lv_malloc_core` 与 LVGL I1 补丁，接入 `ports/esp32`、`ports/esp32_eink`、内嵌字体子集与 Flash XIP `launcher.cart`；实现按键切回另一启动槽；桌面首帧画出后才确认新固件有效 | `LEGACY` 既有 4 目标构建零退化；`470-cartos`（`esp32s31`）与 `397-cartos`（`esp32s3`）洁净构建通过，`check_dependencies.py` 通过；镜像小于 5 MiB 应用槽并记录余量 |
 | **S4 真机 M4 与 VM 测速** | `eink-firmware`、`cartos` | 在 `470` 与 `397` 实机执行 **T17**（分阶段 SRAM/PSRAM 水位、零拷贝像素地址、最多两页）、**T24**（100 次切换、低内存降级、原生恢复屏）与 **T26**（待机，见 §5.2），实测 `cartvm` 指令吞吐与单拍耗时 | 实机通过 T17/T24/T26，原生与 `.cart` 两种形态各跑一遍；新固件故意崩溃时自动回滚，按键能切回 `LEGACY`；100 次切换后 SRAM/PSRAM 净增与最大连续块无劣化；实测并回填 `cartvm` 吞吐与单拍耗时到文档 |
+| **S4b 470 出声** | `eink-firmware`、`cartos` | `eink_bsp` 增加 `bsp_audio.h` 并恢复蓝牙音频芯片的本地喇叭通路；`ports/esp32_eink/` 接成 `cart_pcm_api_t`，含采样率转换（§4.6） | 先用独立测试固件放正弦波，确认喇叭通路；再从 SD 卡连续播放 MP3 30 分钟不断流，期间翻页和切换应用正常；停止后功放断电，待机功耗不高于 S4 的实测值 |
 | **S5 过渡 `mod_weread` 与网络唤醒** | `cartos`、`eink-firmware` | 定义 `abi/include/cart_weread_v1.h` 与 `modules/mod_weread`，实现内容源接入（§4.4）；在 `eink-firmware` 的 `infra/network` 实现按请求交互标志自动持 `PowerNeedHold(ForegroundNetwork)` 唤醒 `WifiRadio`（零 URL 特判）与待机 socket 取消 | `cartos` 桌面无头回归 + `470-cartos` 编译通过；`mod_weread` 严格受 `authorize_svc` 限制仅对 `weread` 可见，其他应用打开 `weread:` URI 被拒；`libweread` 的分配全部入账；长轮询期间翻页和取消不受影响 |
 | **S5b 系统设置** | `cartos`、`eink-firmware` | 产品私有 `device.v1`（Wi-Fi 扫描与连接、时间、前光、电量、固件更新、切回旧固件）与 `apps/settings`，只授权给 `settings` | 桌面用替身回归；清空 NVS 的设备只用 `CARTOS` 固件完成配网、对时和一次 OTA |
 | **S6 `weread.cart` 应用与双端回归** | `cartos` | 实现 `apps/weread/`（扫码、书架分页、目录、阅读排版、离线缓存、进度同步与冲突弹窗），接入 `sdk/ui_builder` 与 `sdk/reader_ui` | 桌面无头录制回放通过（使用模拟服务器，不含真实账号数据）；同一份 `weread.cart` 放入 `470`/`397` SD 卡实机运行全部核心路径 |
@@ -280,6 +300,7 @@ S0 ──┐
 S1 ──┼──▶ S3 ──┬──▶ S4 ───┐
 S2 ──┘         ├──▶ S5 ───┼──▶ S6 ──▶ S7
                └──▶ S5b ──┘
+S4 ──▶ S4b
 
 S2（共用部分）──▶ P2 ──┐
 P1 ────────────────────┴──▶ P3
@@ -335,7 +356,7 @@ S5、S5b 的桌面部分在 S0 完成后即可开始，真机部分等 S3。真�
 - [ ] **S0**：`cartos-host` 支持运行 `.cart`（`--app <path.cart>` 与桌面混用），`check` 与启动预检对 XIP / 非 XIP 一致；恶意 `.cart` 在 `< 500 ms` 内隔离并回落 `launcher`；现有 M1/M2/M3 与边界/堆检查全部通过。
 - [ ] **S1**：`eink-firmware` 清理 `main/business/weread/` 与 `test_weread.{py,cc}`；`system_presentation` 例外只剩 `application.cc`，待复用代码可脱离 `ui/` 和 `Board` 链接；现网 4 目标构建与既有主机测试全绿。
 - [ ] **S2–S3**：`ports/esp32*/` 零板型/产品宏依赖；`eink-firmware` 的 `470-cartos`、`397-cartos` 与 `LEGACY` 构建均洁净通过，镜像放得进 5 MiB 应用槽；按键可切回旧固件。
-- [ ] **S4**：`470` 与 `397` 实机通过 **T17**、**T24** 与 **T26**；连续切换 100 次卡带无 SRAM/PSRAM 净增与碎片劣化；休眠卸卡排空、唤醒全刷、原生恢复屏实机验证通过，且回填实测 `cartvm` 耗时数据。电子书出声不在本门禁内（D7）。
+- [ ] **S4**：`470` 与 `397` 实机通过 **T17**、**T24** 与 **T26**；连续切换 100 次卡带无 SRAM/PSRAM 净增与碎片劣化；休眠卸卡排空、唤醒全刷、原生恢复屏实机验证通过，且回填实测 `cartvm` 耗时数据。电子书出声由 S4b 单独验收，不阻塞切流（D7）。
 - [ ] **P1–P3**：Cardputer ADV 只用键盘即可从 SD 卡选曲并播放 MP3，喇叭和耳机出声，实机通过 **T27**。M4 需要本项与 S4 都通过才算完成；本项未完成不阻塞 S5–S7。
 - [ ] **S5–S7**：同一份 `weread.cart` 在 `cartos-host` 桌面与 `470`/`397` 真机跑通登录、书架、目录、阅读、离线缓存与进度同步；配网与固件更新不依赖旧界面；§5.2 对照表通过；`LEGACY <-> CARTOS` OTA 双向验证通过，现网旧 UI 壳层正式冻结。
 
