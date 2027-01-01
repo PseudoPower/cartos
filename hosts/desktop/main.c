@@ -3,6 +3,8 @@
 
 int main(int argc, char **argv)
 {
-    const host_product_t product = {.apps = &cart_ref_apps, .home = "launcher", .reader = "inkbook_reader"};
+    const host_product_t product = {
+        .apps = &cart_ref_apps, .player_apps = &cart_ref_player_apps, .home = "launcher", .reader = "inkbook_reader"
+    };
     return cartos_host_main(argc, argv, &product);
 }

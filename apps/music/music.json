@@ -1,5 +1,6 @@
 {
   "id": "music", "name": "音乐",
   "runtime": { "abi": 1, "ram_bytes": 16384 },
-  "requires": { "ui.tree": 1, "audio": 1 }
+  "requires": { "ui.tree": 1, "audio": 1 },
+  "optional": { "library": 1 }
 }

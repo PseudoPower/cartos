@@ -86,6 +86,18 @@ if(CARTOS_WITH_VM AND CARTOS_RISCV_CC)
     target_compile_definitions(test_host PRIVATE MUSIC_CART="${carts}/music.cart")
 endif()
 cartos_replay(tour --launcher --library ${library})
+# A pocket player with a collection of its own, by keys alone.
+set(music ${CMAKE_CURRENT_BINARY_DIR}/music)
+add_executable(make_music make_music.c)
+target_link_libraries(make_music PRIVATE cartos_mp3_gen)
+cartos_apply_test_warnings(make_music)
+add_custom_command(OUTPUT ${music}/made
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${music}/夜曲
+    COMMAND make_music ${music}
+    COMMAND ${CMAKE_COMMAND} -E touch ${music}/made
+    DEPENDS make_music VERBATIM)
+add_custom_target(cartos_music ALL DEPENDS ${music}/made)
+cartos_replay(player --player --library ${music})
 cartos_replay(broken_files --launcher --library ${CMAKE_CURRENT_BINARY_DIR}/broken)
 cartos_replay(one_book --open ${library}/book.ikb --format i1)
 if(CARTOS_WITH_SDL)

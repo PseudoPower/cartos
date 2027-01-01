@@ -34,6 +34,8 @@ static uint32_t key_of(int32_t key)
     case SDLK_s:         return CART_KEY_DOWN;
     case SDLK_h:
     case SDLK_HOME:      return DESK_KEY_HOME;
+    case SDLK_MINUS:     return DESK_KEY_VOLUME_DOWN;
+    case SDLK_EQUALS:    return DESK_KEY_VOLUME_UP;
     default:             return 0u;
     }
 }

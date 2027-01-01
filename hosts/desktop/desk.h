@@ -16,6 +16,7 @@
 #include "cart_soft_panel.h"
 #include "cart_ui_lvgl.h"
 #include "mod_audio.h"
+#include "mod_library.h"
 #include "mod_timer.h"
 #include "mod_ibreader.h"
 #include "native_runner.h"
@@ -24,11 +25,11 @@
 #include <stdatomic.h>
 
 #define DESK_IDLE UINT32_MAX
-#define DESK_SERVICES 4u
+#define DESK_SERVICES 5u
 #define DESK_MAX_CARTS 64u
 
-/* CART_KEY_* and the one key that stays with the host. */
-enum { DESK_KEY_HOME = 100 };
+/* CART_KEY_* and the keys that stay with the host. */
+enum { DESK_KEY_HOME = 100, DESK_KEY_VOLUME_UP = 101, DESK_KEY_VOLUME_DOWN = 102 };
 
 typedef struct {
     const cart_registry_t *apps;
@@ -46,6 +47,7 @@ typedef struct {
     void                 (*wake)(void *ctx);   /* any thread: call desk_step() soon */
     void                  *ctx;      /* of now_us and wake */
     bool                   small;    /* services and memory of a reading device, without audio */
+    bool                   player;   /* a pocket player: keys, a bitmap font, its memory, no books */
     size_t                 max_alloc; /* larger requests fail, 0 = no limit */
 } desk_cfg_t;
 
@@ -64,6 +66,7 @@ enum { DESK_SYS_HOST = 0, DESK_SYS_FONT = 1, DESK_SYS_READER = 2, DESK_SYS_AUDIO
 
 struct desk {
     desk_cfg_t           cfg;
+    atomic_size_t        heap, heap_peak; /* bytes of all parts */
     atomic_bool          woken;
     atomic_bool          audio_poked;
     uint64_t             audio_at;    /* without threads */
@@ -75,9 +78,10 @@ struct desk {
     cart_posix_files_t   files;
     cart_soft_panel_t    panel;
     cart_ui_lvgl_t      *ui;
-    mod_ibreader_t      *reader;
+    mod_ibreader_t      *reader; /* NULL in a player */
     mod_audio_t         *audio;
     mod_timer_t         *timer;
+    mod_library_t       *library;
     cart_worker_t        worker[2];   /* reader, audio */
     cart_native_runner_t runner;
     cart_static_loader_t loader;
@@ -90,6 +94,7 @@ struct desk {
 #endif
     cart_service_t       catalog;
     cart_service_t       service[DESK_SERVICES];
+    uint32_t             services;
     uint32_t             missing;     /* services of the profile not built, by bit */
     cart_host_t         *host;
     cart_stop_reason_t   stop;
@@ -109,5 +114,7 @@ void desk_key(desk_t *d, uint32_t key);
 const char *desk_foreground(const desk_t *d);
 /* What an application would be told. */
 bool desk_audio(desk_t *d, cart_audio_state_t *out);
+const cart_profile_t *desk_profile(const desk_t *d);
+size_t desk_peak_bytes(const desk_t *d);
 
 #endif /* CARTOS_DESK_H */

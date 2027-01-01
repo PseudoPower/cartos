@@ -4,7 +4,8 @@
 #include "cart_text.h"
 #include "cart_ui.h"
 
-#define ROWS 8u
+#define ROWS   8u
+#define READER "inkbook_reader"
 
 typedef struct {
     uint16_t            catalog;
@@ -69,13 +70,15 @@ static const char *explain(state_t *s, uint32_t reason, const char *service, uin
     return s->line;
 }
 
-static cart_err_t count_apps(state_t *s, uint32_t *out)
+static cart_err_t count_apps(state_t *s, uint32_t *out, bool *reads)
 {
     *out = 0u;
+    *reads = false;
     do {
         const cart_err_t err = cart_catalog_fetch(s->catalog, *out, 1u, s->raw, sizeof(s->raw), &s->page);
         if (err != CART_OK) return err;
         *out = s->page.head.next_offset;
+        if (cart_catalog_next(&s->page, &s->item) && strcmp(s->item.id, READER) == 0) *reads = true;
     } while (!cart_catalog_last(&s->page));
     return CART_OK;
 }
@@ -84,22 +87,31 @@ static cart_err_t start(state_t *s)
 {
     uint16_t ui_svc = 0u;
     uint32_t count = 0u;
+    bool reads = false;
     cart_err_t err = cart_svc_bind(CART_UI_SERVICE, CART_UI_VERSION, &ui_svc);
     if (err == CART_OK) err = cart_svc_bind(CART_CATALOG_SERVICE, CART_CATALOG_VERSION, &s->catalog);
-    if (err == CART_OK) err = count_apps(s, &count);
+    if (err == CART_OK) err = count_apps(s, &count, &reads);
     if (err != CART_OK) return err;
 
     cart_ui_t *ui = &s->ui;
     cart_ui_init(ui, ui_svc, s->batch, sizeof(s->batch));
+    cart_ui_metrics_t m;
+    err = cart_ui_metrics(ui, &m);
+    if (err != CART_OK) return err;
+    const bool compact = m.height <= CART_UI_COMPACT_HEIGHT;
     s->screen = cart_ui_add(ui, CART_UI_SCREEN, 0u);
     cart_ui_text(ui, cart_ui_add(ui, CART_UI_TOP_BAR, s->screen), CART_UI_PROP_TEXT, "CartOS");
-    s->resume = cart_ui_add(ui, CART_UI_ROW_BTN, s->screen);
-    cart_ui_text(ui, s->resume, CART_UI_PROP_TEXT, "继续阅读");
-    const uint32_t box = cart_ui_add(ui, CART_UI_COLUMN, s->screen);
-    cart_ui_set(ui, box, CART_UI_PROP_PADDING, 24u);
-    const uint32_t head = cart_ui_add(ui, CART_UI_TEXT, box);
-    cart_ui_text(ui, head, CART_UI_PROP_TEXT, "应用");
-    cart_ui_set(ui, head, CART_UI_PROP_STYLE, 2u);
+    if (!compact || reads) {
+        s->resume = cart_ui_add(ui, CART_UI_ROW_BTN, s->screen);
+        cart_ui_text(ui, s->resume, CART_UI_PROP_TEXT, "继续阅读");
+    }
+    if (!compact) {
+        const uint32_t box = cart_ui_add(ui, CART_UI_COLUMN, s->screen);
+        cart_ui_set(ui, box, CART_UI_PROP_PADDING, 24u);
+        const uint32_t head = cart_ui_add(ui, CART_UI_TEXT, box);
+        cart_ui_text(ui, head, CART_UI_PROP_TEXT, "应用");
+        cart_ui_set(ui, head, CART_UI_PROP_STYLE, 2u);
+    }
     s->list = cart_ui_add(ui, CART_UI_LIST_VIEW, s->screen);
     cart_ui_set(ui, s->list, CART_UI_PROP_ITEM_COUNT, count);
     cart_ui_set(ui, s->list, CART_UI_PROP_PAGE_SIZE, ROWS);
@@ -180,7 +192,7 @@ static cart_err_t touched(state_t *s, const cart_ui_event_t *e)
         return close_card(s);
     }
     if (e->kind != CART_UI_EV_CLICK) return CART_OK;
-    if (e->node_id == s->resume) return launch(s, "inkbook_reader"); /* opens its usual book */
+    if (e->node_id == s->resume) return launch(s, READER); /* opens its usual book */
     for (uint32_t i = 0u; i < ROWS; ++i) {
         if (e->node_id == s->row[i] && s->id[i][0] != '\0') return launch(s, s->id[i]);
     }

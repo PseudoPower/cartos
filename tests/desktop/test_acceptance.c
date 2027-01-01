@@ -159,7 +159,7 @@ static void test_shared_resources(void)
     tap("播放");
     pass(1000u);
     m = mem();
-    assert(total(&m.active) == UI_BYTES && total(&m.background) == MOD_AUDIO_BYTES);
+    assert(total(&m.active) == UI_BYTES + MOD_LIBRARY_BYTES && total(&m.background) == MOD_AUDIO_BYTES);
 
     /* A page belongs to the reader, the interface and the screen, yet is charged
      * once: one on show and one prepared, whatever is turned. */

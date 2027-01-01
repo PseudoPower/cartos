@@ -1,0 +1,80 @@
+# The pocket player by keys alone: pick a track, and the next ones follow.
+app launcher
+focus 音乐
+miss 继续阅读
+key select
+app music
+see 未播放
+focus 夜曲
+key down
+focus 1 晨光
+key select
+wait 2000
+audio playing
+see 正在播放
+see 0:06
+see 当前
+# Volume belongs to the host.
+key volume-up
+see 音量 80
+key volume-down
+key volume-down
+see 音量 60
+# The next one comes by itself.
+wait 5000
+audio playing
+see 0:12
+# The third is broken and passed over, the fourth plays.
+wait 12000
+audio playing
+see 跳过 1 个
+wait 6000
+# 10 comes after 4.
+audio playing
+see 0:30
+key menu
+see 已暂停
+key menu
+see 正在播放
+# It goes on while the launcher is in front.
+key home
+app launcher
+audio playing
+key select
+app music
+see 0:30
+key next
+wait 1000
+see 0:06
+# The last one: nothing follows.
+wait 8000
+audio ended
+see 播放结束
+# By hand a broken file says so.
+focus 夜曲
+key down
+key down
+key down
+focus 3 坏了
+key select
+wait 500
+see 不是音乐
+# A folder and back.
+key up
+key up
+key up
+focus 夜曲
+key select
+focus 灯火
+key select
+wait 1000
+audio playing
+wait 7000
+audio playing
+key back
+focus 夜曲
+app music
+key back
+app launcher
+# What docs/m4-plan.md 4.5 allows for the heap: 132, and 12 for the track list.
+memory 144

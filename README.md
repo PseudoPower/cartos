@@ -16,7 +16,11 @@ cmake --build build-desktop -j
 ./build-desktop/hosts/desktop/cartos-host --launcher --library <目录>
 ```
 
-`<目录>` 里放一本 `book.ikb` 和一首 PCM 编码的 `music.wav`，桌面上的三个入口就都能用。鼠标代替触摸，方向键翻页，Esc 返回，M 呼出菜单，Home 或 H 回桌面。`cartos-host --help` 列出其余选项。
+`<目录>` 里放一本 `book.ikb`，再放些 MP3 或 PCM 编码的 WAV，可以分文件夹，桌面上的三个入口就都能用。鼠标代替触摸，方向键翻页，Esc 返回，M 呼出菜单，Home 或 H 回桌面。`cartos-host --help` 列出其余选项。
+
+### 口袋播放器
+
+`cartos-host --player --library <音乐目录>` 按 Cardputer ADV 的条件运行：240 × 135 屏幕、只用按键、点阵字体和小内存配置。方向键移动，回车确认，Esc 返回，Tab 播放或暂停，`-` 和 `=` 调音量，H 回桌面。一首放完自动接下一首，损坏的文件会跳过。
 
 ### 编译和试玩卡带
 

@@ -32,6 +32,8 @@ static int usage(const char *problem, const char *detail)
                 "  --font FILE       TrueType or OpenType, default: a Chinese font of the system,\n"
                 "                    \"none\" for ASCII only\n"
                 "  --size 680x1212   --dpi 300   --format i1|i4|l8\n"
+                "  --player          a pocket music player: 240x135, keys only, its memory, no books.\n"
+                "                    Arrows and Enter, Esc back, Tab play or pause, - and = volume\n"
                 "  --headless-replay SCRIPT\n", problem ? stderr : stdout);
     return problem ? EXIT_USAGE : EXIT_FINE;
 }
@@ -106,6 +108,14 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
             o->launcher = true;
             continue;
         }
+        if (strcmp(a, "--player") == 0 && product->player_apps) { /* options after it may change the screen */
+            o->desk.player = true;
+            o->desk.width = 240u;
+            o->desk.height = 135u;
+            o->desk.dpi = 241u;
+            o->desk.fmt = CART_PIX_L8;
+            continue;
+        }
         if (strcmp(a, "services") == 0 && !o->command) {
             o->command = a;
             continue;
@@ -140,7 +150,9 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
             return usage("unknown: ", a);
         }
     }
+    if (o->desk.player && !o->app && !o->command && !open_path) o->launcher = true;
     if (open_path) {
+        if (o->desk.player) return usage("no books with --player", "");
         if (o->app || o->args || o->command) return usage("--open chooses the application itself", "");
         if (!parse_open(o, open_path, product)) return usage("path too long: ", open_path);
     } else if (o->launcher && o->app) {
@@ -156,8 +168,9 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
 static int list_services(const desk_t *d)
 {
     (void)printf("%-10s v%u  built in\n", d->catalog.name, d->catalog.version);
-    for (uint32_t i = 0u; i < cart_profile_desktop.count; ++i) {
-        const cart_profile_service_t *s = &cart_profile_desktop.services[i];
+    const cart_profile_t *p = desk_profile(d);
+    for (uint32_t i = 0u; i < p->count; ++i) {
+        const cart_profile_service_t *s = &p->services[i];
         if ((d->missing >> i & 1u) != 0u) {
             (void)printf("%-10s v%u  not in this build\n", s->name, s->version);
         } else {
@@ -317,8 +330,8 @@ int cartos_host_main(int argc, char **argv, const host_product_t *product)
     }
     if (!o.desk.library) o.desk.library = ".";
     if (o.desk.font && strcmp(o.desk.font, "none") == 0) o.desk.font = NULL;
-    else if (!o.desk.font && !o.command) o.desk.font = system_font();
-    o.desk.apps = product->apps;
+    else if (!o.desk.font && !o.command && !o.desk.player) o.desk.font = system_font();
+    o.desk.apps = o.desk.player ? product->player_apps : product->apps;
     o.desk.max_alloc = product->max_alloc;
     if (o.command) {
         o.desk.home = NULL;

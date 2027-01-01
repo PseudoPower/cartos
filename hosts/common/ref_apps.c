@@ -10,9 +10,10 @@ extern const cart_app_entry_t app_music;
 
 /* The desktop does not list itself. */
 static const cart_static_app_t apps[] = {
-    {"launcher", launcher_name, &launcher_manifest, &app_desktop, false},
     {"inkbook_reader", inkbook_reader_name, &inkbook_reader_manifest, &app_inkbook_reader, true},
+    {"launcher", launcher_name, &launcher_manifest, &app_desktop, false},
     {"music", music_name, &music_manifest, &app_music, true}
 };
 
 const cart_registry_t cart_ref_apps = {apps, 3u};
+const cart_registry_t cart_ref_player_apps = {&apps[1], 2u};

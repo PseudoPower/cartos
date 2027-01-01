@@ -54,13 +54,15 @@ cart_sdl_t *cart_sdl_open(const char *title, uint16_t width, uint16_t height)
     const float fit = (float)(room.h - 40) / (float)height; /* room for the title */
     if (fit < scale) scale = fit;
     if ((float)room.w / (float)width < scale) scale = (float)room.w / (float)width;
+    /* A tiny panel in whole steps, so that its pixels stay square. */
+    for (int k = 2; k * width <= room.w / 2 && k * height <= room.h / 2; ++k) scale = (float)k;
     s->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                  (int)((float)width * scale), (int)((float)height * scale),
                                  SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!s->window) return give_up(s, "no window");
     s->renderer = SDL_CreateRenderer(s->window, -1, 0);
     if (!s->renderer) return give_up(s, "no renderer");
-    (void)SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    (void)SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, scale > 1.0f ? "nearest" : "linear");
     /* Also turns mouse positions into panel pixels. */
     if (SDL_RenderSetLogicalSize(s->renderer, width, height) != 0) return give_up(s, "cannot scale");
     s->texture = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);

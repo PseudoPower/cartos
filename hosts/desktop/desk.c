@@ -1,5 +1,6 @@
 #include "desk.h"
 
+#include "cart_pixel_font.h"
 #include "mod_catalog.h"
 
 #include <errno.h>
@@ -21,6 +22,14 @@
 #define FONT_CACHE  KIB(1024)
 #define BOOK_BYTES  KIB(3072) /* 6 MiB in the profile: this and two pages */
 #define SMALL_BOOK_BYTES KIB(1024) /* 2 MiB */
+#define PLAYER_QUEUE_MS 100u
+#define VOLUME_STEP 10u
+
+/* In front of every allocation, as large as any alignment needs. */
+typedef union {
+    size_t      size;
+    max_align_t align;
+} block_head_t;
 
 /* ---- System: counted heap, one clock, a lock per part ---- */
 
@@ -40,15 +49,24 @@ static void *sys_alloc(void *ctx, size_t size)
     desk_t *d = s->desk;
     if (d->cfg.max_alloc != 0u && size > d->cfg.max_alloc) return NULL;
     if (!take_one(&s->pass) && take_one(&s->fail)) return NULL;
-    void *p = malloc(size != 0u ? size : 1u);
-    if (p) atomic_fetch_add(&s->live, 1u);
-    return p;
+    if (size > SIZE_MAX - sizeof(block_head_t)) return NULL;
+    block_head_t *p = (block_head_t *)malloc(sizeof(*p) + size);
+    if (!p) return NULL;
+    p->size = size;
+    atomic_fetch_add(&s->live, 1u);
+    const size_t now = atomic_fetch_add(&d->heap, size) + size;
+    size_t peak = atomic_load(&d->heap_peak);
+    while (now > peak && !atomic_compare_exchange_weak(&d->heap_peak, &peak, now)) {}
+    return p + 1;
 }
 
 static void sys_free(void *ctx, void *p)
 {
-    if (p) atomic_fetch_sub(&((desk_sys_t *)ctx)->live, 1u);
-    free(p);
+    if (!p) return;
+    block_head_t *head = (block_head_t *)p - 1;
+    atomic_fetch_sub(&((desk_sys_t *)ctx)->live, 1u);
+    atomic_fetch_sub(&((desk_sys_t *)ctx)->desk->heap, head->size);
+    free(head);
 }
 
 static uint64_t real_now(void *ctx)
@@ -156,6 +174,21 @@ static bool charge_font(desk_t *d)
     return err == CART_OK || complain("no memory for the font", err);
 }
 
+const cart_profile_t *desk_profile(const desk_t *d)
+{
+    return d->cfg.player ? &cart_profile_player : d->cfg.small ? &cart_profile_reader : &cart_profile_desktop;
+}
+
+static uint32_t ui_bytes(const cart_profile_t *p) { return p->services[0].memory.max_app_bytes; }
+
+/* The names of the files on a card are nobody's business but the player's. */
+static bool authorize(void *ctx, const char *app_id, const char *service, uint16_t version)
+{
+    (void)ctx;
+    (void)version;
+    return strcmp(service, CART_LIBRARY_SERVICE) != 0 || strcmp(app_id, "music") == 0;
+}
+
 static bool create_modules(desk_t *d)
 {
     const desk_cfg_t *c = &d->cfg;
@@ -168,9 +201,11 @@ static bool create_modules(desk_t *d)
     if (!map_font(d)) return false;
     err = cart_soft_panel_init(&d->panel, c->width, c->height, c->fmt);
     if (err != CART_OK) return complain("cannot create the panel", err);
-    const uint32_t caps = (uint32_t)CART_UI_CAP_TOUCH | (c->fmt != CART_PIX_I1 ? (uint32_t)CART_UI_CAP_GRAY : 0u);
+    const uint32_t caps = (uint32_t)(c->player ? CART_UI_CAP_KEYS : CART_UI_CAP_TOUCH) |
+                          (c->fmt != CART_PIX_I1 ? (uint32_t)CART_UI_CAP_GRAY : 0u);
     const cart_ui_lvgl_cfg_t ui = {
-        .sys = sys_of(d, DESK_SYS_HOST), .panel = cart_soft_panel_interface(&d->panel, c->dpi, caps), .font = d->font
+        .sys = sys_of(d, DESK_SYS_HOST), .panel = cart_soft_panel_interface(&d->panel, c->dpi, caps), .font = d->font,
+        .fallback = c->player ? &cart_pixel_12 : NULL, .app_bytes = c->player ? ui_bytes(&cart_profile_player) : 0u
     };
     err = cart_ui_lvgl_create(&ui, &d->ui);
     if (err != CART_OK) return complain("cannot start the interface", err);
@@ -182,7 +217,11 @@ static bool create_modules(desk_t *d)
     };
     mod_audio_cfg_t audio = {
         .sys = &audio_sys, .files = reader.files, .pcm = c->pcm, .volume = 70u,
-        .notify = {poke_audio, d}
+        .notify = {poke_audio, d},
+        .bytes = c->player ? KIB(40) : 0u, .queue_ms = c->player ? PLAYER_QUEUE_MS : 0u
+    };
+    const mod_library_cfg_t library = {
+        .sys = &ui.sys, .dirs = cart_posix_dirs_interface(&d->files), .bytes = c->player ? KIB(12) : 0u
     };
     if (c->threads) {
         reader.notify = (cart_notify_t){cart_worker_notify, &d->worker[0]};
@@ -190,7 +229,9 @@ static bool create_modules(desk_t *d)
     }
     err = mod_timer_create(&ui.sys, &d->timer);
     if (err != CART_OK) return complain("cannot start timers", err);
-    err = mod_ibreader_create(&reader, &d->reader);
+    err = mod_library_create(&library, &d->library);
+    if (err != CART_OK) return complain("cannot start the library", err);
+    if (!c->player) err = mod_ibreader_create(&reader, &d->reader);
     if (err != CART_OK) return complain("cannot start the reader", err);
     err = mod_audio_create(&audio, &d->audio);
     return err == CART_OK || complain("cannot start the player", err);
@@ -243,7 +284,7 @@ static bool mount_carts(desk_t *d, cart_host_cfg_t *cfg)
 static bool create_host(desk_t *d)
 {
     const desk_cfg_t *c = &d->cfg;
-    const cart_profile_t *profile = c->small ? &cart_profile_reader : &cart_profile_desktop;
+    const cart_profile_t *profile = desk_profile(d);
     const cart_static_app_t *bad = NULL;
     cart_err_t err = CART_OK;
     if (c->single_cart && (c->home || !c->carts_dir)) return complain("single cartridge", CART_ERR_INVALID);
@@ -261,6 +302,7 @@ static bool create_host(desk_t *d)
         .home_app_id = c->home, .fallback_app_id = c->home,
         .supported_abi_ver = CART_GUEST_ABI_VERSION,
         .memory = profile->memory,
+        .authorize_svc = authorize,
         .event_exec_timeout_ms = c->exec_timeout_ms ? c->exec_timeout_ms : EXEC_MS,
         .event_wall_timeout_ms = 5000u,
         .pause_budget_insns = 20000u, .pause_wall_timeout_ms = 500u,
@@ -284,12 +326,15 @@ static bool create_host(desk_t *d)
     if (!d->host) return complain("cannot create the host", CART_ERR_NOMEM);
     d->catalog = cart_mod_catalog_source_service(&d->source);
     err = cart_register_service(d->host, &d->catalog, NULL);
-    const cart_service_t impls[DESK_SERVICES] = {
-        cart_ui_lvgl_service(d->ui), mod_ibreader_service(d->reader),
-        mod_timer_service(d->timer), mod_audio_service(d->audio)
-    };
+    cart_service_t impls[DESK_SERVICES] = {cart_ui_lvgl_service(d->ui), mod_timer_service(d->timer)};
+    d->services = 2u;
+    if (d->reader) impls[d->services++] = mod_ibreader_service(d->reader);
+    if (!c->small) {
+        impls[d->services++] = mod_library_service(d->library);
+        impls[d->services++] = mod_audio_service(d->audio);
+    }
     if (err == CART_OK) {
-        err = cart_profile_assemble(d->host, profile, impls, c->small ? DESK_SERVICES - 1u : DESK_SERVICES,
+        err = cart_profile_assemble(d->host, profile, impls, d->services,
                                     d->service, DESK_SERVICES, &d->missing);
     }
     if (err != CART_OK) return complain("cannot register the services", err);
@@ -312,6 +357,8 @@ desk_t *desk_create(const desk_cfg_t *cfg)
 #endif
     d->files.root = -1;
     d->audio_at = UINT64_MAX;
+    atomic_init(&d->heap, 0u);
+    atomic_init(&d->heap_peak, 0u);
     atomic_init(&d->woken, false);
     atomic_init(&d->audio_poked, false);
     for (uint32_t i = 0u; i < DESK_SYS_COUNT; ++i) {
@@ -326,7 +373,7 @@ desk_t *desk_create(const desk_cfg_t *cfg)
     }
     bool ok = create_modules(d) && create_host(d);
     if (ok && cfg->threads) {
-        ok = cart_worker_start(&d->worker[0], mod_ibreader_work, d->reader) == CART_OK &&
+        ok = (!d->reader || cart_worker_start(&d->worker[0], mod_ibreader_work, d->reader) == CART_OK) &&
              cart_worker_start(&d->worker[1], mod_audio_work, d->audio) == CART_OK;
         if (!ok) (void)complain("cannot start a thread", CART_ERR_NOMEM);
     }
@@ -346,6 +393,7 @@ bool desk_destroy(desk_t *d)
         cart_worker_deinit(&d->worker[i]);
     }
     mod_timer_destroy(d->timer);
+    mod_library_destroy(d->library);
     mod_audio_destroy(d->audio);
     if (d->reader) {
         const cart_err_t err = mod_ibreader_destroy(d->reader);
@@ -395,7 +443,7 @@ static uint32_t until(uint64_t now, uint64_t at)
 static bool work_inline(desk_t *d)
 {
     bool more = false;
-    if (mod_ibreader_busy(d->reader)) {
+    if (d->reader && mod_ibreader_busy(d->reader)) {
         (void)mod_ibreader_work(d->reader);
         more = true;
     }
@@ -455,6 +503,39 @@ const char *desk_foreground(const desk_t *d)
     return "";
 }
 
+bool desk_audio(desk_t *d, cart_audio_state_t *out)
+{
+    if (d->cfg.small || !d->host) return false;
+    uint8_t resp[CART_AUDIO_STATE_SIZE];
+    size_t len = sizeof(resp);
+    const cart_service_t *s = &d->service[d->services - 1u]; /* audio comes last */
+    return s->call_sync(s->ctx, d->host, (cart_mem_account_t){0}, CART_AUDIO_OP_GET_STATE, NULL, 0u, resp,
+                        &len) == CART_OK && cart_audio_state_decode(resp, len, out);
+}
+
+size_t desk_peak_bytes(const desk_t *d) { return atomic_load(&d->heap_peak); }
+
+/* Works in every application, and tells the one in front. */
+static void change_volume(desk_t *d, bool up)
+{
+    cart_audio_state_t a;
+    if (!desk_audio(d, &a)) return;
+    const uint32_t v = a.volume;
+    a.volume = (uint8_t)(up ? (v + VOLUME_STEP < 100u ? v + VOLUME_STEP : 100u) : v > VOLUME_STEP ? v - VOLUME_STEP : 0u);
+    uint8_t req[4];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_audio_volume_encode(&w, a.volume);
+    const cart_service_t *s = &d->service[d->services - 1u];
+    cart_mem_account_t account = {0};
+    size_t len = 0u;
+    if (s->call_sync(s->ctx, d->host, account, CART_AUDIO_OP_SET_VOLUME, req, w.len, NULL, &len) != CART_OK ||
+        cart_bind_service(d->host, CART_AUDIO_SERVICE, CART_AUDIO_VERSION, &account.svc_id) != CART_OK) {
+        return;
+    }
+    const cart_event_t ev = cart_audio_event_encode(CART_AUDIO_EV_PROGRESS, &a, account.svc_id);
+    (void)cart_post_event(d->host, &ev);
+}
+
 void desk_key(desk_t *d, uint32_t key)
 {
     if (d->stop != CART_STOP_NONE) return;
@@ -465,6 +546,11 @@ void desk_key(desk_t *d, uint32_t key)
         }
         return;
     }
+    if (key == DESK_KEY_VOLUME_UP || key == DESK_KEY_VOLUME_DOWN) {
+        change_volume(d, key == DESK_KEY_VOLUME_UP);
+        return;
+    }
+    if (cart_ui_lvgl_key(d->ui, key)) return;
     if ((key == CART_KEY_PREV || key == CART_KEY_LEFT || key == CART_KEY_UP) &&
          cart_ui_lvgl_turn(d->ui, -1)) return;
     if ((key == CART_KEY_NEXT || key == CART_KEY_RIGHT || key == CART_KEY_DOWN) &&
@@ -473,14 +559,4 @@ void desk_key(desk_t *d, uint32_t key)
         .type = CART_EV_KEY, .target_app_gen = cart_host_app_gen(d->host), .arg0 = key
     };
     if (ev.target_app_gen != 0u) (void)cart_post_event(d->host, &ev);
-}
-
-bool desk_audio(desk_t *d, cart_audio_state_t *out)
-{
-    if (d->cfg.small) return false;
-    uint8_t resp[CART_AUDIO_STATE_SIZE];
-    size_t len = sizeof(resp);
-    const cart_service_t *s = &d->service[DESK_SERVICES - 1u];
-    return s->call_sync(s->ctx, d->host, (cart_mem_account_t){0}, CART_AUDIO_OP_GET_STATE, NULL, 0u, resp,
-                        &len) == CART_OK && cart_audio_state_decode(resp, len, out);
 }

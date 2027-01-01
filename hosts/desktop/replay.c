@@ -112,15 +112,27 @@ static int pick(const char *arg, const char *const *names, int count)
 static bool key(run_t *x, const char *arg)
 {
     static const char *const names[] = {"back", "menu", "select", "prev", "next", "home",
-                                        "up", "down", "left", "right"};
+                                        "up", "down", "left", "right", "volume-up", "volume-down"};
     static const uint32_t keys[] = {
         CART_KEY_BACK, CART_KEY_MENU, CART_KEY_SELECT, CART_KEY_PREV, CART_KEY_NEXT, DESK_KEY_HOME,
-        CART_KEY_UP, CART_KEY_DOWN, CART_KEY_LEFT, CART_KEY_RIGHT
+        CART_KEY_UP, CART_KEY_DOWN, CART_KEY_LEFT, CART_KEY_RIGHT,
+        DESK_KEY_VOLUME_UP, DESK_KEY_VOLUME_DOWN
     };
     const int i = pick(arg, names, (int)(sizeof(keys) / sizeof(keys[0])));
     if (i < 0) return fail(x, "no such key: ", arg);
     desk_key(x->d, keys[i]);
     return true;
+}
+
+/* The most the whole host ever had from the heap, in KiB. */
+static bool memory(run_t *x, const char *arg)
+{
+    const uint32_t kib = (uint32_t)((desk_peak_bytes(x->d) + 1023u) / 1024u);
+    char *end = NULL;
+    const unsigned long limit = strtoul(arg, &end, 10);
+    if (end == arg || *end != '\0') return fail(x, "not a size: ", arg);
+    (void)fprintf(stderr, "cartos-host: %u KiB at most\n", kib);
+    return kib <= limit || fail(x, "too much memory", "");
 }
 
 static bool audio(run_t *x, const char *arg)
@@ -149,6 +161,10 @@ static bool inspect(run_t *x, const char *cmd, const char *arg, bool *known)
     if (strcmp(cmd, "miss") == 0) {
         return !cart_ui_lvgl_find(x->d->ui, arg, NULL, NULL) || fail(x, "on the screen: ", arg);
     }
+    if (strcmp(cmd, "focus") == 0) {
+        return cart_ui_lvgl_focused(x->d->ui, arg) || fail(x, "the focus is not on ", arg);
+    }
+    if (strcmp(cmd, "memory") == 0) return memory(x, arg);
     if (strcmp(cmd, "stopped") == 0) {
         return strcmp(arg, stop_name(x->d->stop)) == 0 || fail(x, "the host is ", stop_name(x->d->stop));
     }
