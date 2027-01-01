@@ -1,9 +1,11 @@
-# CartOS 架构与详细设计（v0.3 Draft）
+# CartOS 架构与详细设计（v0.4 Draft）
 
 CartOS 为 ESP32、macOS 和 Linux 提供统一的应用运行环境。开发者将 CartOS 链接进 ESP32 产品固件，或将它与桌面入口一起构建成本机可执行程序。两者复用同一套纯 C11 内核和应用 ABI，并按需选择原生服务。
 
 本文约定内核、系统服务、APP 私有库与产品宿主的边界，说明如何检查卡带依赖、切换应用并恢复故障。当前处于 Phase 0 设计阶段，具体落地里程碑与施工图纸见 [Phase 0 实施计划](phase0-plan.md)。
 
+> **v0.4** 采纳 [R2 评审](2026-12-31-review-r2.md)，补齐镜像、任务和页面的所有权，统一截止时间、派发顺序、预检诊断和 Launcher 目录契约。§5.1 给出 ESP32 内存预算的计算口径。宿主 C 接口有变更，Guest 的 7 个原语保持不变。
+>
 > **v0.3 修订说明**：将公开内核头文件迁至 [`core/include/cart_host.h`](../core/include/cart_host.h) 与 `core/` 独立构建边界对齐；在头文件中正式补齐 `cart_manifest_t`（拆分 `ram_bytes` 与 `image_bytes`）、统一预检函数 `cart_host_check_manifest()`、两段式同句柄加载器（消除 PREFLIGHT/LOADING 之间的 TOCTOU）、`cart_host_mode_t` / `home_app_id` / `cart_stop_reason_t`、`authorize_svc` 授权钩子、`CART_EV_LAUNCH_FAILED`、`svc_bind` 精确 `major_ver` 形参以及两段式安全停机 `cart_host_shutdown()`；并在 §6.4 明确方案 C 的通用 `crypto.v1` 与 Guest 内部协同协程迁移路径。
 >
 > **v0.2 修订记录**：已吸收 [第一轮宿主接口评审（2026-12-31-review-r1）](2026-12-31-review-r1.md) 的全部 6 项 P1/P2 意见。
@@ -22,9 +24,11 @@ CartOS 为 ESP32、macOS 和 Linux 提供统一的应用运行环境。开发者
    - [Manifest 与运行时依赖检查](#36-manifest-与运行时依赖检查)
 4. [通用宿主内核设计（`cart_host`）](#4-通用宿主内核设计cart_host)
 5. [共享资源与宿主生命周期](#5-共享资源与宿主生命周期)
+   - [ESP32 共享模型与资源预算](#51-esp32-共享模型与资源预算)
    - [macOS 与 Linux 原生宿主](#54-macos-与-linux-原生宿主)
 6. [首批核心 Service 契约草案（ABI v0.1）](#6-首批核心-service-契约草案abi-v01)
    - [WeRead 与 libweread 的方案 C](#64-weread-与-libweread-的方案-c)
+   - [应用目录](#65-catalog-v1-只读应用目录)
 7. [执行载体与 Tiny VM 演进设计](#7-执行载体与-tiny-vm-演进设计)
 8. [仓库拓扑、代码边界与分阶段路线图](#8-仓库拓扑代码边界与分阶段路线图)
 9. [待收敛开放问题](#9-待收敛开放问题)
@@ -163,7 +167,7 @@ L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
 
 | 使用场景 | 前台 APP | 跨应用保留的宿主职责 |
 |---|---|---|
-| 桌面 | Launcher 展示应用图标、布局、壁纸和最近阅读，通过 `launch_app` 请求切换 | 应用管理服务维护可用应用目录，处理安装和移除。加载器把应用 ID 解析为镜像 |
+| 桌面 | Launcher 展示应用图标、布局、壁纸和最近阅读，通过 `launch_app` 请求切换 | 应用管理服务通过 §6.5 的 `catalog.v1` 提供只读应用目录。加载器把应用 ID 解析为镜像 |
 | 设置 | Settings 展示网络、音量、前光和休眠选项 | 系统服务校验请求、保存偏好，调用平台接口执行操作 |
 | 全局交互 | 当前应用处理页面内的点击、翻页等语义事件 | 宿主处理 Home、全局音量键、低电量提示、快捷面板与锁屏。原生系统 UI 无需占用第二个前台槽 |
 | 故障 | 故障应用无法再负责绘制或导航 | 内核清理应用资源并报告状态，宿主选择回到桌面、显示恢复界面或结束进程 |
@@ -218,6 +222,8 @@ Profile 是宿主的构建预设，位于规划中的 `profiles/`。产品选择
 
 `fs` 限制应用可访问的路径，`kv` 按应用隔离键值存储。`http` 提供流式 HTTP(S) 访问，`archive` 提供通用归档读取与解包，`crypto` 提供无业务语义的通用流式加解密与哈希（如 AES-128-CBC、PKWARE ZipCrypto、SHA-256/HMAC，避免在 VM 软解释器里直接解密数 MiB 数据流）。前光等硬件服务由产品按实际能力另行添加。`weread.v1` 不属于任何标准预设。Profile 与 `--launcher`、`--app` 这两种启动模式互相独立。
 
+使用参考 Launcher 的产品额外装配 `catalog.v1`，并让 Launcher 在自己的清单中声明它。无桌面的单应用产品可省略目录服务。预设描述目标组合，Phase 0 只注册本阶段已就绪的服务。
+
 构建时校验模块的原生依赖和内置应用的要求，尤其要保证内置 Launcher 可在没有 SD 卡时启动。启动后以**实际注册且对目标 APP 可用的服务**为准。即使选择了 Reader 预设，阅读引擎也可能被裁掉或初始化失败。反过来，Audio 产品添加兼容服务后也可以运行阅读应用。
 
 ### 3.6 Manifest 与运行时依赖检查
@@ -240,7 +246,7 @@ Profile 是宿主的构建预设，位于规划中的 `profiles/`。产品选择
 
 - `id` 是用于加载的稳定应用标识，含结尾 NUL 不超过 `CART_APP_ID_MAX` 字节。`version` 是应用发布版本，与应用 ABI 和服务版本分别管理。
 - `runtime.abi` 必须在宿主支持的应用 ABI 列表中。`arch` 标识执行器目标，`rv32im` 指 Guest 指令集，Phase 0 静态应用使用 `native`。
-- **内存预算显式拆分为两笔账**：`ram_bytes` 表示可写运行内存预算（`data + bss + stack + heap`），`image_bytes` 表示非 XIP 场景下加载到 PSRAM 的只读镜像体量（`text + rodata`；Flash XIP 或 Phase 0 原生静态应用可填 `0`）。按切换后可复用的单前台槽上限检查，无需同时为两款应用分配沙箱，从而在 PSRAM 紧凑的 ESP32-S3 上也能准确避免 OOM 误判。
+- `ram_bytes` 包含可写段、BSS、全部 Guest 栈和堆。`image_bytes` 是复制到 RAM 的只读代码和常量大小。XIP 和静态 Native 必须填 0，需复制的镜像必须大于 0。`max_app_ram_bytes` 和 `max_app_image_bytes` 分别限制这两项，配置值 0 均表示不限，等于上限可通过。只允许 XIP 的产品由加载器单独限制。预检按切换后可复用的单槽预算检查，实际装载还要核对段布局和可分配空间（§5.1）。
 - `requires` 和 `optional` 按服务名声明协议主版本，二者不得重叠。`"reader": 1` 表示需要精确的 v1 契约。只有 v2 实现时，须显式注册 v1 兼容适配器才能满足请求。Manifest 不授予权限，宿主仍通过 `authorize_svc` 策略钩子按应用身份执行访问控制。
 
 | 时机 | 检查与结果 |
@@ -251,15 +257,20 @@ Profile 是宿主的构建预设，位于规划中的 `profiles/`。产品选择
 
 若运行时无法绑定必需服务，应用应停止依赖该服务的操作并报告错误。对 WeRead 来说，缺少 `http.v1` 会阻止启动，暂时离线则允许打开本地书架。
 
-预检逻辑统一收口在内核只读函数 `cart_host_check_manifest(host, manifest, is_xip, &diag)`，由扫描、启动前 `PREFLIGHT`、`cartos check` 和冷启动共用。内核只操作结构化的 `cart_manifest_t`，不解析 JSON 或 `.cart` 二进制文件，也不理解 Profile 名称或 WeRead 业务。诊断结构 `cart_preflight_diag_t` 至少包括应用 ID、失败项、要求值、实际值和原因，区分缺失、版本不兼容、访问被拒和内存不足。可选项单列，避免把降级误报成启动失败。
+统一入口为 `cart_host_check_manifest(host, expected_app_id, manifest, is_xip, &first, visit, ctx)`。扫描和启动按目录或请求中的 ID 核对清单。CLI 对已注册文件用目录 ID，独立文件可通过 `--expect-id` 指定。没有外部 ID 时只能校验声明自身的格式，须注明未核对外部身份。Core 只接收结构化清单。加载器将解析和 I/O 失败归为 `CART_PF_LOAD_ERROR`，保留 `io_err`。
 
-规划的 `cartos inspect weread.cart` 展示清单，`cartos services` 列出目标宿主已注册的服务和版本，`cartos check weread.cart` 与启动预检共用检查规则。例如 Audio 默认配置可报告缺少 `reader.v1` 和 `archive.v1`。未提供 `frontlight.v1` 仅影响前光控件。
+1. 先检查字段边界、NUL 终止、计数、重复或重叠依赖、镜像布局及 ID。格式非法或 ID 不符时只报告 `CART_PF_MANIFEST_INVALID`，不再扫描数组或调用授权策略。诊断的 `app_id` 始终用预期 ID，未用字段及字符串尾部清零。
+2. 合法清单依次检查 ABI、架构、RAM、镜像、按声明顺序排列的必需项和可选项。用**目标应用**身份检查服务是否存在、精确主版本及授权，顺序和 `svc_bind` 相同。多版本均不匹配时 `actual` 报最高已注册主版本，缺失填 0。
+3. `visit(ctx, diag, optional)` 可为 `NULL`。提供时同步遍历每个问题，指针只在回调内有效，不重入宿主。`first` 只记录首个阻塞项，没有阻塞项时为 `CART_PF_OK` 并返回 `CART_OK`。非法清单返回 `CART_ERR_INVALID`，ABI 或服务版本不符返回 `CART_ERR_VERSION`，架构不符返回 `CART_ERR_INVALID`，预算超限返回 `CART_ERR_NOMEM`，缺失或拒绝分别返回 `CART_ERR_NOT_FOUND`、`CART_ERR_DENIED`。
+4. 目录和 CLI 检查不修改启动诊断。只有实际启动检查写 `last_preflight_diag`。失败事件以 `arg0/arg1` 携带原因和 I/O 错误，`payload` 复制首项的 `expected/actual/app_id/detail_name` 共 64 B，不携带指针。
+
+例如上面的清单在同 ABI、同架构且内存足够的 Audio 默认配置中，`cartos check` 应依次报告必需的 `reader.v1`、`archive.v1`、`crypto.v1` 缺失，另列可选的 `frontlight.v1`。单独缺前光仍可启动。
 
 ---
 
 ## 4. 通用宿主内核设计（`cart_host`）
 
-当前 v0.3 纯 C11 接口定义见 [`core/include/cart_host.h`](../core/include/cart_host.h)。下文给出状态机、预算约束、异步所有权、两段式加载与宿主退出策略。
+当前 v0.4 纯 C11 接口定义见 [`core/include/cart_host.h`](../core/include/cart_host.h)。下文给出状态机、预算约束、异步所有权、两段式加载与宿主退出策略。
 
 ### 4.1 显式卡带生命周期状态机（解决启动顺序与队列占满问题）
 
@@ -288,31 +299,13 @@ IDLE 或 RUNNING  ── 请求启动 ──▶ PREFLIGHT
 
 #### 非阻塞 `cart_host_pump(host, insn_budget, max_time_us)` 执行规则
 
-每拍起始记录 `start_us = now_us()`，计算单拍截止时间 `deadline_us = (max_time_us > 0) ? (start_us + max_time_us) : 0`。
+每拍最多调用一次 `runner.step`。先检查停机，再轮询一次候选预检。候选 I/O 未完成时继续处理前台。预检只移动目标的持有权，不抢占正在执行的事件。
 
-在状态分流前，宿主推进候选请求。若还在等待清单或磁盘 I/O，后台工作完成后唤醒主循环。原应用仍可消费事件和完成当前切片。原应用已退出、发生故障或宿主关闭时，取消其未提交的请求，忽略迟到的预检结果。
-
-1. **状态分流（单一优先级链）**：
-   - **`CART_APP_HALTED` / `CART_STOP_*`**：整机模式下兜底应用加载失败或连续故障时停止自动重试，返回 `stop_reason = CART_STOP_FALLBACK_FAILED`，由产品宿主展示原生恢复界面；单应用模式下正常退出、预检失败、加载失败或故障分别报告 `CART_STOP_APP_EXITED` / `CART_STOP_PREFLIGHT_FAILED` / `CART_STOP_LOAD_FAILED` / `CART_STOP_APP_FAULT`。
-   - **`CART_APP_PAUSING` / `CART_APP_PAUSING_SLICE`**：驱动旧卡带处理合成的 `CART_EV_APP_PAUSE`（传入 `min(insn_budget, remaining_pause_insns)` 与 `min(deadline_us, pause_deadline_us)`）。一旦返回 `WAITING` / `EXITED` / `FAULT`，或耗尽 `pause_budget_insns` / `pause_wall_timeout_ms`，立即执行卸载清理（5.2 节）并转入 `CART_APP_LOADING`。
-   - **`CART_APP_LOADING`**：基于预检阶段钉住的同一 `load_id`，非阻塞调用 `loader.poll_load_body()`：
-     - `CART_LOAD_PENDING`：立即返回 `{ waiting_load = true, needs_more = false }`，绝不阻塞主循环或空转 CPU；后台 I/O Worker 完成后通过 `sys.wake_host_fn()` 唤醒宿主。
-     - `CART_LOAD_READY`：调用 `runner.load(image, len)`，若成功则递增 `app_gen++` 并转入 `CART_APP_STARTING`（同步置 `needs_more = true`）；若失败则 `release_load` 并按当前模式处理加载失败。
-     - `CART_LOAD_ERROR`：释放加载态。整机模式尝试加载兜底应用（`fallback_app_id`），若失败的就是兜底应用则转入 `CART_STOP_FALLBACK_FAILED`。单应用模式报告 `CART_STOP_LOAD_FAILED`。
-   - **`CART_APP_STARTING` / `CART_APP_STARTING_SLICE`**：
-     - 首次进入 `STARTING` 时，宿主直接从自有 `active_launch_args` 缓冲合成 `CART_EV_APP_START`（绝不占 FIFO 队列），记下 `event_start_us = now_us()` 并调用 `runner.step(..., &start_ev, insn_budget, deadline_us)`；
-     - 若返回 `BUDGET_HIT`，转入 `STARTING_SLICE` 并检查事件超时；下一拍传 `ev = NULL` 续跑；
-     - 仅当返回 `WAITING` 时才转入 `CART_APP_RUNNING`。
-   - **`CART_APP_RUNNING_SLICE`**：
-     - 传 `ev = NULL` 续跑被预算打断的事件。即使预检已通过，也等本事件返回 `WAITING` 后再进入切换。超时或故障按恢复策略处理。
-   - **`CART_APP_RUNNING`**：
-     - 首先检查是否有已通过预检的 `pending_switch`：若有，在安全点转入 `PAUSING`。
-     - 其次检查专用的单槽 `pending_launch_fail`：若上次由本卡带发起的异步预检失败，直接合成 `CART_EV_LAUNCH_FAILED`（携带精确 64 字节 `cart_launch_fail_payload_t`）交付给仍在运行的调用方，**即使通用 FIFO 队列已满也绝不丢失失败诊断**。
-     - 再次优先派发 **预留异步槽中 `READY` 的完成事件**（或与普通 FIFO 队列公平轮询，但即使 FIFO 满载也保证已受理异步完成必定送达）；
-     - 否则从通用 FIFO 队列弹出队首事件并执行 `runner.step(..., &ev, insn_budget, deadline_us)`。
-2. **退出与故障按宿主策略处理。** 在启动或运行中，若 Runner 返回 `CART_STEP_EXITED`、`CART_STEP_FAULT` 或宿主判定事件超时时，内核结束本次运行，清理旧应用资源并按 `cart_host_mode_t` 决策。已退出或故障的应用不再接收 `PAUSE`。整机模式下正常退出切向 `home_app_id`（失败再退回 `fallback_app_id`），故障直接切向 `fallback_app_id`；单应用模式通过 `cart_pump_result_t.stop_reason` 报告准确原因并交由进程入口退出。
-3. **`needs_more` 精确判定**：
-   - 预检有结果、存在 `pending_launch_fail`、切换已提交、切片可续跑、异步槽 `READY` 或 FIFO 队列非空时置 `true`。仅等待预检 I/O 不触发空转，也不能阻止旧应用处理就绪事件。处于 `CART_APP_LOADING` 等待镜像正文 I/O 时返回 `needs_more = false`、`waiting_load = true`。
+1. `STARTING_SLICE` 和 `RUNNING_SLICE` 中的未完成事件先按 §4.2 续跑，传 `ev = NULL`。`START` 只派发一次，直至 `WAITING` 才进入 `RUNNING`。进入 `PAUSING` 前若旧应用退出、故障或超时，撤销候选和已通过预检的待切换目标，再按退出策略处理（§5.2）。
+2. 就绪边界先处理 `pending_switch`。有前台时进入 `PAUSING`，无前台时直接 `LOADING`。`PAUSE` 完成、退出、故障或超限均卸载旧应用并继续原切换。正文加载成功后分配新的非零 `app_gen`，再派发 `START`。
+3. 其次派发 `pending_launch_fail`。受理请求时深拷贝 ID 与参数。宿主直接发起的请求由入口读取 `cart_host_last_preflight_diag`，不向无关 APP 派发失败。已有候选、待切换、正在暂停或加载、失败通知尚未派发时，新的普通请求同步返回 `CART_ERR_BUSY`。失败槽保存发起代际及诊断快照，派发时先复制到该代际的事件再腾空槽。原代际已结束则直接丢弃。单应用模式在首次启动后优先返回 `CART_ERR_DENIED`。
+4. 普通派发在 FIFO 队首与 `READY` 之间轮转。双方都有任务时选择与上次实际派发相反的一方，初始同到先取 FIFO。仅一方有任务就取该方。每次选中完成槽后从下一槽开始循环扫描。持续竞争时每两次普通派发各至少一次，一个持续就绪的槽最多等 `2 × async_table_cap` 次普通派发。续跑、生命周期和等待 I/O 不算普通派发。
+5. `needs_more` 只反映可立即推进的工作，包括可续跑切片、待派发通知和可推进的生命周期转换。仅等待预检或正文 I/O 时返回 `waiting_load = true, needs_more = false`，由加载器唤醒。加载期间保留的系统事件须等 `START` 完成，不能触发空转。停止后只返回 `stop_reason`。
 
 ### 4.2 双预算时间约束与端到端回落时限（SLA）
 
@@ -320,10 +313,16 @@ IDLE 或 RUNNING  ── 请求启动 ──▶ PREFLIGHT
 
 | 参数 | 含义 | 推荐默认值 | 约束对象 |
 |---|---|---|---|
-| `max_time_us`（`pump` 入参） | 单拍墙钟上限，换算为单调时钟 `deadline_us` 传给 `runner.step()` | `4000 us`（4 ms） | 可中断 Runner（RV32IM VM / Mock Runner）每若干条指令及每次 Host 调用前后检查 `now_us() >= deadline_us`，超时即返回 `BUDGET_HIT` |
-| `event_wall_timeout_ms` | **单事件墙钟上限**：从某事件首次派发到返回 `WAITING` 的墙钟跨度 | `300 ms` | 无论宿主以 60 Hz（16 ms）还是 30 Hz（33 ms）泵送，墙钟满 `300 ms` 立即判定故障强杀 |
-| `event_exec_timeout_ms` | **可选累计执行时间上限**（CPU 时间） | `100 ms`（`0` 禁用） | 与 `event_wall_timeout_ms` 取先触发者，防止高帧率轮询下持续吃满 CPU |
+| `max_time_us`（`pump` 入参） | 单拍墙钟上限，换算为单调时钟 `deadline_us` 传给 `runner.step()` | `4000 us`（4 ms） | 可中断 Runner（RV32IM VM / Mock Runner）每若干条指令及每次 Host 调用前后检查 `now_us() >= deadline_us`，到期即返回 `BUDGET_HIT`（截止时间为 0 时跳过） |
+| `event_wall_timeout_ms` | **单事件墙钟上限**：从某事件首次派发到返回 `WAITING` 的墙钟跨度 | `300 ms` | 计入拍间等待，到期后最晚在下次调度检查时判故障 |
+| `event_exec_timeout_ms` | 累计 `step` 内经过的时间，排除拍间等待 | `100 ms`（`0` 禁用） | 与 `event_wall_timeout_ms` 取先触发者，防止高帧率轮询下持续吃满 CPU |
 | `pause_wall_timeout_ms` / `pause_budget_insns` | 切卡带前 `CART_EV_APP_PAUSE` 的墙钟与指令双上限 | `30 ms` / `20000` 条 | 防止旧卡带在保存状态阶段拖慢切应用或故障恢复 |
+
+**截止时间与优先级**
+
+- 全部时间使用单调 `uint64_t` 微秒。先扩宽再乘 1000，加法饱和。单拍从进入 pump 起算，事件从首次派发起算，续跑不重置。零时间限制只禁用该项。每次调用前取单拍截止、事件墙钟截止、`now + 剩余执行时间` 中最早的**非零**值，全禁用才传 0。
+- 调用前与每次返回后都检查，返回时先累加 `after - before`。事件墙钟或累计执行时间达到上限（`>=`）优先于 `WAITING`、`EXITED` 和 `BUDGET_HIT`，按故障处理。单拍耗尽只限制本拍继续执行。调用前已到单拍截止时不启动新切片，返回 `BUDGET_HIT` 时保留原事件，未触及事件上限的 `WAITING` 正常完成。以 300 ms 上限为例，299 ms 进入、301 ms 返回 `WAITING` 仍故障。288 ms 让出、304 ms 才调度时禁止再调用 `step`。
+- `PAUSE` 使用独立的墙钟和总指令预算，替代普通事件的墙钟与累计执行限制。单拍时间为 0 仍执行暂停时限。每次最多授予 `min(insn_budget, remaining_pause_insns)`，可中断执行器返回 `BUDGET_HIT` 时保守扣除整次授权量，即使因时间让出也不补回。总量为 0 直接卸载。原生回调仍须主动让出。
 
 - **整机模式端到端故障回落 SLA 拆分（目标 `< 500 ms`）**：
   - 故障触发最坏耗时：`event_wall_timeout_ms (300 ms)` + 单次宿主调度间隔（`≤ 16 ms`）；
@@ -334,15 +333,21 @@ IDLE 或 RUNNING  ── 请求启动 ──▶ PREFLIGHT
 
 ### 4.3 异步并发模型：预留完成槽 + 原子所有权移交（解决 TOCTOU 与满队丢包）
 
-内核维护一张独立于通用 FIFO 事件队列的 **异步请求/完成表（`async_table_cap`，默认 16~32 槽）**，彻底消除两类竞态：
+内核维护一张独立于通用 FIFO 事件队列的 **异步请求/完成表（`async_table_cap`，默认 16 槽）**。
 
 #### 1. 预留槽机制（保证已受理请求必有终态）
 - Guest 调用 `svc_start(svc_id, op, req) -> out_req_id` 时，宿主**先**在异步表中抢占一个 `FREE` 槽（记录 `req_id`、`app_gen`、`source_svc_id`、`state = INFLIGHT`）。若无空槽，**同步返回 `CART_ERR_BUSY`**，绝不调用 `service->call_async`。
 - 若 `service->call_async` 同步返回错误，宿主立刻释放该槽位；调用方约定不再触发 `cart_complete_async`。
-- Worker 完成时调用 `cart_complete_async()` 直接写入对应的预留槽（`state = READY`），**完全不经过通用 FIFO 事件队列**，因此哪怕普通事件队列已被按键填满，已受理请求也 100% 送达。
+- Worker 完成时调用 `cart_complete_async()` 直接写入对应的预留槽（`state = READY`），**完全不经过通用 FIFO 事件队列**，因此即使 FIFO 已满，仍活跃代际也能按 §4.1 收到终态。
 - 若存在 Bug 的 Worker 对同一 `(app_gen, req_id)` 重复调用 `cart_complete_async`，第二次因槽位不再是 `INFLIGHT` 直接被拒绝返回 `CART_ERR_STALE`，确保每个已受理请求在同一代际内**恰好交付一次终态**。
 
-#### 2. 资源所有权移交与原子句柄绑定（根除旧渲染缓冲占用新卡带句柄）
+#### 2. 输入在投递前取得独立所有权
+
+`req` 只借用到 `call_async` 返回。主线程须先复制或解码请求中用到的数据，再校验句柄，为每个输入取得模块引用或不可变快照，最后入队。Worker 不得持有 Guest 指针，也不通过旧 ID 查询句柄表。共享文档的读写由模块串行化，布局参数按请求快照保存。
+
+同步失败撤销全部副本和引用，不产生完成通知。关书或卸载立即让句柄失效，其析构只放掉句柄自己的引用。取消排队任务释放其输入，执行中的任务协作停止，在最后一次读取后释放引用。若仅关书且原代际仍活跃，已受理的取消请求也须完成一次，返回 `CART_ERR_STALE` 终态并归还输出。最后一个持有者负责回收底层对象。主循环不等待 Worker。旧任务仍占用模块预算，不能因异步槽已回收而重复分配。停机顺序见 §5.4。
+
+#### 3. 资源所有权移交与原子句柄绑定（根除旧渲染缓冲占用新卡带句柄）
 - **铁律**：后台 Worker 线程**严禁**直接调用 `cart_handle_create(..., CART_SCOPE_APP, ...)`；`CART_SCOPE_APP` 句柄仅允许在宿主主循环线程创建。
 - Worker 渲染完成（例如 `ibreader` 产出像素缓冲 `cart_surface_desc_t`）后，填写 `cart_async_resource_t { type_id, ptr, dtor, dtor_ctx }`，通过 `cart_complete_async(...)` 将 `ptr` 的所有权**无条件移交给宿主**：
 
@@ -354,7 +359,7 @@ IDLE 或 RUNNING  ── 请求启动 ──▶ PREFLIGHT
 | 已入 `READY` 槽，但主循环交付前发生了切卡带 | 宿主卸载旧卡带时遍历异步表，提取未物化资源并在锁外调用 `dtor` 后回收槽位 | **1 次** |
 | 主循环物化时句柄表已满 | 立即调用 `dtor`，以 `CART_ERR_NOMEM`、`ev.handle = INVALID` 交付终态 | **1 次** |
 
-每条路径都严格保证资源释放**恰好一次**、无锁反转、无 TOCTOU 竞态。
+每条路径只归还一次移交的引用。析构回调须能在完成线程或主线程执行，且不得阻塞主循环。
 
 ### 4.4 事件队列合并规则与跨线程代际过滤
 
@@ -363,7 +368,7 @@ IDLE 或 RUNNING  ── 请求启动 ──▶ PREFLIGHT
   因此音频服务（`source_svc_id = 2, key = 1`）与传感器服务（`source_svc_id = 3, key = 1`）永远不会互相覆盖；当 `coalesce_key == 0` 时严格 FIFO，永不合并。
 - **跨线程通知归属区分（`target_app_gen`）**：
   - `target_app_gen == CART_APP_GEN_SYSTEM (0)`：系统级通知（如音频切歌、低电量），跨卡带切换保留，并在新卡带完成 `CART_EV_APP_START` 之后投递；
-  - `target_app_gen != 0`：应用专属跨线程通知，若投递时 `target_app_gen != current_app_gen`，`cart_post_event` 立即丢弃并返回 `CART_ERR_STALE`；切换卸载旧卡带时，队列中所有非 0 的旧应用事件一并清空。
+  - `target_app_gen != 0`：应用专属跨线程通知，若投递时 没有活跃代际或 `target_app_gen != current_app_gen`，`cart_post_event` 立即丢弃并返回 `CART_ERR_STALE`；切换卸载旧卡带时，队列中所有非 0 的旧应用事件一并清空。
 
 ### 4.5 固定核心原语、启动参数所有权与大载荷读取约定
 
@@ -390,71 +395,58 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 
 ### 5.1 ESP32 共享模型与资源预算
 
-在资源受限 MCU（以 ESP32-S31 `470` 为例）上，CartOS 通过「单前台槽位 + 后台常驻服务」实现极致共享：
+**单前台只限制应用执行实例数。** 固件、后台服务、当前显示页、正在生成的下一页和上个应用尚未结束的任务会同时占用内存。按实际分配、存放位置和生命周期分账，不能只看 `ram_bytes`。
 
-- **Flash 共享**：`cart_host`、`RV32IM 解释器 (~10–15 KB)`、`LVGL + ui_lvgl`、`mod_audio`、以及板卡所需领域引擎（如 `ibreader + libikb`）在固件中**仅保留一份**；私有库随卡带存放。只有选择过渡模块的固件才链接原生 `libweread`。
-- **RAM 零叠加**：同一时刻仅运行 1 个前台卡带，复用同一块固定沙箱内存：
+| 归属 | 放置建议 | 生命周期与约束 |
+|---|---|---|
+| 固件、原生服务、原生 APP 的代码与只读资源 | Flash，按链接映射核对 | 链接一份共享引擎。所有静态链接 APP 的可写全局量都可能常驻，避免为每款 APP 在 BSS 中放大数组 |
+| ESP-IDF、FreeRTOS、板级驱动 | 内部 SRAM 优先留给受限分配、任务栈、热数据和需片内的 DMA 缓冲 | 单列静态段及动态占用，驱动帧缓冲可按板级能力放 PSRAM。内部 RAM 和 PSRAM 分别看余量与最大连续块 |
+| Core | 启动时定容，热状态优先片内，表可由产品分配到 PSRAM | 表、配置与预检缓冲常驻，派发、切换和诊断不临时扩表。服务描述符由注册方持有到 destroy 返回 |
+| 前台 APP | 单个可复用工作区，较大数据优先 PSRAM | Phase 0 Native 按启动申请、卸载归还，栈与宿主调用线程共享，无 VM 强制隔离。Phase 1 才有 Guest 可写槽和非 XIP 镜像槽，换代清零可写区。解释器状态另计 |
+| 系统服务 | 按需分配，限制模块池容量 | 字体、书籍、页面和网络缓冲优先 PSRAM。UI 根随前台销毁，音频与设备状态可跨应用。任务副本和未归还引用也计入池上限 |
 
-| 内存区域（ESP32-S31 `470` 参考估算） | 归属与生命周期 | 预估占用 | 说明 |
-|---|---|---|---|
-| **VM 前台卡带沙箱（PSRAM）** | 单槽复用，切卡带 `memset(0)` | `128 – 256 KiB` | 仅放状态机、局部栈与小数据；大对象严禁入沙箱 |
-| **Host Core（句柄表 + 异步表 + 事件队列）** | 宿主常驻（Internal RAM / PSRAM） | `< 20 KB` | 256 句柄槽 + 16~32 异步槽 + 64 槽事件队列（每槽 92 B） |
-| **活跃引擎池（如 `ibreader`）** | `CART_SCOPE_APP`，切离自动释放 | 按当前任务动态分配 | 例：680×1212 `I4` 单页 `~402 KB`；`I1` 约 `~101 KB` |
-| **UI 控件树与帧缓冲** | 宿主常驻，切卡带仅清根画布 | 依板卡分辨率而定 | 统一管理局部脏区与显示驱动策略 |
-| **后台共享服务（如 `mod_audio`）** | `CART_SCOPE_SYSTEM`，切卡带存活 | `~32 – 64 KB` | 仅在后台播音激活时分配解码与 DMA 缓冲 |
+#### Core 常驻预算
+
+以下是 RV32 ILP32 的**容量模型**。公开结构尺寸由 [编译期回归](../tests/test_contracts.c) 检查，内部槽位按规划字段估算，待 M1 用实际结构和 HAL 分配统计替换。目标为默认配置下 Core 自有 RAM 不超过 20 KiB，独立统计堆分配器开销、平台、任务栈、执行器和服务。
+
+| 项目 | 依据 | 字节 |
+|---|---|---:|
+| 句柄表 | 256 × 20，含对象、析构函数和上下文指针、代际等 | 5,120 |
+| FIFO | 64 × `sizeof(cart_event_t)`，含行内载荷 | 5,888 |
+| 异步表 | 16 × 96，含 64 B 载荷和 16 B 资源描述符 | 1,536 |
+| 服务表 | 32 个借用指针 | 128 |
+| 预检 | 单候选复用一个 `cart_manifest_t`，禁止在 pump 栈上创建副本 | 880 |
+| 控制状态预留 | 配置、计数器、启动参数、诊断、续跑和当前事件等，待验证 | 2,048 |
+| **合计** | **15.23 KiB**，不含句柄指向的对象 | **15,600** |
+
+若小内存产品把句柄、FIFO 和异步槽改为 64、16、8，同一模型约 6.42 KiB。先采集峰值槽数和拒绝次数，再调整 Profile。缩减队列仍须满足生命周期独立派发和异步终态保证。
+
+#### 470 阅读器的翻页峰值
+
+- 按逻辑正文区 680 × 1212、紧密行距计算，I1 每行 85 B，单页 103,020 B（100.6 KiB）。I4 每行 340 B，单页 412,080 B（402.4 KiB）。旧页未读完时生成新页，两张 I4 共 804.8 KiB。实分配以 `stride × height` 加对齐、描述符等为准。
+- 以参考固件 [EPDiy 的帧缓冲分配](https://github.com/PseudoPower/eink-firmware/blob/65bbac3b50d2d86e6af5a1ef86ad00614bf61649/components/eink_bsp/drivers/display/epdiy/highlevel.c#L32-L52) 为例，[物理面板](https://github.com/PseudoPower/eink-firmware/blob/65bbac3b50d2d86e6af5a1ef86ad00614bf61649/components/eink_bsp/drivers/display/epdiy/displays.c#L78-L81) 1216 × 684，两个 4 bpp 帧和一份 8 bpp 差分共 `1216 × 684 × 2 = 1,663,488 B`（1.59 MiB PSRAM）。这笔常驻成本属于驱动。与阅读页独立分配时相加，复用同一块的只算一次。
+- 在上述驱动、两张独立 I4 和默认 Core 下，三项小计约 **2.39 MiB**。Phase 1 再放入 §3.6 示例的 256 KiB 可写槽（含协程栈）与 128 KiB 复制镜像，合计约 **2.76 MiB**。XIP 省去镜像副本。这里没有计入其他系统开销、原生 APP 状态、LVGL 绘制区、字体、书籍解析、音频、Wi-Fi/TLS 等，不能当作整机实测值。
+
+#### 先约束峰值，再按实测优化
+
+1. 470 首版计划最多两个整页 Surface、一个在途渲染。旧代际任务和显示仍持有的页也占配额。池满时丢弃预取意图、返回 `CART_ERR_BUSY` 或延后渲染，保留当前页，禁止额外分配第三页。优先局部绘制，避免整页 L8（804.8 KiB）或 ARGB8888（3.14 MiB）中转。
+2. 在宿主装配时为内置恢复路径保留可用空间。若启用 VM，按可同时容纳的可写区和只读镜像配置上限，能预留时一次预留并复用。预检通过仍须处理实际分配失败。切换前失败保留前台，卸载后失败走加载回落。下载和解包走有界分块（§6.4）。
+3. M1 记录 Core 分配和各表高水位。M4 分别记录启动、建核、装服务、桌面、开书、翻页、后台音频、切换后静置时的两类堆和栈峰值。比较同一预热状态，保留旧任务未结束时的瞬时峰值。验收步骤见 [Phase 0 计划](phase0-plan.md)。
 
 ### 5.2 延迟安全切卡带完整时序
 
-```text
-卡带调用 launch_app("weread", args, args_len)
-   或宿主调用 cart_host_request_switch(host, "weread", args, args_len)
-   │
-   └─> 1. 立即校验长度 (app_id < 32, args_len <= 64)，超限返回 CART_ERR_OVERFLOW
-       2. 已有候选请求或已提交的普通切换时，返回 CART_ERR_BUSY
-       3. 深拷贝 app_id 与 args 到候选请求，返回 CART_OK，当前 step 正常返回
+一次成功的 `begin_inspect` 建立一次释放义务。下表每行向下一行**移动**同一个 `load_id`，移动后立即清空来源。旧前台 A 的 `active` 和候选 B 是两个不同 ID。`begin_inspect` 同步失败由加载器自行清理，宿主只报告错误，不调用 `release_load`。
 
-   [PREFLIGHT: 保留当前前台，按 §3.6 检查目标]
-   1. 分配唯一 load_id，调用 loader.begin_inspect(app_id, load_id) 非阻塞读取静态描述符或
-      镜像头 + Manifest，同时由加载器钉住打开的文件引用或版本指纹。
-   2. loader.poll_inspect 返回 READY 后，主循环调用 cart_host_check_manifest() 校验
-      ABI、执行架构、ram_bytes/image_bytes 及目标应用有权使用的精确主版本服务。
-      - 不通过时调用 loader.release_load(load_id, NULL) 释放候选资源，并经专用单槽
-        向仍在运行的请求方合成 CART_EV_LAUNCH_FAILED（不发 PAUSE，不变更 app_gen，
-        不清理 UI、句柄、异步请求或事件队列）。
-   3. 预检通过后将同一 load_id 连同候选参数提交为 pending_switch。
+| 唯一持有者 | 成功推进 | 失败、取消或停机 |
+|---|---|---|
+| `candidate_pf` | `poll_inspect` 用宿主的复用缓冲读清单，通过 §3.6 后移入 `pending_switch` | 未通过则 `release_load(id, NULL)`。仍有前台时保留其 UI、句柄和代际，按 §4.1 报告失败 |
+| `pending_switch` | 等原事件完成，必要时驱动 `PAUSE`。卸载 A 后移入 `loading` | **进入 PAUSE 前** A 退出或故障，以及任何时刻停机，均 `release_load(id, NULL)`，禁止开始 B 正文 |
+| `loading` | 只调用一次 `begin_load_body`，轮询并核对同一文件或版本指纹和正文。`READY` 后借到 `buf`，`runner.load` 成功移入 `active` | 正文尚未交付时传 `NULL` 释放。已借到缓冲后即使 `runner.load` 失败也要原样传 `buf` 释放。失败的 Runner 自行回滚 |
+| `active` | 新代际先完成 `START(args)`，之后处理常规事件 | 退出、故障、切换或停机时，先 `runner.unload` 再 `release_load(id, buf)` |
 
-后续 cart_host_pump() 按状态机分拍安全推进：
+卸载时**先在锁内关闭旧代际的投递与完成**，再锁外通知各模块 `on_app_unload`。撤销不再需要的候选或待切换目标，保留已进入暂停的正常切换目标。清除旧失败通知和续跑状态，摘下旧异步槽并在锁外释放未交付结果，回收 APP 句柄，卸载 Runner 并归还旧镜像，过滤旧代际 FIFO，保留系统通知。加载器取消操作不阻塞 pump，后台自行释放迟到结果，不保存轮询输出指针，在旧 I/O 结束前不得复用 ID。
 
-   [Phase A: PAUSING]
-   1. 若存在运行中的旧卡带，进入 CART_APP_PAUSING：
-      - 合成 CART_EV_APP_PAUSE，在 pause_budget_insns 与 pause_wall_timeout_ms
-        双重有界约束内执行；完成后（或超限/故障后）进入清理。
-   2. 清理旧卡带（串行执行于宿主主循环线程）：
-      a. 依次调用已注册 L2 服务的 on_app_unload(ctx, host, old_app_gen)：
-         - ui_lvgl      清空当前页面控件树根节点
-         - mod_ibreader 取消 old_app_gen 的在途预载任务
-      b. 扫描异步完成表：回收全部 old_app_gen 槽位，对已 READY 但未交付的资源
-         在宿主锁外调用 dtor 恰好一次（在途旧 Worker 后续回调会因找不到槽位而自行释放）。
-      c. 遍历 Handle Table，强制析构全部 CART_SCOPE_APP 句柄（兜底零泄漏）。
-      d. 调用 runner.unload() 清空并重置前台沙箱内存；清除所有旧切片续跑状态与旧 launch_fail 槽。
-      e. 停止接收旧代际通知，清理 FIFO 中的旧应用事件。加载期间只保留系统通知。
-      f. 将 pending_switch 的 app_id / args / load_id 移交为 active_launch。
-
-   [Phase B: LOADING（基于同一钉住 load_id 的非阻塞正文加载）]
-   3. 对已通过预检的同一 load_id 调用 loader.begin_load_body(load_id)，进入 CART_APP_LOADING。
-   4. 每拍通过 loader.poll_load_body() 探测就绪并核验正文与 Stage 1 指纹/CRC32 一致；未就绪立即让出主循环。
-   5. 就绪后调用 runner.load(image, len)，成功后递增一次 app_gen，转入 CART_APP_STARTING。
-      - 加载、一致指纹校验或 runner.load 失败时释放 load_id，按 §4.1 和 §5.4 的模式规则处理。
-
-   [Phase C: STARTING -> RUNNING]
-   6. 在 CART_APP_STARTING / STARTING_SLICE 驱动合成的 CART_EV_APP_START（携深拷贝的
-      launch_args）直至返回 CART_STEP_WAITING；期间不消费 FIFO 保留事件。
-   7. 进入 CART_APP_RUNNING，开始正常派发保留的系统通知、新异步完成与后续交互事件。
-```
-
-**受理和启动成功是两个时间点。** 异步预检失败时，宿主经 `CART_EV_LAUNCH_FAILED`（及 `cart_host_last_preflight_diag()`）向仍在运行的请求方报告结构化失败项，Launcher 据此展示具体原因；宿主直接发起的请求由入口查询诊断；单应用模式失败时返回 `CART_STOP_PREFLIGHT_FAILED` 并以非零状态退出。
-
-v0.3 的两段式 `cart_app_loader_t`（`begin_inspect`/`poll_inspect` → `begin_load_body`/`poll_load_body` → `release_load`）通过同一个 `load_id` 钉住文件句柄或版本指纹，既避免了 PREFLIGHT 与 LOADING 双次打开 SD 卡文件，也消除了清单与正文之间的 TOCTOU；若提交后文件被替换或拔卡，Stage 2 校验失败并按加载失败规则安全回落。
+**整机模式**下，正常退出走 `home_app_id`，故障或超时直接走 `fallback_app_id`。冷启动或卸载后加载失败也走 fallback，兜底本身失败或故障即 `CART_STOP_FALLBACK_FAILED`。这些启动都要重新预检。已进入 `PAUSE` 按 §4.1 继续原目标。停机优先于所有路径，取消所有非活跃和活跃加载，不再启动新应用。单应用模式按 §5.4 报告原因。
 
 ### 5.3 典型场景走查（以首个参考产品为例）
 
@@ -491,11 +483,13 @@ v0.3 的两段式 `cart_app_loader_t`（`begin_inspect`/`poll_inspect` → `begi
 | 卸载后加载失败或应用故障 | 回到内置桌面。内置桌面也失败时停止重试，由宿主显示恢复界面 | 报告失败原因，清理后以非零状态退出，不尝试回到桌面 |
 | 关闭宿主窗口 | 结束整个宿主进程，不触发回桌面 | 等同于用户退出应用，正常结束进程 |
 
-两种模式在结束进程前都要停止接收新工作，卸载前台应用，停止后台服务并等待相关 Worker 退出，再销毁宿主和平台资源。`CART_SCOPE_SYSTEM` 只跨越同一宿主内的应用切换，不能跨进程退出存活。
+`CART_SCOPE_SYSTEM` 只跨越同一宿主内的应用切换，不能跨进程退出存活。
 
 **单应用模式可直接打包发行。** 例如，macOS 的 `WeRead.app` 将原生宿主放入 `Contents/MacOS/`，将 `weread.cart`、字体等资源放入 `Contents/Resources/`，双击时按单应用模式启动。Linux 可将同一份卡带与本机编译的 `cartos-host` 一起分发。
 
-**两段式安全停机与模式退出策略（v0.3 已在接口层落地）**：[`core/include/cart_host.h`](../core/include/cart_host.h) 通过 `cart_host_mode_t`（`LAUNCHER` / `SINGLE_APP`）、`home_app_id` 与 `fallback_app_id` 分离，以及 `cart_pump_result_t.stop_reason`（`cart_stop_reason_t`），让宿主明确区分正常退出（`CART_STOP_APP_EXITED`）、预检失败、加载失败、运行故障和兜底失败。进程退出时遵循两段式停机：`cart_host_shutdown(host)` 先卸载前台卡带并拦截新工作 → 产品宿主停止并 join 所有 L2 后台 Worker 线程 → `cart_host_destroy(host)` 释放 `CART_SCOPE_SYSTEM` 句柄与内核内存，彻底杜绝多线程停机 UAF。上述策略属于宿主接口，卡带侧继续使用同一 ABI。
+单应用模式按实际结果返回 `CART_STOP_APP_EXITED`、`CART_STOP_PREFLIGHT_FAILED`、`CART_STOP_LOAD_FAILED` 或 `CART_STOP_APP_FAULT`。整机模式按 §5.2 决定恢复路径。
+
+**安全停机**分为内核停止受理和最终销毁两步。主线程在两拍之间调用 `cart_host_shutdown`，先封闭新请求并按 §5.2 清理。宿主仍存活，迟到的完成只能归还资源。产品停止并 join 所有生产者，包括加载器、服务 Worker、UI 和显示回调，确认最后一次读和锁外析构结束。最后 `cart_host_destroy` 回收 SYSTEM 句柄和内核内存。模块上下文与 HAL 保留到 destroy 返回。
 
 ---
 
@@ -510,11 +504,19 @@ v0.3 的两段式 `cart_app_loader_t`（`begin_inspect`/`poll_inspect` → `begi
 - **同步操作（`call_sync`）**：
   - `UI_OP_APPLY_BATCH`：单次调用提交一串紧凑指令：`CREATE(node_id, kind, parent_id)`、`SET_PROP(node_id, prop_id, val)`、`REMOVE(node_id)`、`MOVE(...)`、`COMMIT(refresh_hint)`。
   - `UI_OP_GET_METRICS`：查询逻辑画布宽高、DPI、显示能力标志（单色/灰阶/彩色、触控/实体键、前光、震动马达）。
-- **首批最小原语集（12 个高语义控件）**：
+- **首批最小原语集（12 个基础控件与虚拟化列表）**：
   - 容器与结构：`Screen`、`TopBar`、`Column`、`Row`、`BottomSheet`、`ModalCard`
   - 交互与展示：`Text`、`RowBtn`、`SwitchRow`、`PillGroup`、`Image(blob_or_surface_handle)`、`Canvas(surface_handle)`
   - 虚拟化列表：`ListView(item_count, page_size)` —— **严禁一次性创建数百上千个节点**；宿主按当前可见窗口向卡带发 `CART_EV_UI(LIST_REQUEST_RANGE, start, count)` 按需填充可见项。
 - **回投事件（`CART_EV_UI`，`target_app_gen = current_app_gen`）**：`CLICK`、`LONG_PRESS`、`TOGGLE_CHANGED`、`PILL_SELECTED`、`SWIPE_PAGE(dir)`、`SHEET_DISMISSED`、`LIST_REQUEST_RANGE`。
+
+#### Canvas 的原始像素契约
+
+`cart_surface_desc_t` 的 `pixels` 指向首行首个像素字节，前面没有可供消费者读取的调色板。宽高必须为正，`stride` 按字节计，至少 `ceil(width × bpp / 8)`，`pixel_bytes` 至少 `stride × height`。以足够宽的类型校验再取行。I1 从最高位开始，0 黑、1 白。I4 偶数 x 在高半字节，0 黑、15 白。每行只画 width 个像素，忽略尾部未用位和填充字节。
+
+470 采用专用直绘路径，按行读取原始像素，必要时在目标绘制区转换。标准 LVGL 索引图像要求 I1/I4 前置 8/64 B 调色板，禁止把裸 `pixels` 直接赋给 `lv_image_dsc_t.data` 或向前倒推指针。若另选标准后端，须在分配时明确提供带头存储和基址，核对 `LV_BIN_DECODER_RAM_LOAD`，不得将整页展开为 ARGB8888。
+
+UI 在主线程校验句柄和布局后，绑定前 `retain(surface)`。替换或卸载时先解绑并清缓存，在所有绘制、异步显示或 DMA 读完该对象后 `release(surface)`。两回调共同保护描述符和像素，只有静态常量可同时为空。这里的零拷贝指引擎到 Canvas 共享同一页，驱动刷新缓冲独立计费。
 
 ### 6.2 `audio` (v1) — 后台共享音频服务（通用系统级服务）
 
@@ -531,7 +533,7 @@ v0.3 的两段式 `cart_app_loader_t`（`begin_inspect`/`poll_inspect` → `begi
   1. `mod_ibreader` 后台 Worker 渲染出像素缓冲与 `cart_surface_desc_t`，**不调用 `cart_handle_create`**；
   2. Worker 将 `{ CART_TYPE_SURFACE, surface_ptr, surface_dtor, pool_ctx }` 作为 `cart_async_resource_t` 传入 `cart_complete_async(host, app_gen, req_id, CART_OK, meta, meta_len, &res)`；
   3. 宿主主循环核对 `app_gen` 后原子创建 `CART_SCOPE_APP` 句柄并在 `CART_EV_ASYNC_DONE.handle` 交付卡带（若已切卡带则自动调用 `surface_dtor` 恰好一次，绝不记到新卡带名下）；
-  4. 卡带发 `SET_PROP(canvas, PROP_SURFACE, ev.handle)` 零拷贝上屏，翻页后 `handle_drop(old_surface)` 归还旧页显存。
+  4. 卡带发 `SET_PROP(canvas, PROP_SURFACE, ev.handle)` 零拷贝上屏，翻页后 `handle_drop(old_surface)` 放弃 APP 引用，最后一次显示读取结束后才可复用旧页。
 
 ### 6.4 WeRead 与 libweread 的方案 C
 
@@ -548,11 +550,19 @@ v0.3 的两段式 `cart_app_loader_t`（`begin_inspect`/`poll_inspect` → `begi
 #### 从下载一章到显示一页
 
 1. **同步业务流低成本迁入异步卡带**：提取 `libweread` 中可移植的协议与业务代码，沿用 `wr_hal_t` 的职责分离方式。由于现有 `libweread`（扫码长轮询、两段式书架拉取、回读确认同步）采用同步阻塞回调风格，Guest 侧不必把数千行已验收代码全部手写成回调状态机——推荐在 `sdk/` 提供极薄的 **Guest 内部协同协程**（RV32IM 下保存 `sp/ra/s0-s11` 约百行代码，给网络协程划 8–16 KiB 副栈），将 `wr_hal_t.http_request` 包装为 `co_await_async(svc_start(HTTP))` 并 `yield` 回 Guest 的 UI 主协程；对宿主而言依然是 100% 单线程非阻塞事件循环，前台翻页与弹窗零阻塞。
+
+   协程只改变等待方式。现有 `wr_chapter.c` 的 `on_dl_body` 会持续追加到 `raw_body`，调用方再读取整章。迁移要同时改写回调与下游消费者，移除整章累积，副栈计入 `ram_bytes`。
 2. **大数据流与加解密留宿主管线**：卡带决定请求参数、版本、缓存键、密钥与重试策略。HTTP 服务将响应流式写入宿主临时文件或句柄，通用 `crypto.v1`（AES-128-CBC / ZipCrypto / SHA-256）与 `archive.v1`（DEFLATE / TAR / ZIP）按句柄在宿主侧完成流式解密与解包，绝不将 2–4 MiB 章节压缩包复制进 VM 软解释器。流式 XHTML 清洗等纯文本状态机在 VM 内按 4–8 KiB 块消费并切片执行。
 3. 把 `rd_source_weread` 中的书源映射和补章决策留给 APP。宿主的通用内容源适配器接受文件或 Blob 句柄，阅读引擎负责排版并返回页面 Surface。切换时依照 §4.3 回收未交付结果。
 4. 对照当前原生实现验证登录、在线书架、离线阅读和进度同步，分别实测 `ram_bytes`（可写数据+栈+堆）与 `image_bytes`（代码与只读段）及单拍耗时，避免把整章 4 MiB 响应误算入 128–256 KiB 沙箱。
 
 迁移是否完成，以[方案 C 的验收标准](#方案-c-的验收标准)中固定固件、只替换卡带的测试为准。
+
+### 6.5 `catalog` (v1) 只读应用目录
+
+参考 Launcher 通过公开 `svc_bind("catalog", 1)` 和同步 `LIST(offset, limit)` 读取分页条目。M2 静态目录与加载器共用一份只读注册表，条目含独立的注册 ID、UTF-8 展示名、清单和入口。服务只返回允许展示的应用。按注册顺序逐项用目标 ID 做 §3.6 检查，不用 Launcher 的权限替代目标授权。
+
+响应按调用方容量与 limit 截断，返回 `next_offset`、结束标志和各项的 ID、展示名、首个阻塞诊断、可选问题数。单条都放不下时返回 `CART_ERR_OVERFLOW`。不暴露指针或整份清单。Launcher 对不可用项展示原因，实际启动仍复查。M3 的最近阅读只做固定样例跳转，历史记录和安装管理另行设计。
 
 ---
 
@@ -603,14 +613,16 @@ v0.3 的两段式 `cart_app_loader_t`（`begin_inspect`/`poll_inspect` → `begi
 > 详细分里程碑实施图纸（**Phase 0a 无头内核 → Phase 0b 桌面闭环 → Phase 0c `470` 真机闭环**）、内部数据结构、锁纪律与全部测试用例清单见 [Phase 0 实施计划](phase0-plan.md)。
 
 **交付内容**：
-- 在 `core/` 实现内核、代际句柄表、异步完成预留表、事件队列和生命周期状态机。在 `runtime/` 提供 `native_runner`、可中断 `mock_runner` 和静态应用加载器。配套离线单元测试（含 ASan/UBSan）。
-- 定义 `abi/` 首版契约（`ui.tree.v1`、`audio.v1`、`reader.v1`）及二进制编解码辅助库。
+- 在 `core/` 实现内核、代际句柄表、异步完成预留表、事件队列和生命周期状态机。在 `runtime/` 提供 `native_runner`、可中断 `mock_runner` 和静态应用加载器。配套离线单元测试，分开运行 ASan/UBSan 和 TSan。
+- 定义 `abi/` 首版契约（`ui.tree.v1`、`audio.v1`、`reader.v1`、`catalog.v1`）及二进制编解码辅助库。
 - 定义 Profile 预设和静态应用 Manifest，建立扫描、启动和绑定共用的依赖检查规则。未实现的服务用测试替身覆盖兼容性场景，产品只能注册已就绪的实现。
-- 实现 `modules/ui_lvgl`、`modules/mod_audio`、`modules/mod_ibreader` 和 `ports/posix_sdl`。补齐宿主退出与故障策略，在 macOS 和 Linux 构建支持两种运行模式的原生入口。
+- 实现 `modules/ui_lvgl`、`modules/mod_audio`、`modules/mod_ibreader`、`modules/mod_catalog` 和 `ports/posix_sdl`。补齐宿主退出与故障策略，在 macOS 和 Linux 构建支持两种运行模式的原生入口。
 - 编写最小闭环 Demo 卡带：`launcher` + `inkbook_reader` + `music`。
 - 接入首个真机板卡 `ports/esp32_470`，跑通同一套 Native 闭环。
 
-**Phase 0 必过回归验收清单（纳入 R1 评审全部 6 项用例）**：
+**Phase 0 必过回归验收清单**
+
+- [ ] 按 [Phase 0 计划](phase0-plan.md) 执行 R2 扩展项。T02/T14 验证任务输入与停机，T04/T13 验证最后一拍和零时限，T06 验证公平性，T08/T10 验证诊断与通知，T09/T11 验证镜像归属，T15–T17 验证目录、像素和内存峰值。
 - [ ] **R1-P1-1（过期异步资源零泄漏）**：在 A 渲染结束、提交结果前暂停 Worker，切到 B 后再放行 `cart_complete_async`。断言 B 无新增句柄也无完成事件，像素缓冲 `dtor` 恰好调用 1 次（同时覆盖入 `READY` 槽后未交付即切卡带、以及句柄表满两条退路）。
 - [ ] **R1-P1-2（启动必先于保留系统通知）**：队列容量设为 1，保留 1 条系统通知后切到 B；B 的 `START` 首拍返回 `BUDGET_HIT`。断言 B 严格依次收到 `CART_EV_APP_START` → `NULL` 续跑 → 原系统通知，`START` 仅出现 1 次，且期间 `needs_more` 始终准确。
 - [ ] **R1-P1-3（单拍截止时间、异步慢加载与端到端回落 SLA）**：用可控单调时钟与可中断 `mock_runner` 模拟 16 ms 泵送间隔、4 ms 单拍上限与 50 ms 异步慢加载；断言最长单拍不越界、`event_wall_timeout_ms` 准时触发故障、且在端到端 `< 500 ms` 墙钟内完成 Launcher 启动（同时测试 `fallback_app_id` 故障进入 `CART_STOP_FALLBACK_FAILED` 不死循环）。
@@ -629,7 +641,7 @@ v0.3 的两段式 `cart_app_loader_t`（`begin_inspect`/`poll_inspect` → `begi
 **交付内容**：
 - 独立起仓实现极小 RV32IM 解释器（访存越界检查、指令 Gas + `deadline_us` 双预算、`ecall` 路由与 `yield` 挂起），接入 `runtime/runners/rv32vm/`。
 - 建立 RV32IM `.cart` 构建链（C11 -> `.cart` 镜像，含镜像头、Manifest、段信息和 CRC32），将 Phase 0 的 `launcher`、`inkbook_reader`、`music` **零业务改动**编为 `.cart`（其中 `launcher.cart` 可内嵌 Flash XIP 以保障零 I/O 回落）。
-- 用可选的 `modules/mod_weread` 运行过渡版 `apps/weread`，清单显式要求 `weread.v1`。验证 `weread.cart` 与 `inkbook.cart` 共享阅读服务。
+- 用可选的 `modules/mod_weread` 运行过渡版 `apps/weread`，清单显式要求 `weread.v1`。验证 `weread.cart` 与 `inkbook.cart` 共享阅读服务。仅以小型异步请求验证 Guest 协程、栈峰值和取消机制，完整协议迁移放到 Phase 2。
 - 将 Manifest 打包进镜像，接入非阻塞预检和诊断工具。
 - 提供 PC 端增量编译 + 热推 `.cart` 工具与无头 UI 录制回放测试。
 
@@ -643,7 +655,7 @@ v0.3 的两段式 `cart_app_loader_t`（`begin_inspect`/`poll_inspect` → `begi
 #### Phase 2：通用嵌入式生态扩展与拆仓冻结
 
 **交付内容**：
-- 补齐 `http.v1`、`fs.v1`、`kv.v1`、`timer.v1`、`archive.v1` 与通用阅读内容源接口，按 §6.4 迁移 `libweread` 的私有逻辑。保留 `sensor.v1` 等可选扩展，验证后冻结 ABI `v1.0`。
+- 补齐 `http.v1`、`fs.v1`、`kv.v1`、`timer.v1`、`archive.v1`、`crypto.v1` 与基于句柄的通用阅读内容源接口，按 §6.4 迁移 `libweread` 的私有逻辑。保留 `sensor.v1` 等可选扩展，验证后冻结 ABI `v1.0`。
 - 拓展第二个非墨水屏参考端口（如 OLED/LCD 或树莓派终端）以及 Linux 侧可选 `.so` 模块加载器。
 - 将 `apps/` 拆分为独立 `cartos-apps` 仓库并发布卡带 SDK 文档。
 

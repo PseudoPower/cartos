@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 /* =========================================================================
- * CartOS Core (L3) — Minimal Public Host Interface (v0.3 Draft)
+ * CartOS Core (L3) — Minimal Public Host Interface (v0.4 Draft)
  *
  * Cartridge-style microkernel host runtime for ESP32, embedded Linux, and
  * macOS/Linux native hosts. Pure C11; completely display- and domain-agnostic.
@@ -104,7 +104,10 @@ cart_handle_t cart_handle_create(cart_host_t *host,
                                  cart_handle_dtor_fn dtor,
                                  void *dtor_ctx);
 
-/* Validates both generation and expected_type_id; returns NULL on mismatch. */
+/* Main thread only. get validates generation/type and returns a borrowed
+ * pointer (NULL on mismatch). release/eject invalidates the ID immediately
+ * and runs its dtor once outside the lock. For shared objects that dtor
+ * drops the handle's reference only. Pin inputs before dispatching work. */
 void      *cart_handle_get(cart_host_t *host,
                            cart_handle_t h,
                            uint16_t expected_type_id);
@@ -112,8 +115,8 @@ cart_err_t cart_handle_release(cart_host_t *host, cart_handle_t h);
 
 /* Zero-copy data plane shared between any rendering engine and UI backend. */
 typedef enum {
-    CART_PIX_I1       = 1, /* 1-bit monochrome (MSB first) */
-    CART_PIX_I4       = 2, /* 4-bit 16-level grayscale */
+    CART_PIX_I1       = 1, /* MSB first, 0 black, 1 white */
+    CART_PIX_I4       = 2, /* even x in high nibble, 0 black .. 15 white */
     CART_PIX_L8       = 3, /* 8-bit grayscale */
     CART_PIX_RGB565   = 4, /* 16-bit color (LCD / OLED / desktop) */
     CART_PIX_RGBA8888 = 5  /* 32-bit color with alpha (Linux / desktop) */
@@ -129,14 +132,44 @@ typedef enum {
     CART_REFRESH_FULL    = 3  /* full redraw / ghosting clear */
 } cart_refresh_hint_t;
 
-typedef struct {
+/* Immutable raw rows, no palette prefix. pixels points to row 0, with
+ * stride >= ceil(width * bpp / 8) and pixel_bytes >= stride * height.
+ * Require positive dimensions, ignore unused bits and padding on every row.
+ * A consumer that keeps the descriptor after handle_drop/eject must retain
+ * before binding and release after the last read (including async display).
+ * These thread-safe callbacks pin BOTH descriptor and pixels. Both NULL
+ * only for immutable static storage. Never pass raw I1/I4 to a decoder
+ * expecting an indexed palette at byte zero. */
+typedef struct cart_surface_desc cart_surface_desc_t;
+struct cart_surface_desc {
     uint16_t            width;
     uint16_t            height;
-    uint16_t            stride; /* row stride in bytes */
+    uint16_t            stride; /* bytes */
     cart_pixel_fmt_t    fmt;
     cart_refresh_hint_t refresh_hint;
-    const uint8_t      *pixels; /* stays in Host RAM/PSRAM; never copied to VM */
-} cart_surface_desc_t;
+    const uint8_t      *pixels;
+    size_t              pixel_bytes;
+    void (*retain)(const cart_surface_desc_t *surface);
+    void (*release)(const cart_surface_desc_t *surface);
+};
+
+/* Validate once when accepting a Surface, before retaining or drawing it. */
+static inline bool cart_surface_valid(const cart_surface_desc_t *s)
+{
+    if (!s || !s->pixels || !s->width || !s->height ||
+        ((s->retain == NULL) != (s->release == NULL))) return false;
+
+    size_t row_bytes;
+    switch (s->fmt) {
+    case CART_PIX_I1:       row_bytes = ((size_t)s->width + 7u) / 8u; break;
+    case CART_PIX_I4:       row_bytes = ((size_t)s->width + 1u) / 2u; break;
+    case CART_PIX_L8:       row_bytes = s->width; break;
+    case CART_PIX_RGB565:   row_bytes = (size_t)s->width * 2u; break;
+    case CART_PIX_RGBA8888: row_bytes = (size_t)s->width * 4u; break;
+    default: return false;
+    }
+    return s->stride >= row_bytes && s->pixel_bytes >= (size_t)s->stride * s->height;
+}
 
 /* Read-only host buffer exposed to cartridges via CART_TYPE_BLOB + blob_read(). */
 typedef struct {
@@ -167,7 +200,9 @@ typedef struct {
     uint16_t major_ver; /* exact major version required (no implicit >= matching) */
 } cart_svc_dep_t;
 
-/* Memory budgets explicitly separate writable runtime RAM from non-XIP image size. */
+/* 880 B on ILP32 and LP64. Reuse one host-owned inspect buffer, never
+ * allocate this on the pump stack. XIP/native requires image_bytes == 0,
+ * a copied image requires image_bytes > 0. */
 typedef struct {
     char           id[CART_APP_ID_MAX];
     uint16_t       abi_ver;     /* required CartOS guest ABI version (e.g. 1) */
@@ -210,6 +245,12 @@ typedef struct {
     char     app_id[CART_APP_ID_MAX];
     char     detail_name[CART_SVC_NAME_MAX];
 } cart_launch_fail_payload_t;
+
+/* Synchronous, borrowed diagnostic. Copy it to keep it. No host mutation
+ * or reentry. optional is true only for a failed optional dependency. */
+typedef void (*cart_preflight_visit_fn)(void *ctx,
+                                        const cart_preflight_diag_t *diag,
+                                        bool optional);
 
 /* Optional per-app service authorization policy shared by PREFLIGHT and svc_bind().
  * Manifest declarations NEVER grant privilege; returning false denies binding.
@@ -275,7 +316,7 @@ typedef struct {
 
 /* Thread-safe: callable from UI task, audio task, or background workers.
  * - Rejects payload_len > CART_EVENT_INLINE_MAX with CART_ERR_OVERFLOW.
- * - If ev->target_app_gen != CART_APP_GEN_SYSTEM and != current app_gen,
+ * - If ev->target_app_gen != CART_APP_GEN_SYSTEM and no matching live app_gen,
  *   drops the event and returns CART_ERR_STALE.
  * - If ev->coalesce_key != 0, overwrites any existing queued event with the
  *   exact same (type, source_svc_id, target_app_gen, coalesce_key) tuple. */
@@ -313,8 +354,11 @@ typedef struct {
 
     /* Non-blocking async dispatch: enqueue to worker and return immediately.
      * Host has already reserved an async completion slot for (app_gen, req_id).
-     * If call_async returns non-CART_OK, Host immediately releases the slot
-     * and the worker must NOT call cart_complete_async for that req_id. */
+     * req is borrowed ONLY during this call. Before enqueue, copy/decode it
+     * and retain every input on the main thread or take immutable snapshots.
+     * Workers never borrow guest memory or look up handles. Drop job refs
+     * after last use, including cancellation. On synchronous failure undo
+     * all copies/pins, never complete, and Host returns the reserved slot. */
     cart_err_t (*call_async)(void *ctx,
                              cart_host_t *host,
                              uint32_t app_gen,
@@ -322,16 +366,18 @@ typedef struct {
                              uint16_t op,
                              const uint8_t *req, size_t req_len);
 
-    /* Optional: called before foreground cartridge eject (clear UI root,
-     * cancel in-flight worker jobs belonging to old_app_gen, etc.). */
+    /* Detach UI, cancel queued jobs and signal running jobs without waiting.
+     * Running jobs keep their own input refs through last use. A late result
+     * is consumed by cart_complete_async even after shutdown, before join. */
     void (*on_app_unload)(void *ctx, cart_host_t *host, uint32_t old_app_gen);
 } cart_service_t;
 
+/* Host borrows svc, its name and ctx through destroy. */
 cart_err_t cart_register_service(cart_host_t *host,
                                  const cart_service_t *svc,
                                  uint16_t *out_svc_id);
 
-/* Binds exact major_ver for the active cartridge (or host when app_id is NULL).
+/* Binds exact major_ver for the active cartridge (host if no active app).
  * Distinguishes CART_ERR_NOT_FOUND (no service of that name), CART_ERR_VERSION
  * (name exists but not at major_ver), and CART_ERR_DENIED (policy rejected). */
 cart_err_t cart_bind_service(cart_host_t *host,
@@ -339,13 +385,22 @@ cart_err_t cart_bind_service(cart_host_t *host,
                              uint16_t major_ver,
                              uint16_t *out_svc_id);
 
-/* Unified read-only manifest compatibility check shared by scan, PREFLIGHT,
- * and CLI check tools. Evaluates ABI, arch, memory budgets, required services
- * (exact major_ver), and authorize_svc policy. */
+/* Read-only scan/launch/CLI check. expected_app_id is the requested/catalog
+ * ID, independent of the manifest. ID mismatch or malformed input stops
+ * traversal with MANIFEST_INVALID. Otherwise visit ALL issues in order:
+ * ABI, arch, RAM, image, requires[], optional[] (each in declaration order).
+ * Service checks use the target identity and the same rules as svc_bind.
+ * Zero all unused diagnostic fields and string tails. visit may be NULL.
+ * out_first receives the first blocker or CART_PF_OK,
+ * always keyed by expected_app_id. Only blockers fail the call. No writes
+ * to the host's launch diagnostic or failure slot. */
 cart_err_t cart_host_check_manifest(const cart_host_t *host,
+                                    const char *expected_app_id,
                                     const cart_manifest_t *manifest,
                                     bool is_xip,
-                                    cart_preflight_diag_t *out_diag);
+                                    cart_preflight_diag_t *out_first,
+                                    cart_preflight_visit_fn visit,
+                                    void *visit_ctx);
 
 /* Signal to Host that the UI backend has pending visual changes to flush. */
 void     cart_host_mark_ui_dirty(cart_host_t *host);
@@ -400,6 +455,7 @@ typedef struct {
 
 typedef struct {
     void *ctx;
+    /* Borrows image until unload on success. Failure leaves no live state. */
     cart_err_t (*load)(void *ctx, const uint8_t *image, size_t image_len);
     /* Interruptible runners (RV32IM VM, mock test runner) enforce BOTH
      * insn_budget and monotonic deadline_us (0 = no wall-clock deadline).
@@ -427,7 +483,15 @@ typedef enum {
  *     Called only after preflight passes and old cartridge is unloaded; verifies
  *     the loaded body still matches Stage 1 (no Manifest-vs-Body TOCTOU).
  *   Cleanup:             release_load(load_id, buf_or_null)
- *     Safe to call after failed preflight, mid-load cancel, or cartridge unload. */
+ *     Nonzero IDs. Only successful begin_inspect creates an obligation.
+ *     Move once: candidate -> pending -> loading -> active.
+ *     Release exactly once on rejection, cancellation, load failure or after unload.
+ *     Before PAUSE, foreground exit/fault discards even a passed pending
+ *     target (NULL buffer, no body). Shutdown cancels at any stage.
+ *     poll_load_body lends the buffer ONLY on READY. Pass that exact pointer
+ *     to release_load even on runner.load failure, otherwise pass NULL.
+ *     Nonblocking cancellation detaches late results. Loader owns unfinished
+ *     I/O and must not retain poll output pointers or reuse live IDs. */
 typedef struct {
     void *ctx;
     cart_err_t (*begin_inspect)(void *ctx, const char *app_id, uint32_t load_id);
@@ -475,24 +539,24 @@ typedef struct {
     uint16_t              supported_abi_ver;    /* e.g. 1 */
     uint16_t              runner_arch;          /* cart_arch_t */
     uint32_t              max_app_ram_bytes;    /* 0 = unlimited */
-    uint32_t              max_app_image_bytes;  /* 0 = unlimited (or XIP-only) */
-    uint32_t              event_wall_timeout_ms;/* wall-clock cap from first dispatch to WAITING (e.g. 300) */
+    uint32_t              max_app_image_bytes;  /* 0 = unlimited, including copied images */
+    uint32_t              event_wall_timeout_ms;/* dispatch through last return (0 disables, e.g. 300) */
     uint32_t              event_exec_timeout_ms;/* optional cumulative exec cap (0 = disabled, e.g. 100) */
-    uint32_t              pause_budget_insns;   /* bounded instructions for CART_EV_APP_PAUSE (e.g. 20000) */
-    uint32_t              pause_wall_timeout_ms;/* wall-clock cap for CART_EV_APP_PAUSE (e.g. 30) */
-    uint32_t              event_queue_cap;      /* 0 = default (e.g. 64) */
-    uint32_t              async_table_cap;      /* 0 = default (e.g. 16); pre-reserved async slots */
-    uint32_t              handle_table_cap;     /* 0 = default (e.g. 256) */
+    uint32_t              pause_budget_insns;   /* total PAUSE gas (0 skips PAUSE, e.g. 20000) */
+    uint32_t              pause_wall_timeout_ms;/* PAUSE wall cap (0 disables, e.g. 30) */
+    uint32_t              event_queue_cap;      /* 0 = default (64) */
+    uint32_t              async_table_cap;      /* 0 = default (16); pre-reserved async slots */
+    uint32_t              handle_table_cap;     /* 0 = default (256) */
 } cart_host_cfg_t;
 
 cart_host_t *cart_host_create(const cart_host_cfg_t *cfg);
 
-/* Two-phase clean teardown for multi-threaded hosts:
- *   1. cart_host_shutdown(host): rejects new switches/async starts, unloads the
- *      foreground cartridge, invokes on_app_unload, cancels pending loads, and
- *      reaps CART_SCOPE_APP handles & async slots.
- *   2. Product host stops and joins all L2 background worker threads.
- *   3. cart_host_destroy(host): reaps CART_SCOPE_SYSTEM handles and frees host. */
+/* Main thread, between pumps. Shutdown rejects new work, retires app_gen,
+ * cancels candidate/pending/loading, detaches jobs, reaps APP slots/handles,
+ * unloads and releases the active image. No new launch, no blocking join.
+ * Product then stops and joins ALL producers (including loader, UI/display
+ * and L2 workers), drains outstanding reads and only then calls destroy to
+ * reap SYSTEM handles and free Host. Keep module contexts alive throughout. */
 void         cart_host_shutdown(cart_host_t *host);
 void         cart_host_destroy(cart_host_t *host);
 
@@ -501,7 +565,9 @@ void         cart_host_destroy(cart_host_t *host);
  *   args (<= CART_LAUNCH_ARGS_MAX) BEFORE returning; caller may overwrite/free
  *   its buffers immediately.
  * - Returns CART_ERR_OVERFLOW if app_id or args exceeds limits without altering state.
- * - Returns CART_ERR_BUSY if a candidate preflight or non-fault switch is pending.
+ * - CART_ERR_BUSY during inspect, pending switch, PAUSE, body load, or
+ *   until a pending launch failure is dispatched to its original app_gen.
+ *   Copy the failure into the event before freeing the notification slot.
  * - In CART_HOST_MODE_SINGLE_APP, allowed once for initial launch; subsequent
  *   switches return CART_ERR_DENIED. */
 cart_err_t   cart_host_request_switch(cart_host_t *host,
@@ -509,7 +575,7 @@ cart_err_t   cart_host_request_switch(cart_host_t *host,
                                       const uint8_t *args,
                                       size_t args_len);
 
-/* Returns the most recent preflight diagnostic (valid until next preflight). */
+/* Most recent launch check only, valid until the next launch check. */
 const cart_preflight_diag_t *cart_host_last_preflight_diag(const cart_host_t *host);
 
 typedef struct {
@@ -522,9 +588,15 @@ typedef struct {
     cart_stop_reason_t stop_reason;  /* CART_STOP_NONE while running; tells host why to stop/recover */
 } cart_pump_result_t;
 
-/* Non-blocking main-loop entry point. Call from LVGL timer, FreeRTOS UI task,
- * or desktop SDL loop. Passes monotonic deadline = now_us() + max_time_us
- * (when max_time_us > 0) into interruptible runners. */
+/* Main thread. Check event wall and cumulative step time before each step
+ * and after EVERY return (including WAITING/EXITED). At >= cap, fault or
+ * finish PAUSE. Pass the earliest nonzero absolute deadline among pump,
+ * event and remaining execution time. PAUSE replaces both event limits
+ * with its own wall cap and total instruction budget.
+ * max_time_us == 0 disables only the pump clock. On PAUSE BUDGET_HIT
+ * charge the entire instruction grant against remaining PAUSE gas.
+ * Finish a sliced event first. Lifecycle beats regular dispatch. Alternate
+ * FIFO and READY when both have work, rotating the READY search cursor. */
 cart_pump_result_t cart_host_pump(cart_host_t *host,
                                   uint32_t insn_budget,
                                   uint32_t max_time_us);
