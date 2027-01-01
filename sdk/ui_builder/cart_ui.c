@@ -1,0 +1,49 @@
+#include "cart_ui.h"
+
+void cart_ui_init(cart_ui_t *ui, uint16_t svc_id, uint8_t *buf, size_t cap)
+{
+    const size_t usable = cap < CART_UI_BATCH_MAX ? cap : CART_UI_BATCH_MAX;
+    *ui = (cart_ui_t){.w = cart_wr_init(buf, usable), .svc_id = svc_id};
+}
+
+uint32_t cart_ui_add(cart_ui_t *ui, cart_ui_kind_t kind, uint32_t parent)
+{
+    cart_ui_put_create(&ui->w, ++ui->last_id, kind, parent);
+    return ui->last_id;
+}
+
+void cart_ui_text(cart_ui_t *ui, uint32_t node, cart_ui_prop_t prop, const char *text)
+{
+    cart_ui_put_text(&ui->w, node, prop, text, text ? strlen(text) : 0u);
+}
+
+void cart_ui_set(cart_ui_t *ui, uint32_t node, cart_ui_prop_t prop, uint32_t value)
+{
+    cart_ui_put_value(&ui->w, node, prop, value);
+}
+
+void cart_ui_move(cart_ui_t *ui, uint32_t node, uint32_t parent, uint32_t index)
+{
+    cart_ui_put_move(&ui->w, node, parent, index);
+}
+
+void cart_ui_remove(cart_ui_t *ui, uint32_t node) { cart_ui_put_remove(&ui->w, node); }
+
+cart_err_t cart_ui_commit(cart_ui_t *ui, cart_refresh_hint_t hint)
+{
+    cart_ui_put_commit(&ui->w, hint);
+    const cart_err_t err = ui->w.bad ? CART_ERR_OVERFLOW
+                                     : cart_svc_call(ui->svc_id, CART_UI_OP_APPLY_BATCH, ui->w.buf,
+                                                     ui->w.len, NULL, NULL);
+    ui->w = cart_wr_init(ui->w.buf, ui->w.cap);
+    return err;
+}
+
+cart_err_t cart_ui_metrics(const cart_ui_t *ui, cart_ui_metrics_t *out)
+{
+    uint8_t resp[CART_UI_METRICS_SIZE];
+    size_t len = sizeof(resp);
+    const cart_err_t err = cart_svc_call(ui->svc_id, CART_UI_OP_GET_METRICS, NULL, 0u, resp, &len);
+    if (err != CART_OK) return err;
+    return len <= sizeof(resp) && cart_ui_metrics_decode(resp, len, out) ? CART_OK : CART_ERR_FAULT;
+}

@@ -1,0 +1,6 @@
+{
+  "id": "reading", "name": "阅读",
+  "runtime": { "abi": 1, "arch": "native", "ram_bytes": 4096 },
+  "resources": { "host_memory_min_bytes": 4096, "host_memory_preferred_bytes": 1048576 },
+  "requires": { "ui.tree": 1, "reader": 1 }
+}

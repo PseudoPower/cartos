@@ -23,7 +23,7 @@ add_test(NAME test_manifest_gen
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/test_manifest_gen.py)
 
 cartos_add_manifests(headless_app_manifests
-    manifests/launcher.json manifests/book.json manifests/plain.json)
+    manifests/launcher.json manifests/book.json manifests/plain.json manifests/reading.json)
 cartos_add_app(app_launcher apps/app_launcher.c)
 cartos_add_app(app_target apps/app_target.c)
 cartos_headless_test(test_headless_catalog
@@ -46,3 +46,6 @@ cartos_apply_strict_warnings(cartos_headless_stubs)
 cartos_headless_test(test_canvas app_script cartos_headless_stubs)
 cartos_add_app(app_audio apps/app_audio.c)
 cartos_headless_test(test_headless_audio app_audio cartos_headless_stubs)
+cartos_add_app(app_reader apps/app_reader.c)
+cartos_headless_test(test_headless_reader
+    app_reader headless_app_manifests cartos_profiles cartos_headless_stubs)

@@ -1,0 +1,58 @@
+#ifndef CARTOS_SDK_READER_UI_H
+#define CARTOS_SDK_READER_UI_H
+
+#include "cart_reader_v1.h"
+#include "cart_ui.h"
+
+/* One document on one Canvas: opens it, shows a page, turns pages on swipes and
+ * lets go of the page it replaced. Settings sheet and contents drawer follow
+ * with the real backends.
+ *
+ * Lives in the app's state. Pass every event to cart_reader_ui_event first.
+ * At most one request is in flight; swipes made meanwhile are carried out in
+ * turn, and a later go_to or style replaces an earlier one still waiting. */
+typedef enum {
+    CART_READER_UI_CLOSED = 0,
+    CART_READER_UI_OPENING = 1, /* until the first page is up */
+    CART_READER_UI_READY = 2,
+    CART_READER_UI_FAILED = 3   /* nothing to show, see err */
+} cart_reader_ui_status_t;
+
+typedef struct {
+    cart_ui_t              *ui;
+    uint32_t                canvas;
+    uint16_t                svc_id;
+    uint16_t                width;
+    uint16_t                height;
+    uint8_t                 format;
+    int8_t                  turns;    /* swipes waiting, forward positive */
+    bool                    has_goal;
+    cart_reader_ui_status_t status;
+    cart_err_t              err;      /* last failure; a READY page stays up */
+    uint32_t                request;  /* in flight, 0 = none */
+    cart_reader_loc_t       goal;     /* where to go next */
+    cart_handle_t           doc;
+    cart_handle_t           page;     /* surface on the canvas */
+    cart_reader_page_t      at;       /* valid while page is */
+} cart_reader_ui_t;
+
+/* Starts opening. r must be zeroed state or a closed or failed view, and the
+ * canvas already committed. Status is OPENING on CART_OK. start may be NULL for
+ * the beginning. CART_ERR_BUSY while a document is open, or after a close until
+ * the request it left behind is answered. URIs are limited to 256 bytes here. */
+cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, cart_ui_t *ui, uint32_t canvas,
+                               uint16_t reader_svc_id, const cart_reader_source_t *source,
+                               const cart_reader_loc_t *start);
+
+/* True if the event was for this view. Look at status and err afterwards. */
+bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev);
+
+cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where);
+/* Applies the style and lays the current page out again. */
+cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *style);
+
+/* Clears the canvas and drops page and document. Leaving the app does this too.
+ * Keep passing events: a late answer carries a handle that must be dropped. */
+void cart_reader_ui_close(cart_reader_ui_t *r);
+
+#endif /* CARTOS_SDK_READER_UI_H */
