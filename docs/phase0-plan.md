@@ -4,7 +4,7 @@
 >
 > **参考规范**：[架构与详细设计（v0.5）](design.md) · [宿主核心头文件](../core/include/cart_host.h) · [R1](2026-12-31-review-r1.md) · [R2](2026-12-31-review-r2.md)
 
-**当前可运行**的 [头文件与规则检查](../tools/check_headers.sh) 覆盖结构布局、预算模型、加载引用、时限、首项诊断和失败通知、普通事件轮转、Surface 边界及[资源账本](../tests/test_memory.c)。内核本身只用 C11，原生并发测试用 pthread 实现 HAL 锁。T01–T17 与 [T18–T24](#61-资源账户回归) 是各里程碑的验收要求。M1 的内核与 T00–T14、T18–T21 已实现。M2 正在实现，桌面宿主、真实服务和真机集成尚待实现。
+**当前可运行**的 [头文件与规则检查](../tools/check_headers.sh) 覆盖结构布局、预算模型、加载引用、时限、首项诊断和失败通知、普通事件轮转、Surface 边界及[资源账本](../tests/test_memory.c)。内核本身只用 C11，原生并发测试用 pthread 实现 HAL 锁。T01–T17 与 [T18–T24](#61-资源账户回归) 是各里程碑的验收要求。M1 的内核与 T00–T14、T18–T21 已实现。M2 的 T15、T22 和 T16 的 M2 部分也已实现。桌面宿主、真实服务和真机集成尚待实现。
 
 ---
 
@@ -129,7 +129,7 @@ cartos/
    - 每份配置显式生成 `cart_mem_profile_t` 和各注册项的 `cart_mem_policy_t`。新池与子限额为 0 表示禁用该项，服务子限额要完全服从 APP 总额时填 `UINT32_MAX`。移植旧配置时逐服务核对。静态 Manifest 生成器按设计 §3.7 解析字节数，缺失补 0，拒绝非法数值与矛盾声明。
 4. **`sdk/`**：
    - `sdk/ui_builder/`：轻量声明式 Patch 组装辅助（自动分配稳定 `node_id`、批量提交）。
-   - `sdk/reader_ui/`：`libreader_ui_guest` 骨架（正文 `Canvas`、翻页手势、`BookSettingsSheet`、虚拟化目录抽屉）。
+   - `sdk/reader_ui/`：`libreader_ui_guest` 骨架（正文 `Canvas`、翻页手势）。`BookSettingsSheet` 和虚拟化目录抽屉随 M3 的真实后端实现。
 5. **编译期 + CI 边界门禁**：
    - CMake 目标 `cartos_app_sdk` 仅 `PUBLIC` 暴露 `abi/include` 与 `sdk/include`，**绝不链接 `cartos_core`、`lvgl`、`ibreader` 或任何 `modules/`**。
    - 新增脚本 `tools/check_boundaries.sh`：静态扫描 `core/` 仅含标准 C11 头文件、`apps/` 与 `sdk/` 零私有头文件引用，并运行 `cmake -DCARTOS_BUILD_CORE_ONLY=ON` 独立构建校验。

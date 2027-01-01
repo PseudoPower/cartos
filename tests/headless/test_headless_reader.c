@@ -101,6 +101,19 @@ static void test_turning_pages(void)
 
     key(READER_KEY_STYLE); /* same place, new layout */
     assert(work() == 1u && made() == 8u && live() == 1u && title_is("ready"));
+
+    /* A style set during a turn keeps the turn: first page, forward, restyle. */
+    for (uint32_t i = 0u; i < 9u; ++i) swipe(-1);
+    (void)work();
+    swipe(-1);
+    assert(work() == 0u);
+    swipe(1);
+    key(READER_KEY_STYLE);
+    assert(work() == 2u);
+    swipe(-1);
+    assert(work() == 1u); /* there is a page before this one ... */
+    swipe(-1);
+    assert(work() == 0u && live() == 1u); /* ... and it is the first */
     finish();
 }
 

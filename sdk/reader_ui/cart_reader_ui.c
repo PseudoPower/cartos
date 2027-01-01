@@ -26,6 +26,7 @@ static cart_err_t render(cart_reader_ui_t *r, cart_reader_loc_t where)
         .format = r->format, .hint = CART_REFRESH_AUTO
     };
     cart_reader_render_encode(&w, &q);
+    r->asked = where;
     return cart_svc_start(r->svc_id, CART_READER_OP_RENDER, req, w.len, &r->request);
 }
 
@@ -161,7 +162,10 @@ cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *
     cart_reader_style_encode(&w, r->doc, style);
     const cart_err_t err = cart_svc_call(r->svc_id, CART_READER_OP_SET_STYLE, req, w.len, NULL, NULL);
     if (err != CART_OK) return err;
-    return cart_reader_ui_go_to(r, r->has_goal ? r->goal : r->at.start);
+    /* Stay on course: a turn already under way must not be undone. */
+    if (!r->has_goal) r->goal = r->request != 0u ? r->asked : r->at.start;
+    r->has_goal = true;
+    return proceed(r);
 }
 
 void cart_reader_ui_close(cart_reader_ui_t *r)

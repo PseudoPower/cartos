@@ -31,6 +31,7 @@ typedef struct {
     cart_err_t              err;      /* last failure; a READY page stays up */
     uint32_t                request;  /* in flight, 0 = none */
     cart_reader_loc_t       goal;     /* where to go next */
+    cart_reader_loc_t       asked;    /* what the render in flight will show */
     cart_handle_t           doc;
     cart_handle_t           page;     /* surface on the canvas */
     cart_reader_page_t      at;       /* valid while page is */

@@ -9,6 +9,10 @@ trap 'exit 1' HUP INT TERM
 set -- -O2 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror \
     -Wframe-larger-than=512 -Iabi/include -Icore/include -Icore/src
 "${CC:-cc}" -std=c11 -DCARTOS_CONTRACTS_OBJ_ONLY "$@" -c tests/test_contracts.c -o "$tmp/contracts.o"
+for header in abi/include/*.h; do # each stands on its own
+    printf '#include "%s"\ntypedef int unit;\n' "$(basename "$header")" > "$tmp/one.c"
+    "${CC:-cc}" -std=c11 "$@" -fsyntax-only "$tmp/one.c"
+done
 for std in c++11 c++17; do
     "${CXX:-c++}" -std="$std" -x c++ -DCARTOS_CONTRACTS_OBJ_ONLY "$@" -c tests/test_contracts.c -o "$tmp/$std.o"
 done
@@ -30,7 +34,12 @@ if [ -n "${RISCV_CC:-}" ] || command -v riscv32-esp-elf-gcc >/dev/null 2>&1; the
                core/src/cart_async.c core/src/cart_preflight.c core/src/cart_host.c; do
         "${RISCV_CC:-riscv32-esp-elf-gcc}" "$@" -fstack-usage -c "$src" -o "$tmp/rv32-$(basename "$src").o"
     done
-    echo "RV32IM ILP32 Core objects, frame checks and size assertions passed"
+    for src in runtime/*/*.c modules/*/*.c profiles/*.c sdk/*/*.c; do
+        "${RISCV_CC:-riscv32-esp-elf-gcc}" "$@" -Iruntime/native -Iruntime/static_loader \
+            -Imodules/mod_catalog -Iprofiles -Isdk/catalog/include -Isdk/ui_builder/include \
+            -Isdk/reader_ui/include -c "$src" -o "$tmp/rv32-$(basename "$src").o"
+    done
+    echo "RV32IM ILP32 Core, runtime, catalog, profile and SDK objects, frames and sizes passed"
 else
     clang --target=riscv32-unknown-elf -DCARTOS_CONTRACTS_OBJ_ONLY "$@" -fsyntax-only tests/test_contracts.c
     echo "RV32IM ILP32 syntax and size assertions passed (Clang, no codegen)"
