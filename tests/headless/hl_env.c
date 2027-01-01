@@ -146,3 +146,18 @@ void hl_probe_init(hl_probe_t *p)
         .name = "probe", .version = 1u, .ctx = p, .call_sync = probe_call
     };
 }
+
+const hl_report_t *hl_probe_find(const hl_probe_t *p, uint16_t op, uint32_t nth)
+{
+    for (uint32_t i = 0u; i < p->count; ++i) {
+        if (p->log[i].op == op && nth-- == 0u) return &p->log[i];
+    }
+    return NULL;
+}
+
+uint32_t hl_probe_count(const hl_probe_t *p, uint16_t op)
+{
+    uint32_t n = 0u;
+    while (hl_probe_find(p, op, n)) ++n;
+    return n;
+}

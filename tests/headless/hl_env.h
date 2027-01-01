@@ -47,11 +47,12 @@ void hl_finish(hl_env_t *env);
 void *hl_alloc(void *ctx, size_t size);
 void  hl_free(void *ctx, void *ptr);
 
-/* Service "probe" v1. op = tag, payload = up to 32 bytes the app reports. */
+/* Service "probe" v1. op = tag, payload = up to HL_REPORT_MAX bytes the app reports. */
+#define HL_REPORT_MAX 160u
 typedef struct {
     uint16_t op;
     uint8_t  len;
-    uint8_t  data[32];
+    uint8_t  data[HL_REPORT_MAX];
 } hl_report_t;
 
 #define HL_PROBE_CAP 128u
@@ -62,5 +63,8 @@ typedef struct {
 } hl_probe_t;
 
 void hl_probe_init(hl_probe_t *p);
+/* nth report (from 0) with this op, NULL if there are fewer. */
+const hl_report_t *hl_probe_find(const hl_probe_t *p, uint16_t op, uint32_t nth);
+uint32_t hl_probe_count(const hl_probe_t *p, uint16_t op);
 
 #endif

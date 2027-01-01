@@ -1,0 +1,4 @@
+add_library(cartos_mod_catalog STATIC mod_catalog/mod_catalog.c)
+target_include_directories(cartos_mod_catalog PUBLIC mod_catalog)
+target_link_libraries(cartos_mod_catalog PUBLIC cartos_native_runtime)
+cartos_apply_strict_warnings(cartos_mod_catalog)

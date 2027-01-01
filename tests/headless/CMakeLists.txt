@@ -21,3 +21,10 @@ cartos_add_manifests(headless_sample_manifests
 cartos_headless_test(test_manifest headless_sample_manifests)
 add_test(NAME test_manifest_gen
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/test_manifest_gen.py)
+
+cartos_add_manifests(headless_app_manifests
+    manifests/launcher.json manifests/book.json manifests/plain.json)
+cartos_add_app(app_launcher apps/app_launcher.c)
+cartos_add_app(app_target apps/app_target.c)
+cartos_headless_test(test_headless_catalog
+    app_launcher app_target headless_app_manifests cartos_mod_catalog cartos_headless_env)
