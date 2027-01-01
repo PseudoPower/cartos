@@ -1,0 +1,43 @@
+app launcher
+tap 音乐
+tap 播放
+wait 500
+key home
+tap 星砂
+app starsand
+mark
+key left
+changed
+key right
+same
+key up
+changed
+mark
+wait 700
+changed
+key menu
+see 已暂停
+mark
+wait 1200
+same
+key menu
+mark
+tap 左移
+changed
+tap 右移
+same
+tap 旋转
+changed
+tap 下落
+mark
+tap 落底
+changed
+mark
+key select
+changed
+audio playing
+no-gaps
+key back
+app launcher
+audio playing
+no-gaps

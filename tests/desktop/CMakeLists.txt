@@ -69,6 +69,10 @@ if(CARTOS_WITH_VM AND CARTOS_RISCV_CC)
     add_test(NAME check_file COMMAND cartos-host check music.cart)
     set_tests_properties(check_file PROPERTIES WORKING_DIRECTORY "${carts}")
     cartos_replay(music_cart --app "${carts}/music.cart" --library ${library})
+    cartos_replay(starsand --launcher --carts "${carts}" --library ${library})
+    add_test(NAME replay_starsand_font COMMAND cartos-host --launcher --carts "${carts}"
+        --size 480x800 --format i1 --library ${library}
+        --headless-replay ${CMAKE_CURRENT_SOURCE_DIR}/replay/starsand.txt)
     add_dependencies(test_host music_cart)
     target_compile_definitions(test_host PRIVATE MUSIC_CART="${carts}/music.cart")
 endif()

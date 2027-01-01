@@ -1,5 +1,10 @@
 # One file per application ID, as a product would have them.
 add_custom_target(headless_carts)
+add_custom_target(headless_starsand
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_PROPERTY:starsand_cart,CART_FILE>
+        ${CMAKE_CURRENT_BINARY_DIR}/starsand.cart
+    DEPENDS starsand_cart VERBATIM)
+add_dependencies(headless_carts headless_starsand)
 function(headless_cart id app)
     cartos_add_cart(${id} ENTRY ${app} MANIFEST ../manifests/${id}.json SOURCES ../apps/${app}.c ${ARGN})
     add_dependencies(headless_carts ${id})
