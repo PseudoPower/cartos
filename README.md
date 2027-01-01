@@ -155,3 +155,7 @@ cartos/
 ```
 
 各目录的依赖规则与验收目标见[分阶段路线图](docs/design.md#8-仓库拓扑代码边界与分阶段路线图)。
+
+## 许可证
+
+本仓库以 [MIT 许可证](LICENSE) 发布。`modules/ui_lvgl/font` 中的像素字体除外，它们沿用各自的许可证，见 [LICENSES](modules/ui_lvgl/font/LICENSES)。
