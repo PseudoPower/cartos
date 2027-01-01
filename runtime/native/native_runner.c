@@ -2,15 +2,25 @@
 
 #include <string.h>
 
+/* Compares addresses only; an unknown image is never read. */
+static const cart_native_app_entry_t *trusted_entry(const cart_registry_t *reg,
+                                                    const uint8_t *image)
+{
+    for (uint16_t i = 0u; reg && i < reg->count; ++i) {
+        const cart_native_app_entry_t *entry = reg->apps[i].entry;
+        if (entry && (const void *)entry == (const void *)image) return entry;
+    }
+    return NULL;
+}
+
 static cart_err_t native_load(void *ctx, const uint8_t *image, size_t image_len)
 {
     cart_native_runner_t *r = (cart_native_runner_t *)ctx;
     if (r->entry) return CART_ERR_BUSY;
     if (!image || image_len != sizeof(cart_native_app_entry_t)) return CART_ERR_INVALID;
 
-    /* The static loader lends the address of a real entry object. */
-    const cart_native_app_entry_t *entry = (const cart_native_app_entry_t *)(const void *)image;
-    if (!entry->on_event) return CART_ERR_INVALID;
+    const cart_native_app_entry_t *entry = trusted_entry(r->reg, image);
+    if (!entry || !entry->on_event) return CART_ERR_INVALID;
 
     if (entry->state_bytes != 0u) {
         r->state = r->sys.alloc_fn(r->sys.ctx, entry->state_bytes);
@@ -51,9 +61,10 @@ static void native_unload(void *ctx)
     r->entry = NULL;
 }
 
-void cart_native_runner_init(cart_native_runner_t *r, const cart_sys_hal_t *sys)
+void cart_native_runner_init(cart_native_runner_t *r, const cart_sys_hal_t *sys,
+                             const cart_registry_t *reg)
 {
-    *r = (cart_native_runner_t){.sys = *sys};
+    *r = (cart_native_runner_t){.sys = *sys, .reg = reg};
 }
 
 cart_runner_t cart_native_runner_interface(cart_native_runner_t *r)

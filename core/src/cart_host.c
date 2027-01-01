@@ -223,6 +223,12 @@ static void start_recovery_or_stop(cart_host_t *host,
     host->state = CART_STATE_IDLE;
 }
 
+/* Only for targets that passed preflight, which proved the slot is installed. */
+static const cart_runner_t *target_runner(const cart_host_t *host, const cart_target_t *t)
+{
+    return &host->cfg.runners[t->arch];
+}
+
 static void unload_active(cart_host_t *host, bool keep_pending, bool is_shutdown)
 {
     uint32_t old_gen = 0u;
@@ -257,7 +263,8 @@ static void unload_active(cart_host_t *host, bool keep_pending, bool is_shutdown
     cart_handle_reap_scope(host, CART_SCOPE_APP);
 
     if (host->active_loaded) {
-        host->cfg.runner.unload(host->cfg.runner.ctx);
+        const cart_runner_t *runner = target_runner(host, &host->active);
+        runner->unload(runner->ctx);
         host->active_loaded = false;
     }
     drop_target(host, &host->active);
@@ -365,6 +372,7 @@ static bool poll_candidate_preflight(cart_host_t *host)
     }
 
     host->cand.resources = host->inspect_manifest.resources;
+    host->cand.arch = host->inspect_manifest.arch;
     move_target(&host->pending, &host->cand);
     return true;
 }
@@ -408,8 +416,9 @@ static bool step_pause(cart_host_t *host, uint32_t insn_budget, uint64_t pump_de
         ev_ptr = &host->cur_event;
     }
 
-    const cart_step_status_t st = host->cfg.runner.step(
-        host->cfg.runner.ctx, host, &host->guest_ops, ev_ptr, grant, step_dl);
+    const cart_runner_t *runner = target_runner(host, &host->active);
+    const cart_step_status_t st = runner->step(
+        runner->ctx, host, &host->guest_ops, ev_ptr, grant, step_dl);
     const uint64_t after = cart_now_us(host);
 
     if (st == CART_STEP_BUDGET_HIT) {
@@ -448,7 +457,8 @@ static bool step_loading(cart_host_t *host)
     }
 
     host->loading.load.buf = buf;
-    const cart_err_t lerr = host->cfg.runner.load(host->cfg.runner.ctx, buf, len);
+    const cart_runner_t *runner = target_runner(host, &host->loading);
+    const cart_err_t lerr = runner->load(runner->ctx, buf, len);
     if (lerr != CART_OK) {
         drop_target(host, &host->loading);
         start_recovery_or_stop(host, false, was_fb, CART_STOP_LOAD_FAILED);
@@ -471,7 +481,7 @@ static bool step_loading(cart_host_t *host)
     cart_unlock(host);
 
     if (aerr != CART_OK) {
-        host->cfg.runner.unload(host->cfg.runner.ctx);
+        runner->unload(runner->ctx);
         drop_target(host, &host->loading);
         start_recovery_or_stop(host, false, was_fb, CART_STOP_LOAD_FAILED);
         return true;
@@ -505,8 +515,9 @@ static void run_event_step(cart_host_t *host,
     if (ev_or_null) init_event_clock(host, before);
 
     const uint64_t step_dl = cart_step_deadline(&host->event_clock, before, pump_deadline);
-    const cart_step_status_t st = host->cfg.runner.step(
-        host->cfg.runner.ctx, host, &host->guest_ops, ev_or_null, insn_budget, step_dl);
+    const cart_runner_t *runner = target_runner(host, &host->active);
+    const cart_step_status_t st = runner->step(
+        runner->ctx, host, &host->guest_ops, ev_or_null, insn_budget, step_dl);
     const uint64_t after = cart_now_us(host);
     const uint64_t elapsed = (after > before) ? (after - before) : 0u;
     host->event_clock.exec_used_us = cart_add_us(host->event_clock.exec_used_us, elapsed);
@@ -700,7 +711,7 @@ cart_host_t *cart_host_create(const cart_host_cfg_t *cfg)
         !cfg->sys.lock_fn || !cfg->sys.unlock_fn) {
         return NULL;
     }
-    if (!cfg->runner.load || !cfg->runner.step || !cfg->runner.unload) return NULL;
+    if (cart_runners_first_arch(cfg->runners) == 0u) return NULL;
     if (!cfg->loader.begin_inspect || !cfg->loader.poll_inspect ||
         !cfg->loader.begin_load_body || !cfg->loader.poll_load_body ||
         !cfg->loader.release_load) {
@@ -709,7 +720,7 @@ cart_host_t *cart_host_create(const cart_host_cfg_t *cfg)
     if (cfg->mode != CART_HOST_MODE_LAUNCHER && cfg->mode != CART_HOST_MODE_SINGLE_APP) {
         return NULL;
     }
-    if (cfg->supported_abi_ver == 0u || !cart_arch_supported(cfg->runner_arch)) return NULL;
+    if (cfg->supported_abi_ver == 0u) return NULL;
 
     char home_id[CART_APP_ID_MAX] = {0};
     char fallback_id[CART_APP_ID_MAX] = {0};

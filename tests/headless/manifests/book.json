@@ -1,6 +1,6 @@
 {
   "id": "book", "name": "微信读书",
-  "runtime": { "abi": 1, "arch": "native", "ram_bytes": 4096 },
+  "runtime": { "abi": 1, "ram_bytes": 4096 },
   "resources": { "host_memory_min_bytes": 524288, "host_memory_preferred_bytes": 786432 },
   "requires": { "probe": 1, "reader": 1 },
   "optional": { "frontlight": 1, "audio": 1 }

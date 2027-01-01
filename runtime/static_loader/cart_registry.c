@@ -26,6 +26,7 @@ cart_err_t cart_registry_validate(const cart_registry_t *reg, const char *home_i
         const cart_static_app_t *a = &reg->apps[i];
         bool ok = text_fits(a->id, CART_APP_ID_MAX) && text_fits(a->name, CART_APP_NAME_MAX) &&
                   a->manifest && a->entry && a->entry->on_event &&
+                  a->manifest->arch == CART_ARCH_NATIVE &&
                   a->entry->state_bytes <= a->manifest->ram_bytes;
         for (uint16_t j = 0u; ok && j < i; ++j) ok = strcmp(reg->apps[j].id, a->id) != 0;
         if (!ok) {

@@ -110,10 +110,29 @@ static inline bool cart_table_bytes_fit(uint32_t cap, size_t slot_size, size_t s
     return slot_size != 0u && (size_t)cap <= size_max / slot_size;
 }
 
-/* Create and preflight accept only the published runner architectures. */
+/* Only the published architectures. Also bounds an index into cfg.runners. */
 static inline bool cart_arch_supported(uint16_t arch)
 {
     return arch == (uint16_t)CART_ARCH_NATIVE || arch == (uint16_t)CART_ARCH_RV32IM;
+}
+
+static inline bool cart_runner_installed(const cart_runner_t *r)
+{
+    return r->load && r->step && r->unload;
+}
+
+/* Lowest architecture this host runs, 0 when the table is unusable: empty,
+ * a partly filled entry, or anything in the unnamed slot 0. */
+static inline uint16_t cart_runners_first_arch(const cart_runner_t runners[CART_ARCH_SLOTS])
+{
+    uint16_t first = 0u;
+    for (uint16_t a = 0u; a < CART_ARCH_SLOTS; ++a) {
+        const cart_runner_t *r = &runners[a];
+        if (!r->load && !r->step && !r->unload) continue;
+        if (!cart_arch_supported(a) || !cart_runner_installed(r)) return 0u;
+        if (first == 0u) first = a;
+    }
+    return first;
 }
 
 #endif

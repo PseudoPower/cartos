@@ -95,7 +95,7 @@ typedef struct {
 | `EXIT` | `CART_STEP_EXITED` | 正常退出 |
 | `FAIL` 或未知值 | `CART_STEP_FAULT` | 按故障回落 |
 
-- **应用状态由执行器分配。** `load` 时分配 `state_bytes` 并清零，`unload` 时释放，分配失败返回 `CART_ERR_NOMEM`，走现有的加载失败回落。装配时检查 `state_bytes <= manifest.ram_bytes`。
+- **应用状态由执行器分配。** `load` 时分配 `state_bytes` 并清零，`unload` 时释放，分配失败返回 `CART_ERR_NOMEM`，走现有的加载失败回落。`load` 只接受内置应用表中的入口地址（设计 §7.3）。装配时检查 `state_bytes <= manifest.ram_bytes`。
 - **应用禁止使用可写的全局变量和静态变量。** 原生应用再次启动时，全局变量会留着上次的值，而 Phase 1 每次启动都是全新镜像，两者行为会不一致。边界脚本检查应用目标文件中没有可写数据段。
 - **Guest 函数不带宿主参数**，例如 `cart_svc_call(svc_id, op, ...)`。执行器在 `step` 期间设置线程局部的当前上下文，返回前清除。在 `step` 之外调用，有返回值的函数返回 `CART_ERR_STALE`。Phase 1 只替换这些函数的实现。
 - 原生代码无法被强行中断，应用必须尽快返回。死循环的强制终止仍由 M1 的模拟执行器覆盖。
@@ -103,7 +103,7 @@ typedef struct {
 ### 4.3 静态应用表与加载器
 
 - 每条记录含注册 ID、UTF-8 展示名、是否在目录中显示、清单指针和应用入口。加载器与目录服务读同一张表，该表在宿主存活期间不变。
-- 装配时拒绝空 ID、重复 ID、超长字段和缺失的 home / fallback。**清单内容有问题不在这里拒绝**，而是由统一预检报告，这样 Launcher 才能显示原因。fallback 应用例外，它必须通过预检，否则装配失败。
+- 装配时拒绝空 ID、重复 ID、超长字段、非 `native` 架构和缺失的 home / fallback。**其他清单问题不在这里拒绝**，而是由统一预检报告，这样 Launcher 才能显示原因。fallback 应用例外，它必须通过预检，否则装配失败。
 - 加载器实现现有的两段式接口，`is_xip` 为 `true`，正文指针就是应用入口本身。固定 4 个加载槽，不动态分配。未知 ID 在 `begin_inspect` 同步返回 `CART_ERR_NOT_FOUND`。
 
 ### 4.4 `catalog.v1`

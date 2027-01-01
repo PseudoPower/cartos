@@ -1,4 +1,5 @@
 # cartos_add_manifests(<target> <file.json>...)
+# Manifests of native applications for the static registry.
 # Host-side static library holding <stem>_manifest and <stem>_name per file.
 # Python is a build tool of the headless and later trees, never of Core alone.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -12,7 +13,7 @@ function(cartos_add_manifests target)
         get_filename_component(stem ${json} NAME_WE)
         add_custom_command(
             OUTPUT ${out}/${stem}_manifest.c ${out}/${stem}_manifest.h
-            COMMAND Python3::Interpreter ${CARTOS_MANIFEST_GEN} ${json} --symbol ${stem} --out-dir ${out}
+            COMMAND Python3::Interpreter ${CARTOS_MANIFEST_GEN} ${json} --arch native --symbol ${stem} --out-dir ${out}
             DEPENDS ${json} ${CARTOS_MANIFEST_GEN}
             VERBATIM
         )

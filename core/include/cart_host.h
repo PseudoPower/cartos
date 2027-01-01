@@ -12,7 +12,7 @@ extern "C" {
 #endif
 
 /* =========================================================================
- * CartOS Core (L3) — Minimal Public Host Interface (v0.5 Draft)
+ * CartOS Core (L3) — Minimal Public Host Interface (v0.6 Draft)
  *
  * Cartridge-style microkernel host runtime for ESP32, embedded Linux, and
  * macOS/Linux native hosts. Pure C11; completely display- and domain-agnostic.
@@ -151,9 +151,11 @@ typedef struct {
 #define CART_MANIFEST_MAX_OPT 16u
 
 typedef enum {
-    CART_ARCH_NATIVE = 1, /* Phase 0 in-process C cartridge */
+    CART_ARCH_NATIVE = 1, /* trusted C linked into the host, no isolation */
     CART_ARCH_RV32IM = 2  /* Phase 1 RV32IM sandboxed .cart bytecode */
 } cart_arch_t;
+
+#define CART_ARCH_SLOTS 3u /* table size when indexed by cart_arch_t, slot 0 unused */
 
 typedef struct {
     char     name[CART_SVC_NAME_MAX];
@@ -168,8 +170,9 @@ typedef struct {
 } cart_resource_req_t;
 
 /* 888 B on ILP32 and LP64. Reuse one host-owned inspect buffer, never
- * allocate this on the pump stack. XIP/native requires image_bytes == 0,
- * a copied image requires image_bytes > 0. */
+ * allocate this on the pump stack. XIP requires image_bytes == 0, a copied
+ * image requires image_bytes > 0. Native code is never copied, so a native
+ * manifest is valid only with is_xip and image_bytes == 0. */
 typedef struct {
     char           id[CART_APP_ID_MAX];
     uint16_t       abi_ver;     /* required CartOS guest ABI version (e.g. 1) */
@@ -374,6 +377,8 @@ cart_err_t cart_bind_service(cart_host_t *host,
  * ID, independent of the manifest. ID mismatch or malformed input stops
  * traversal with MANIFEST_INVALID. Otherwise visit ALL issues in order:
  * ABI, arch, RAM, image, host memory, requires[], optional[] in order.
+ * An arch issue reports the manifest's arch as expected and the lowest
+ * cart_arch_t this host can run as actual.
  * Optional out_grant_bytes reports the static grant on success, zero on
  * failure. The ceiling is min(max_app_host_bytes, app_pool_bytes). Below
  * minimum return CART_ERR_QUOTA. Otherwise clamp the requested preference
@@ -404,6 +409,8 @@ typedef cart_err_t (*cart_module_init_fn)(cart_host_t *host);
  * 6. Pluggable Cartridge Runner & Two-Stage Non-Blocking Loader
  *    Phase 0: native_runner (in-process C) + mock_runner (interruptible tests)
  *    Phase 1: rv32vm_runner (sandboxed RV32IM interpreter executing .cart)
+ *    One host may carry one runner per architecture. Core picks it from the
+ *    preflighted manifest and uses it from load through unload.
  * ========================================================================= */
 typedef enum {
     CART_STEP_WAITING    = 0, /* event handled or guest yielded at wait_event */
@@ -486,7 +493,9 @@ typedef enum {
  *     poll_load_body lends the buffer ONLY on READY. Pass that exact pointer
  *     to release_load even on runner.load failure, otherwise pass NULL.
  *     Nonblocking cancellation detaches late results. Loader owns unfinished
- *     I/O and must not retain poll output pointers or reuse live IDs. */
+ *     I/O and must not retain poll output pointers or reuse live IDs.
+ *   Trust: a native body is an entry pointer, not file bytes. Loaders reading
+ *     files or partitions must fail inspection of a CART_ARCH_NATIVE image. */
 typedef struct {
     void *ctx;
     cart_err_t (*begin_inspect)(void *ctx, const char *app_id, uint32_t load_id);
@@ -524,7 +533,7 @@ typedef enum {
 
 typedef struct {
     cart_sys_hal_t        sys;
-    cart_runner_t         runner;
+    cart_runner_t         runners[CART_ARCH_SLOTS]; /* indexed by cart_arch_t, unused ones zeroed */
     cart_app_loader_t     loader;
     cart_host_mode_t      mode;
     const char           *home_app_id;          /* launcher mode: normal exit target (defaults to fallback) */
@@ -532,7 +541,6 @@ typedef struct {
     cart_authorize_svc_fn authorize_svc;        /* optional policy callback; NULL allows all */
     void                 *authorize_ctx;
     uint16_t              supported_abi_ver;    /* required, nonzero, e.g. 1 */
-    uint16_t              runner_arch;          /* required, CART_ARCH_NATIVE or CART_ARCH_RV32IM */
     uint32_t              max_app_ram_bytes;    /* 0 = unlimited */
     uint32_t              max_app_image_bytes;  /* 0 = unlimited, including copied images */
     cart_mem_profile_t    memory;               /* separate from RAM and image */
@@ -546,7 +554,8 @@ typedef struct {
 } cart_host_cfg_t;
 
 /* Returns NULL if cfg is incomplete, a table capacity cannot be represented,
- * supported_abi_ver is 0, or runner_arch is not CART_ARCH_NATIVE or CART_ARCH_RV32IM. */
+ * supported_abi_ver is 0, no runner is installed, a runner has only some of
+ * its functions, or runners[0] is not empty. */
 cart_host_t *cart_host_create(const cart_host_cfg_t *cfg);
 
 /* Main thread, between pumps. Shutdown rejects new work, retires app_gen,

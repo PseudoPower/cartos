@@ -1,9 +1,11 @@
-# CartOS 架构与详细设计（v0.5 Draft）
+# CartOS 架构与详细设计（v0.6 Draft）
 
 CartOS 为 ESP32、macOS 和 Linux 提供统一的应用运行环境。开发者将 CartOS 链接进 ESP32 产品固件，或将它与桌面入口一起构建成本机可执行程序。两者复用同一套纯 C11 内核和应用 ABI，并按需选择原生服务。
 
 本文约定内核、系统服务、APP 私有库与产品宿主的边界，说明如何检查卡带依赖、切换应用并恢复故障。当前处于 Phase 0，内核已实现，具体落地里程碑与施工图纸见 [Phase 0 实施计划](phase0-plan.md)。
 
+> **v0.6** 允许原生应用与 `.cart` 在同一宿主内混用（§7.3）。`cart_host_cfg_t` 按架构登记多个执行器，内核依据清单选择。原生入口只认内置应用表，源清单不再填写架构和镜像大小。宿主 C 接口需要重新编译，Guest ABI 不变。
+>
 > **v0.5** 增加资源账户、宿主内存配额和实际授予值。Manifest 声明需求，Profile 决定上限，服务为每次分配保留原始账户。宿主 C 接口需要重新编译，Guest 仍使用原有 7 个原语。
 >
 > **v0.4** 采纳 [R2 评审](2026-12-31-review-r2.md)，补齐镜像、任务和页面的所有权，统一截止时间、派发顺序、预检诊断和 Launcher 目录契约。§5.1 给出 ESP32 内存预算的计算口径。宿主 C 接口有变更，Guest 的 7 个原语保持不变。
@@ -34,6 +36,7 @@ CartOS 为 ESP32、macOS 和 Linux 提供统一的应用运行环境。开发者
    - [WeRead 与 libweread 的方案 C](#64-weread-与-libweread-的方案-c)
    - [应用目录](#65-catalog-v1-只读应用目录)
 7. [执行载体与 Tiny VM 演进设计](#7-执行载体与-tiny-vm-演进设计)
+   - [原生与 VM 应用混用](#73-原生与-vm-应用混用)
 8. [仓库拓扑、代码边界与分阶段路线图](#8-仓库拓扑代码边界与分阶段路线图)
 9. [待收敛开放问题](#9-待收敛开放问题)
 
@@ -46,7 +49,7 @@ CartOS 为 ESP32、macOS 和 Linux 提供统一的应用运行环境。开发者
 - **CartOS Core（`cart_host`）** 是可独立编译的纯 C11 微内核。它负责应用生命周期、事件调度、能力总线、句柄与异步资源管理、执行预算和故障状态转换。
 - **CartOS 平台** 在内核之外提供应用 ABI、SDK、加载器、可插拔执行器及原生服务。宿主可以只选所需模块，例如无屏音频设备可以省去 UI 和阅读服务。
 - **产品宿主（Host）** 是组装这些组件并驱动主循环的程序。ESP32 上由产品固件承担，macOS 和 Linux 上由原生进程承担。它选择可用能力、初始应用和退出策略。
-- **卡带（Guest）** 通过 ABI 调用宿主。Launcher、Settings 和普通业务应用都遵守这条边界。Phase 0 将受信任的 C 应用编入宿主，Phase 1 由 VM 加载可独立分发的 `.cart` 字节码。
+- **卡带（Guest）** 通过 ABI 调用宿主。Launcher、Settings 和普通业务应用都遵守这条边界。受信任的 C 应用可以编入宿主原生运行，可独立分发的应用由 Phase 1 的 VM 以 `.cart` 字节码加载，两种形态可以共存（§7.3）。
 
 同一套内核可用于阅读器、掌机、音频播放器或嵌入式 Linux 终端。产品可以启动桌面，也可以直接启动指定应用。
 
@@ -78,6 +81,8 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 2. **无内存沙箱与超时隔离**：插件野指针或死循环直接带崩整机（Guru Meditation / Task Watchdog 重启）；
 3. **紧耦合固件内部符号**：固件升级或 LVGL 内部变更容易导致旧 ELF 二进制失效。
 
+这里放弃的是**从外部加载原生机器码**。随宿主一起编译、只调用应用 ABI 的内置原生应用仍受支持，见 §7.3。
+
 ### 1.4 设计目标（Goals）
 
 1. **通用宿主内核**：`cart_host` 零显示/零领域耦合，仅负责能力总线、代际句柄、事件调度、预算切片与卡带生命周期；可自由装配任意引擎和 UI 后端。
@@ -107,7 +112,7 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 | **宿主内部边界** | Host ↔ BSP/HAL、UI 后端、领域引擎、后台服务 | C11 vtable + `cart_register_service()` | **编译期静态链接**（单固件、零开销） | 静态链接，或按需通过 `dlopen` 调 `cartos_module_init()` |
 | **宿主 ↔ 卡带边界** | Host Core ↔ 外置微应用 | 固定 7 个核心原语 + IDL 生成强类型桩 | Phase 1 起运行时加载 `.cart` 字节码 | ABI 和所需服务兼容时复用同一份 `.cart` |
 
-首版卡带不携带按 CPU 架构分发的原生扩展。桌面宿主可以自行装配受信任的原生服务，应用通过同一套 ABI 使用它们。
+`.cart` 不携带按 CPU 架构分发的原生扩展。桌面宿主可以自行装配受信任的原生服务，应用通过同一套 ABI 使用它们。
 
 ### 原则 B：控制面（VM）与数据面（零拷贝直通）彻底分离
 
@@ -129,9 +134,9 @@ CartOS 的首个落地验证目标直接对接 `PseudoPower` 现有五仓沉淀�
 
 ### 原则 E：双模编译（Phase 0 Native → Phase 1 Tiny VM）
 
-卡带源码可链接面向 Guest 构建的私有库。应用与私有库都通过 `abi/` 生成的客户端桩和 `sdk/` 访问宿主。两阶段通过 `cart_runner_t` 切换应用的执行方式。
+卡带源码可链接面向 Guest 构建的私有库。应用与私有库都通过 `abi/` 生成的客户端桩和 `sdk/` 访问宿主。执行方式由 `cart_runner_t` 决定，同一宿主可以同时装配两种执行器。
 - **Phase 0**：`native_runner` 在同进程直接执行 C 版卡带验证业务闭环，配合可中断的 `mock_runner` 验证预算耗尽与超时恢复；
-- **Phase 1**：同一份 C 源码切换目标编成 RV32IM `.cart`，宿主切到 `rv32vm_runner`，业务代码与宿主内核零重写。
+- **Phase 1**：同一份 C 源码切换目标编成 RV32IM `.cart`，宿主加装 `rv32vm_runner`，业务代码与宿主内核零重写。是否保留 `native_runner` 由产品决定。
 
 ---
 
@@ -158,7 +163,7 @@ L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
 | 组件 | 职责 | 如何接入 |
 |---|---|---|
 | `core/` | 管理状态机、代际句柄、事件队列、异步槽、预算和服务注册表 | 编译为独立的 `libcartos.a`。通过 `cart_sys_hal_t` 取得内存、单调时钟、锁和可选唤醒函数 |
-| `runtime/` | 解析应用 ID、加载镜像并运行应用 | 宿主提供 `cart_app_loader_t` 与 `cart_runner_t`。静态应用表、文件路径和 RV32IM 指令解释均在内核外 |
+| `runtime/` | 解析应用 ID、加载镜像并运行应用 | 宿主提供一个 `cart_app_loader_t`，并为每种要支持的架构提供一个 `cart_runner_t`。静态应用表、文件路径和 RV32IM 指令解释均在内核外 |
 | `modules/` | 承载 UI 控件树、排版、音频、网络等能力，按需维护跨应用状态 | 通过 `cart_register_service()` 注册。服务直接取得所需平台接口，帧缓冲和音频流留在宿主 |
 | `ports/` | 把具体 OS、窗口、文件和外设操作适配为内核或模块所需的接口 | ESP32 端对接 ESP-IDF 与 BSP，桌面端对接 POSIX 与 SDL2 |
 | 产品入口 | 创建和销毁宿主，选择模块、首个应用、恢复策略，驱动 `cart_host_pump()` | 由 `hosts/` 中的参考程序或外部产品固件实现 |
@@ -189,7 +194,7 @@ L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
 以 ESP32-S31 `470` 为例，规划的固件启动顺序如下。
 
 1. `app_main()` 初始化存储、内存池、显示、输入与音频等板级资源。
-2. 注入系统 HAL、Runner 和非阻塞加载器，配置内置桌面的 `fallback_app_id`，调用 `cart_host_create()`。
+2. 注入系统 HAL、各架构的 Runner 和非阻塞加载器，配置内置桌面的 `fallback_app_id`，调用 `cart_host_create()`。
 3. 按 Profile 选择并注册服务，对首个应用和内置恢复桌面检查依赖，通过 `cart_host_start()` 请求启动。`cart_host_start` 拥有未被受理的首次请求：若 `begin_inspect` 同步拒绝，整机模式尝试内置 `fallback_app_id` 一次，单应用模式以 `CART_STOP_PREFLIGHT_FAILED` 停止。`cart_host_request_switch()` 仍同步返回该错误，调用方可重试；后续切换的同步拒绝不会自动回落。
 4. FreeRTOS UI 任务调用 `cart_host_pump(host, 50000, 4000)`，根据 `ui_dirty` 刷新，根据 `stop_reason == CART_STOP_FALLBACK_FAILED` 进入原生恢复流程。
 
@@ -197,6 +202,7 @@ L1  平台适配                  ESP-IDF + eink_bsp 或 POSIX + SDL2
 
 - 开机、按 Home 或普通应用正常退出时，宿主启动产品选定的桌面。
 - 若目标依赖预检失败，保留仍在运行的前台应用。冷启动失败、卸载后加载失败或运行故障时，宿主通过 `fallback_app_id` 直接选择 Flash 内置的 `launcher.cart`，避免再次打开损坏的外部文件。冷启动时若首次 `begin_inspect` 同步失败，由 `cart_host_start` 接手：整机尝试内置桌面一次，单应用报告 `CART_STOP_PREFLIGHT_FAILED`。
+- 装有 VM 的产品建议把兜底桌面做成内嵌 Flash 的 `.cart`。它崩溃时由 VM 拦下并转入原生恢复界面，原生桌面崩溃则可能让整机反复重启。
 - 内置桌面也无法运行时，宿主停止重试，由原生系统 UI 提供恢复入口。恢复界面不依赖任何卡带或外置存储。
 
 ### 3.4 系统服务与 APP 私有库
@@ -218,7 +224,7 @@ Profile 是宿主的构建预设，位于 `profiles/`。产品选择一个预设
 
 | Profile | 默认组成 | 示例用途 |
 |---|---|---|
-| Minimal | Core、最小 HAL、加载器与执行器。Phase 0 使用 Native Runner，卡带版使用 VM | 无屏设备、内核测试 |
+| Minimal | Core、最小 HAL、加载器与至少一个执行器。Native Runner 与 VM 按产品需要选装 | 无屏设备、内核测试 |
 | Standard | Minimal 加 `ui.tree`、`fs`、`kv`、`timer` | 通用交互设备 |
 | Reader | Standard 加 `reader`、`image`、`http`、`archive`、`crypto` | 本地阅读与在线书源 |
 | Audio | Standard 加 `audio`、`http` | 音乐播放器 |
@@ -234,14 +240,14 @@ Profile 是宿主的构建预设，位于 `profiles/`。产品选择一个预设
 
 ### 3.6 Manifest 与运行时依赖检查
 
-每个应用都携带一份可在执行应用代码前读取的 Manifest。Phase 0 由构建工具生成静态描述符，Phase 1 将同样的字段写入 `.cart` 元数据区。下例用 JSON 展示方案 C 的目标清单，版本与内存值仅作示例。
+每个应用都携带一份可在执行应用代码前读取的 Manifest。内置原生应用由构建工具生成静态描述符，Phase 1 将同样的字段写入 `.cart` 元数据区。开发者维护一份 JSON 源清单，原生和 VM 构建共用。下例展示方案 C 的目标清单，版本与内存值仅作示例。
 
 ```json
 {
   "id": "weread",
   "name": "微信读书",
   "version": "1.2.0",
-  "runtime": { "abi": 1, "arch": "rv32im", "ram_bytes": 262144, "image_bytes": 131072 },
+  "runtime": { "abi": 1, "ram_bytes": 262144 },
   "resources": {
     "host_memory_min_bytes": 1572864,
     "host_memory_preferred_bytes": 3145728
@@ -255,8 +261,9 @@ Profile 是宿主的构建预设，位于 `profiles/`。产品选择一个预设
 ```
 
 - `id` 是用于加载的稳定应用标识，含结尾 NUL 不超过 `CART_APP_ID_MAX` 字节。`version` 是应用发布版本，与应用 ABI 和服务版本分别管理。
-- `runtime.abi` 必须在宿主支持的应用 ABI 列表中。`arch` 标识执行器目标，`rv32im` 指 Guest 指令集，Phase 0 静态应用使用 `native`。
-- `ram_bytes` 包含可写段、BSS、全部 Guest 栈和堆。`image_bytes` 是复制到 RAM 的只读代码和常量大小。XIP 和静态 Native 必须填 0，需复制的镜像必须大于 0。`max_app_ram_bytes` 和 `max_app_image_bytes` 分别限制这两项，配置值 0 均表示不限，等于上限可通过。只允许 XIP 的产品由加载器单独限制。预检按切换后可复用的单槽预算检查，实际装载还要核对段布局和可分配空间（§5.1）。
+- `runtime.abi` 必须在宿主支持的应用 ABI 列表中。`arch` 标识执行器目标，`rv32im` 指 Guest 指令集，编入宿主的应用使用 `native`。
+- **`arch` 和 `image_bytes` 属于某次构建，不写进 JSON**，写了会被当作未知字段拒绝。生成器从必填的 `--arch` 和可选的 `--image-bytes` 取值，写入最终清单。CMake 函数 `cartos_add_manifests` 固定生成 `native`。Phase 1 的打包器应从 ELF 段布局算出镜像大小。上例的 `.cart` 构建假定为 131,072 B。
+- `ram_bytes` 包含可写段、BSS、全部 Guest 栈和堆。`image_bytes` 是复制到 RAM 的只读代码和常量大小。XIP 必须为 0，需复制的镜像必须大于 0。Native 代码从不复制，只有加载器报告 `is_xip` 且该值为 0 时清单才合法。`max_app_ram_bytes` 和 `max_app_image_bytes` 分别限制这两项，配置值 0 均表示不限，等于上限可通过。只允许 XIP 的产品由加载器单独限制。预检按切换后可复用的单槽预算检查，实际装载还要核对段布局和可分配空间（§5.1）。
 - `resources` 单独声明 APP 通过宿主服务占用的内存，包含同时存活的请求、文档、UI 和页面。它不重复计算 `ram_bytes` 或 `image_bytes`。缺失的字段按 0 处理，具体含义见 §3.7。
 - `requires` 和 `optional` 按服务名声明协议主版本，二者不得重叠。`"reader": 1` 表示需要精确的 v1 契约。只有 v2 实现时，须显式注册 v1 兼容适配器才能满足请求。Manifest 不授予权限，宿主仍通过 `authorize_svc` 策略钩子按应用身份执行访问控制。
 
@@ -271,7 +278,7 @@ Profile 是宿主的构建预设，位于 `profiles/`。产品选择一个预设
 统一入口为 `cart_host_check_manifest(host, expected_app_id, manifest, is_xip, &first, visit, ctx, &grant_bytes)`。扫描和启动按目录或请求中的 ID 核对清单。CLI 对已注册文件用目录 ID，独立文件可通过 `--expect-id` 指定。没有外部 ID 时只能校验声明自身的格式，须注明未核对外部身份。Core 只接收结构化清单。加载器将解析和 I/O 失败归为 `CART_PF_LOAD_ERROR`，保留 `io_err`。
 
 1. 先检查字段边界、NUL 终止、计数、重复或重叠依赖、镜像布局、资源字段范围与次序及 ID。格式非法或 ID 不符时只报告 `CART_PF_MANIFEST_INVALID`，不再扫描数组或调用授权策略。诊断的 `app_id` 始终用预期 ID，未用字段及字符串尾部清零。
-2. 合法清单依次检查 ABI、架构、RAM、镜像、宿主内存、按声明顺序排列的必需项和可选项。用**目标应用**身份检查服务是否存在、精确主版本及授权，顺序和 `svc_bind` 相同。多版本均不匹配时 `actual` 报最高已注册主版本，缺失填 0。
+2. 合法清单依次检查 ABI、架构（是否装有对应执行器）、RAM、镜像、宿主内存、按声明顺序排列的必需项和可选项。用**目标应用**身份检查服务是否存在、精确主版本及授权，顺序和 `svc_bind` 相同。架构不符时 `expected` 报清单架构，`actual` 报宿主可运行的最小架构编号。服务多版本均不匹配时 `actual` 报最高已注册主版本，缺失填 0。
 3. `visit(ctx, diag, optional)` 可为 `NULL`。提供时同步遍历每个问题，指针只在回调内有效，不重入宿主。`first` 只记录首个阻塞项，没有阻塞项时为 `CART_PF_OK` 并返回 `CART_OK`。非法清单返回 `CART_ERR_INVALID`，ABI 或服务版本不符返回 `CART_ERR_VERSION`，架构不符返回 `CART_ERR_INVALID`，可写区或镜像超限返回 `CART_ERR_NOMEM`，宿主服务配额不足返回 `CART_ERR_QUOTA`，缺失或拒绝分别返回 `CART_ERR_NOT_FOUND`、`CART_ERR_DENIED`。
 4. 目录和 CLI 检查不修改启动诊断。只有实际启动检查写 `last_preflight_diag`。失败事件以 `arg0/arg1` 携带原因和 I/O 错误，`payload` 复制首项的 `expected/actual/app_id/detail_name` 共 64 B，不携带指针。
 
@@ -314,7 +321,7 @@ Profile 是宿主的构建预设，位于 `profiles/`。产品选择一个预设
 
 ## 4. 通用宿主内核设计（`cart_host`）
 
-当前 v0.5 纯 C11 接口定义见 [`core/include/cart_host.h`](../core/include/cart_host.h)。下文给出状态机、预算约束、异步所有权、两段式加载与宿主退出策略。
+当前 v0.6 纯 C11 接口定义见 [`core/include/cart_host.h`](../core/include/cart_host.h)。下文给出状态机、预算约束、异步所有权、两段式加载与宿主退出策略。
 
 ### 4.1 显式卡带生命周期状态机（解决启动顺序与队列占满问题）
 
@@ -543,7 +550,7 @@ Phase 0 的账户先限制字节数。句柄、异步槽和页面数量仍有独
 
 宿主按目标系统与 CPU 编译为本机可执行程序。桌面入口使用 POSIX 文件与时钟接口、SDL2 窗口和输入适配，注册选定的 L2 模块，在本机事件循环中驱动 `cart_host_pump()`。此路径不需要 ESP-IDF、ESP32 固件镜像或芯片模拟器。开发时可以模拟设备的分辨率与输入，也可以直接发布为桌面产品。
 
-**宿主的编译目标与应用的执行方式相互独立。** Phase 0 的 `native_runner` 运行编入程序的 C 应用，可按 ID 启动，例如 `cartos-host --app inkbook_reader`。Phase 1 的宿主仍是原生程序，由 `rv32vm_runner` 解释 `.cart`。目标平台通过 §3.6 的兼容性检查后，即可运行同一份卡带文件。
+**宿主的编译目标与应用的执行方式相互独立。** Phase 0 的 `native_runner` 运行编入程序的 C 应用，可按 ID 启动，例如 `cartos-host --app inkbook_reader`。Phase 1 的宿主仍是原生程序，加装 `rv32vm_runner` 解释 `.cart`，已编入的原生应用照常可用。目标平台通过 §3.6 的兼容性检查后，即可运行同一份卡带文件。
 
 以下命令约定同一程序的两种启动方式，尚待实现。
 
@@ -661,7 +668,30 @@ UI 在主线程校验句柄和布局后，绑定前 `retain(surface)`。替换�
 
 - **近脚本级热重载**：单个 C11 卡带编成 RV32IM `.cart` 通常 `< 0.5 s`；开发期通过 PC 监听源码变更自动增量编译，并经 USB/Wi-Fi 热推到设备触发 `cart_host_request_switch` 重载当前卡带。
 - **无头确定性录制回放**：卡带与宿主只经 `cart_event_t` 与二进制 UI Patch 通信，原生宿主可在无窗口模式下录制输入序列并断言每步 UI 状态与服务调用，实现毫秒级 CI 回归。
-- **可插拔 Runner**：内核只认 `cart_runner_t`；若未来希望支持脚本卡带，只需新增一个 `berry_runner` / `lua_runner` 适配相同的 `cart_guest_ops_t` 即可。
+- **可插拔 Runner**：内核只认 `cart_runner_t`；若未来希望支持脚本卡带，只需新增一个 `berry_runner` / `lua_runner` 适配相同的 `cart_guest_ops_t`，并为它分配一个新的 `cart_arch_t` 编号。
+
+### 7.3 原生与 VM 应用混用
+
+同一份应用源码可以编成两种形态，同一宿主也可以同时运行两种形态的应用，例如原生 Launcher 启动 SD 卡上的 `weread.cart`。Core 与原生侧已实现并用两个模拟执行器验证，VM 执行器和文件加载器随 Phase 1 交付。
+
+| | 内置原生应用 | `.cart` |
+|---|---|---|
+| 交付 | 静态链接进固件或桌面程序，随宿主升级 | 独立文件，可单独更新 |
+| 隔离 | **没有**。越界写会破坏宿主，服务授权只是约定 | VM 检查每次访存 |
+| 失控处理 | 无法中途打断，返回后才能发现超时 | 受指令预算和截止时间约束 |
+| 适用 | 产品自有的受信任应用，或不想携带 VM 的单应用产品 | 第三方应用，以及需要独立更新的应用 |
+
+**选择执行器。** `cart_host_cfg_t.runners` 以 `cart_arch_t` 为下标，未使用的项清零。建核时要求至少装有一个执行器，拒绝只填了部分函数的项和非空的 0 号项。预检按清单的 `arch` 查找执行器，缺失时报告 `CART_PF_ARCH_MISMATCH`。通过后内核记下架构，从 `load`、`step` 到 `unload` 始终使用同一个执行器。切换时，旧应用的 `PAUSE` 和卸载走旧执行器，新应用走新执行器。仍然只有一个前台应用。
+
+**原生代码只能来自内置应用表。** 原生“镜像”其实是应用入口的地址，把文件内容当作入口等于执行任意代码。共有三道检查：
+
+1. 读取文件或分区的加载器必须在 inspect 阶段拒绝 `native` 清单。
+2. 预检拒绝未标记 `is_xip` 的 `native` 清单。从 SD 卡复制到内存的镜像在卸载前台之前就会被拦下。
+3. `native_runner` 初始化时取得内置应用表，`load` 只接受表中某个入口的原始地址，不读取其他地址的内容。即使前两道遗漏，也不会跳转到外部数据。
+
+内置应用表只放原生应用，装配时拒绝 `arch` 不是 `native` 的记录，避免把 C 入口交给 VM。内嵌 Flash 的 `.cart` 由 Phase 1 的加载器处理。
+
+**加载器仍只有一个。** 混用产品需要一个组合加载器，按应用 ID 转给静态加载器或文件加载器。同一 ID 两边都有时必须有固定的优先级，且外部文件不得顶替 `fallback_app_id`。组合加载器随 Phase 1 的文件加载器一起实现。
 
 ---
 
@@ -749,4 +779,4 @@ UI 在主线程校验句柄和布局后，绑定前 `retain(surface)`。替换�
 1. **`CART_EV_APP_PAUSE` 持久化写入策略**：`pause_wall_timeout_ms` 初定 `30 ms`、`pause_budget_insns` 初定 `20,000` 条指令；`kv.v1` 在切卡带路径应先写入宿主内存缓冲并由后台低优先级任务异步刷盘（NVS / SD），避免同步 Flash 擦写击穿 30 ms 上限。
 2. **二进制 IDL 代码生成器选型**：`abi/*.api` 倾向手写极简 Python 代码生成器（参考 `Free-Ink/dessen`，零外部工具依赖、生成纯 C11 结构体与打包函数），待在 Phase 0 首份 `ui_tree.api` 落地时定稿。
 3. **字体资源归属**：UI 字体与阅读正文字体均占用大量 Flash/PSRAM，建议由宿主维护统一的 `CART_SCOPE_SYSTEM` 字体管理器，按字体 ID 供 UI 后端与领域引擎共享，避免双份加载。
-4. **`.cart` 镜像编码与校验**仍需确定文件头（魔数 `CART`）、Manifest 与各段的偏移、长度、编码和 CRC32 覆盖范围。打包器与加载器应核对内存声明和实际段布局，拒绝相互矛盾的镜像。
+4. **`.cart` 镜像编码与校验**仍需确定文件头（魔数 `CART`）、Manifest 与各段的偏移、长度、编码和 CRC32 覆盖范围。架构与镜像大小由打包器填写（§3.6）。打包器与加载器应核对内存声明和实际段布局，拒绝相互矛盾的镜像。

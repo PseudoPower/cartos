@@ -56,17 +56,16 @@ void hl_init(hl_env_t *env, const cart_registry_t *reg, const char *home, const 
         .ctx = env, .alloc_fn = hl_alloc, .free_fn = hl_free, .now_us = now_us,
         .lock_fn = lock, .unlock_fn = unlock
     };
-    cart_native_runner_init(&env->runner, &sys);
+    cart_native_runner_init(&env->runner, &sys, reg);
     cart_static_loader_init(&env->loader, reg);
     env->cfg = (cart_host_cfg_t){
         .sys = sys,
-        .runner = cart_native_runner_interface(&env->runner),
+        .runners[CART_ARCH_NATIVE] = cart_native_runner_interface(&env->runner),
         .loader = cart_static_loader_interface(&env->loader),
         .mode = CART_HOST_MODE_LAUNCHER,
         .home_app_id = home,
         .fallback_app_id = fallback,
         .supported_abi_ver = CART_GUEST_ABI_VERSION,
-        .runner_arch = CART_ARCH_NATIVE,
         .max_app_ram_bytes = 256u * KIB,
         .memory = {
             .max_app_host_bytes = 1u * MIB, .app_pool_bytes = 2u * MIB,

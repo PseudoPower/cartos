@@ -120,10 +120,14 @@ static void test_runner_rejects_bad_images(void)
     static const cart_native_app_entry_t no_code = {4u, NULL};
     const uint8_t *good = (const uint8_t *)(const void *)&app_script;
     hl_init(&env, &reg, "home", "fallback");
-    const cart_runner_t r = env.cfg.runner;
+    const cart_runner_t r = env.cfg.runners[CART_ARCH_NATIVE];
     assert(r.load(r.ctx, NULL, sizeof(app_script)) == CART_ERR_INVALID);
     assert(r.load(r.ctx, good, sizeof(app_script) - 1u) == CART_ERR_INVALID);
     assert(r.load(r.ctx, (const uint8_t *)(const void *)&no_code, sizeof(no_code)) == CART_ERR_INVALID);
+    /* A perfect copy of a trusted entry is still not the trusted entry. */
+    const cart_native_app_entry_t forged = app_script;
+    assert(r.load(r.ctx, (const uint8_t *)(const void *)&forged, sizeof(forged)) == CART_ERR_INVALID);
+    assert(env.live_allocs == 0u);
     assert(r.step(r.ctx, NULL, NULL, NULL, 1u, 0u) == CART_STEP_FAULT);
     assert(r.load(r.ctx, good, sizeof(app_script)) == CART_OK);
     assert(r.load(r.ctx, good, sizeof(app_script)) == CART_ERR_BUSY);
@@ -136,7 +140,8 @@ static void test_registry_rules(void)
     static const char id32[] = "0123456789012345678901234567890"; /* 31 + NUL fits */
     static const char id33[] = "01234567890123456789012345678901";
     static const char name49[] = "0123456789012345678901234567890123456789012345678";
-    static const cart_manifest_t tiny = {.id = "x", .ram_bytes = 8u};
+    static const cart_manifest_t tiny = {.id = "x", .arch = CART_ARCH_NATIVE, .ram_bytes = 8u};
+    static const cart_manifest_t rv32 = {.id = "b", .arch = CART_ARCH_RV32IM, .ram_bytes = 1024u};
     cart_static_app_t t[2] = {apps[0], apps[1]};
     const cart_registry_t r = {t, 2u};
     const cart_static_app_t *bad = NULL;
@@ -160,6 +165,7 @@ static void test_registry_rules(void)
     BAD(name, NULL);
     BAD(manifest, NULL);
     BAD(manifest, &tiny); /* state larger than declared RAM */
+    BAD(manifest, &rv32); /* native entry would reach the VM */
     BAD(entry, NULL);
 #undef BAD
     t[1] = apps[1];

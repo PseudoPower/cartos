@@ -4,6 +4,9 @@
 Missing resource fields become 0. Anything ambiguous is an error: unknown or
 repeated keys, numbers that are not plain integers, values out of range, and
 declarations that contradict each other. Nothing is written on error.
+
+The JSON describes the application, not one build of it. The architecture and
+the copied image size differ per build, so the build passes them as options.
 """
 import argparse
 import json
@@ -91,7 +94,7 @@ def dependencies(root, key):
     return out
 
 
-def parse(source):
+def parse(source, arch, image_bytes):
     try:
         root = json.loads(source, object_pairs_hook=unique_object, parse_constant=no_constant)
     except ValueError as exc:
@@ -110,16 +113,11 @@ def parse(source):
     if "version" in root:
         text(root["version"], "version", 64)
 
-    runtime = section(root, "runtime", ("abi", "arch", "ram_bytes", "image_bytes"), True)
+    runtime = section(root, "runtime", ("abi", "ram_bytes"), True)
     m["abi"] = integer(runtime, "abi", "runtime.", 1, U16)
-    arch = runtime.get("arch")
-    if not isinstance(arch, str) or arch not in ARCHES:
-        raise ManifestError(f"runtime.arch: expected one of {', '.join(ARCHES)}")
     m["arch"] = ARCHES[arch]
     m["ram"] = integer(runtime, "ram_bytes", "runtime.", 0, U32, 0)
-    m["image"] = integer(runtime, "image_bytes", "runtime.", 0, U32, 0)
-    if arch == "native" and m["image"] != 0:
-        raise ManifestError("runtime.image_bytes: must be 0 for native")
+    m["image"] = image_bytes
 
     low, high = "host_memory_min_bytes", "host_memory_preferred_bytes"
     resources = section(root, "resources", (low, high), False)
@@ -184,11 +182,18 @@ def main(argv=None):
     ap.add_argument("manifest", type=pathlib.Path)
     ap.add_argument("--symbol", required=True, help="C identifier prefix")
     ap.add_argument("--out-dir", required=True, type=pathlib.Path)
+    ap.add_argument("--arch", required=True, choices=ARCHES, help="target of this build")
+    ap.add_argument("--image-bytes", type=int, default=0,
+                    help="RAM taken by copied code and constants, 0 when run in place")
     args = ap.parse_args(argv)
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.symbol):
         ap.error("--symbol must be a C identifier")
+    if not 0 <= args.image_bytes <= U32:
+        ap.error(f"--image-bytes must be within 0..{U32}")
+    if args.arch == "native" and args.image_bytes != 0:
+        ap.error("--image-bytes must be 0 for native")
     try:
-        m = parse(args.manifest.read_bytes().decode("utf-8"))
+        m = parse(args.manifest.read_bytes().decode("utf-8"), args.arch, args.image_bytes)
     except (OSError, UnicodeDecodeError, ManifestError) as exc:
         print(f"{args.manifest}: {exc}", file=sys.stderr)
         return 1

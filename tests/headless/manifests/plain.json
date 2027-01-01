@@ -1,5 +1,5 @@
 {
   "id": "plain", "name": "Notes",
-  "runtime": { "abi": 1, "arch": "native", "ram_bytes": 4096 },
+  "runtime": { "abi": 1, "ram_bytes": 4096 },
   "requires": { "probe": 1 }
 }

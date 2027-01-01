@@ -4,7 +4,7 @@
 #include "cart_guest.h"
 #include "cart_host.h"
 
-/* Built-in applications, shared read-only by the loader and the catalog.
+/* Built-in native applications, shared read-only by the loader and the catalog.
  * Keep the table and everything it points to unchanged while a host uses it. */
 typedef struct {
     const char                    *id;       /* registration ID, checked against the manifest */
@@ -22,7 +22,8 @@ typedef struct {
 const cart_static_app_t *cart_registry_find(const cart_registry_t *reg, const char *id);
 
 /* Run once before creating the host. Rejects what makes the table unusable:
- * missing or oversized fields, duplicate IDs, state larger than the declared
+ * missing or oversized fields, duplicate IDs, a manifest that is not native
+ * (the entry would reach the wrong runner), state larger than the declared
  * RAM, and unknown home / fallback IDs (NULL skips that check). An incompatible
  * manifest is NOT rejected: preflight reports it, so a Launcher can show why.
  * out_bad (optional) receives the offending record, NULL when not tied to one. */

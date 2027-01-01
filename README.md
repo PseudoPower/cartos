@@ -45,7 +45,7 @@ CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、m
 | ESP32-S31（Metalio `470`）、ESP32-S3（`397`） | 产品固件用 ESP-IDF 启动硬件，接入 BSP，装配 CartOS 和内置应用 | 可烧录的固件镜像 |
 | macOS / Linux（含树莓派） | 宿主直接运行在本机，通过 POSIX 和 SDL2 接入文件系统、窗口与输入，无需 ESP-IDF 或 ESP32 模拟器 | `cartos-host`，macOS 可封装为 `.app` |
 
-宿主按操作系统和 CPU 分别编译。Phase 0 先把原生 C 应用链接进各自宿主。Phase 1 引入 RV32IM 执行器后，满足相同 ABI 和服务要求的平台可以运行同一份 `.cart` 字节码。
+宿主按操作系统和 CPU 分别编译。Phase 0 先把原生 C 应用链接进各自宿主。Phase 1 引入 RV32IM 执行器后，两种应用可在[同一宿主内混用](docs/design.md#73-原生与-vm-应用混用)，满足相同 ABI 和服务要求的平台可以运行同一份 `.cart` 字节码。
 
 ### macOS / Linux 原生运行模式
 

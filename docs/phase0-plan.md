@@ -2,9 +2,9 @@
 
 > **目标**：在不引入 RV32IM 虚拟机解释器的前提下，先把 **CartOS Core（`libcartos.a`）**、**核心生命周期与异步安全不变量**、**最小服务 ABI v0.1**、**macOS / Linux 双模式原生宿主**以及 **ESP32-S31（`470`）参考真机闭环**全部跑通并建立可重复回归测试体系，为 Phase 1 零业务改动切换 RV32IM VM 奠定可靠基石。
 >
-> **参考规范**：[架构与详细设计（v0.5）](design.md) · [宿主核心头文件](../core/include/cart_host.h) · [R1](2026-12-31-review-r1.md) · [R2](2026-12-31-review-r2.md)
+> **参考规范**：[架构与详细设计（v0.6）](design.md) · [宿主核心头文件](../core/include/cart_host.h) · [R1](2026-12-31-review-r1.md) · [R2](2026-12-31-review-r2.md)
 
-**当前可运行**的 [头文件与规则检查](../tools/check_headers.sh) 覆盖结构布局、预算模型、加载引用、时限、首项诊断和失败通知、普通事件轮转、Surface 边界及[资源账本](../tests/test_memory.c)。内核本身只用 C11，原生并发测试用 pthread 实现 HAL 锁。T01–T17 与 [T18–T24](#61-资源账户回归) 是各里程碑的验收要求。M1 的内核与 T00–T14、T18–T21 已实现。M2 的 T15、T22 和 T16 的 M2 部分也已实现。桌面宿主、真实服务和真机集成尚待实现。
+**当前可运行**的 [头文件与规则检查](../tools/check_headers.sh) 覆盖结构布局、预算模型、加载引用、时限、首项诊断和失败通知、普通事件轮转、Surface 边界及[资源账本](../tests/test_memory.c)。内核本身只用 C11，原生并发测试用 pthread 实现 HAL 锁。T01–T17 与 [T18–T25](#61-资源账户回归) 是各里程碑的验收要求。M1 的内核与 T00–T14、T18–T21、T25 已实现。M2 的 T15、T22 和 T16 的 M2 部分也已实现。桌面宿主、真实服务和真机集成尚待实现。
 
 ---
 
@@ -30,7 +30,7 @@ cartos/
 ├── CMakeLists.txt                   # include(CTest)；BUILD_TESTING=OFF 时只构建 cartos_core
 ├── core/
 │   ├── CMakeLists.txt               # 产出静态库 cartos_core (libcartos.a)，仅暴露 core/include
-│   ├── include/cart_host.h          # 唯一公开头文件（v0.5）
+│   ├── include/cart_host.h          # 唯一公开头文件（v0.6）
 │   └── src/
 │       ├── cart_rules.h             # 已有私有规则，主循环复用加载引用、计时、诊断与派发逻辑
 │       ├── cart_mem_internal.h      # 已有定容账本与生命周期内部接口
@@ -88,7 +88,7 @@ cartos/
 
 | 编号 | 用例名 | 覆盖契约与来源 |
 |---|---|---|
-| T00 | `test_t00_create_oom_and_zero_runtime_alloc` | 建核失败回滚、非法配置与初始化后零运行期分配。**R3-7** 首次 HAL 分配前拒绝无法用 `size_t` 表示的句柄、事件和异步表字节数（`cap > SIZE_MAX / sizeof(slot)`）。64 位宿主用辅助函数按 32 位上限核对边界。**R3-6** `supported_abi_ver` 或 `runner_arch` 为 0 时创建失败 |
+| T00 | `test_t00_create_oom_and_zero_runtime_alloc` | 建核失败回滚、非法配置与初始化后零运行期分配。**R3-7** 首次 HAL 分配前拒绝无法用 `size_t` 表示的句柄、事件和异步表字节数（`cap > SIZE_MAX / sizeof(slot)`）。64 位宿主用辅助函数按 32 位上限核对边界。**R3-6** `supported_abi_ver` 为 0、没有执行器、执行器只填了部分函数或占用 0 号项时创建失败 |
 | T01 | `test_handle_gen_type_scope` | 句柄代际防 UAF、类型错配返回 `NULL`、`APP` 回收而 `SYSTEM` 存活。**R3-4** Guest 归还 `SYSTEM` 句柄返回 `CART_ERR_DENIED`，归还被拒、切换应用、最终 destroy 后析构计数依次为 0、0、1，`APP` 句柄仍可归还 |
 | T02 | `test_r1_p1_stale_async_resource` | **R1-P1-1**：A 渲染完成前切到 B，放行后 B 无新增句柄/事件，缓冲 `dtor` 恰好调用 1 次；另覆盖 `READY` 未交付前切换 & 句柄表满两条路径。**R2-3** 在 Worker 取到文档后设屏障，覆写请求原文，再分别关书、卸载。旧 ID 立即失效，Worker 仍读原值，最后引用释放才析构一次。同步入队失败与排队取消也要归还副本和引用，同代际取消仍须收到一次取消终态 |
 | T03 | `test_r1_p1_start_before_system_event` | **R1-P1-2**：队列容量=1 且存 1 条系统通知，切到 B 且 `START` 首拍 `BUDGET_HIT`；断言严格收到 `START -> NULL -> 系统通知`，`START` 仅 1 次，`needs_more` 全程准确。**R3-5** 向空、半满和全满队列投递 `START`、`PAUSE`、`ASYNC_DONE`、`LAUNCH_FAILED` 以及未定义的类型值（0、9、65535）均返回 `CART_ERR_INVALID`，队列内容、唤醒次数和 Runner 日志不变（同时覆盖 T06 的完成通道），四种普通类型照常送达 |
@@ -98,7 +98,7 @@ cartos/
 | T07 | `test_r1_p2_launch_args_and_blob_read` | **R1-P2-3**：64 B 参数返回后立即覆写原缓冲仍读到原值；65 B 同步返 `CART_ERR_OVERFLOW`；1 KB `CART_TYPE_BLOB` 经 `blob_read()` 分块读并自动回收 |
 | T08 | `test_preflight_keeps_foreground_alive` | 候选卡带缺服务 / 版本不兼容（仅 v2 求 v1） / 授权拒绝 / RAM 或镜像超限 / 架构错配；断言原前台未收 `PAUSE`，句柄/代际/在途请求完整保留，且满 FIFO 下仍收到 `CART_EV_LAUNCH_FAILED`。**R2-5/7** 请求 B 读到 C，A 续跑时再请求 C 必须 BUSY，B 的 ID、非法清单原因及 64 B 快照不被覆盖。交付后再受理 C，若也失败则收到独立诊断。**R3-1** 同一时钟边界下 LAUNCH_FAILED 恰好交付一次，交付前新请求保持 BUSY |
 | T09 | `test_two_stage_loader_toctou_and_cancel` | Stage 1 预检通过后 Stage 2 模拟拔卡/文件变更返回 `CART_LOAD_ERROR`，触发正确回落；预检期间原应用故障时取消 `candidate_load_id` 无泄漏。**R2-1** begin_inspect 同步失败不释放，正文未交付取消只释放 NULL，runner.load 失败释放原 buf，成功则先 unload 后归还。每个成功 inspect 恰好释放一次，迟到 I/O 不得提交结果。**R3-3** 整机冷启动时 `cart_host_start` 遇到同步 begin_inspect 失败后加载 fallback，未取得的 load_id 不调用 release |
-| T10 | `test_service_version_and_policy_parity` | 同时注册 `reader` v1/v2 时绑定准确；仅注册 v2 时预检与 `svc_bind` 均拒绝 v1（`CART_ERR_VERSION`）；`authorize_svc` 拒绝返回 `CART_ERR_DENIED`。**R2-7** 用 RV32IM Mock Runner，按目标身份遍历 Audio 对设计 §3.6 样例的 reader、archive、crypto 三项必需缺失及可选 frontlight，首项为 reader。仅缺可选项通过。清单非法终止遍历。非 XIP 镜像上限为 0 或刚好等于大小通过，超 1 B 拒绝，XIP 携带非零大小非法。**R3-6** Native 清单无论是否 XIP，`image_bytes` 非 0 均拒绝 |
+| T10 | `test_service_version_and_policy_parity` | 同时注册 `reader` v1/v2 时绑定准确；仅注册 v2 时预检与 `svc_bind` 均拒绝 v1（`CART_ERR_VERSION`）；`authorize_svc` 拒绝返回 `CART_ERR_DENIED`。**R2-7** 用 RV32IM Mock Runner，按目标身份遍历 Audio 对设计 §3.6 样例的 reader、archive、crypto 三项必需缺失及可选 frontlight，首项为 reader。仅缺可选项通过。清单非法终止遍历。非 XIP 镜像上限为 0 或刚好等于大小通过，超 1 B 拒绝，XIP 携带非零大小非法。**R3-6** Native 清单的 `image_bytes` 非 0 或未标记 XIP 时均拒绝 |
 | T11 | `test_launcher_home_vs_fallback_halt` | 整机模式正常退出回 `home_app_id`，故障直切 `fallback_app_id`；模拟 `fallback_app_id` 自身加载失败/故障，进入 `CART_STOP_FALLBACK_FAILED` 无重试死循环。**R2-1** A 在 RUNNING_SLICE 等待时 B 预检通过，再分别注入 A 故障、退出、shutdown，B 仅一次 `release_load(id, NULL)` 且无正文请求。分别断言后继为 fallback、home、无，B、home 和 fallback 的 ID 各异 |
 | T12 | `test_single_app_mode_lifecycle` | 单应用模式拒绝 `launch_app`（`CART_ERR_DENIED`）；正常退出返回 `CART_STOP_APP_EXITED`；预检/加载/运行故障分别返回对应 `CART_STOP_*`。**R3-3** 冷启动时同步 begin_inspect 失败后停止为 `CART_STOP_PREFLIGHT_FAILED`，未取得的 load_id 不调用 release |
 | T13 | `test_pause_budget_and_wall_cap` | 卡带在 `CART_EV_APP_PAUSE` 死循环时，触达 `pause_budget_insns` 或 `pause_wall_timeout_ms` 即强行推进卸载，不卡住切换。**R2-2** `max_time_us = 0` 时仍传暂停绝对时限。总量 20,000、每拍 8,000 时授权 8,000/8,000/4,000。暂停最后一拍过期、故障和正常退出均继续 B，不转 fallback。**R3-2** 两拍间隔 16、30、33 ms 时 PAUSE 首次派发恰好一次，首次截止为派发时刻加 30 ms，续跑不延长。单拍截止推迟首次调用时墙钟不起算。墙钟上限为 0 时只受指令限制，指令总量为 0 时不派发 PAUSE |
@@ -216,6 +216,7 @@ cartos/
 | T22 | M2 无头 Profile 与 Manifest | 同一清单走目录、CLI 检查逻辑和启动，静态结果一致，低于最低额度时保留前台。校验缺省字段、负数、非整数、越界与降级。向 START 传 64 B 参数，验证原值完整且 arg0 为实际授予值。卸载后准入失败按 T09/T12 回落，不能持久禁用目标 |
 | T23 | M3 共享资源 | 扩展 `test_shared_surface` 到实际 reader、UI 与显示回调。共享页面只记原 APP 一次，最后一次读取后退账。共享字体、后台音频切换后保留，私有缓存和工作区释放。模拟第三方分配失败，禁止绕过额度回退普通堆 |
 | T24 | M4 低内存恢复 | 联合 T17 连切 100 次，核对账本、模块池与物理堆分配记录，旧代际不累积。分别耗尽 APP 字节、票据和连续空间，检验取消预取、保留当前页与失败回落。内置 Launcher 无法启动时，验证独立预留的原生恢复界面仍可运行 |
+| T25 | M1 `test_t25_mixed_runners` | 同一宿主装两个模拟执行器。原生桌面与 RV32IM 应用互相切换，`PAUSE`、`START` 和卸载各归其主。VM 应用退出回桌面，故障或加载失败回原生 fallback。自称 `native` 的复制镜像不触及任何执行器。未装 VM 的宿主报告架构不符及双方编号 |
 
 ### 6.2 构建与检查
 

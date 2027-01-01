@@ -1,5 +1,5 @@
 {
   "id": "launcher", "name": "桌面",
-  "runtime": { "abi": 1, "arch": "native", "ram_bytes": 8192 },
+  "runtime": { "abi": 1, "ram_bytes": 8192 },
   "requires": { "probe": 1, "catalog": 1 }
 }

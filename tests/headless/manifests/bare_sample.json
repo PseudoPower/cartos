@@ -1,1 +1,1 @@
-{ "id": "bare", "name": "Bare", "runtime": { "abi": 1, "arch": "native" } }
+{ "id": "bare", "name": "Bare", "runtime": { "abi": 1 } }

@@ -14,21 +14,23 @@ import cart_manifest_gen as gen  # noqa: E402
 
 BASE = {
     "id": "demo", "name": "Demo", "version": "1.0",
-    "runtime": {"abi": 1, "arch": "native", "ram_bytes": 1024},
+    "runtime": {"abi": 1, "ram_bytes": 1024},
     "resources": {"host_memory_min_bytes": 10, "host_memory_preferred_bytes": 20},
     "requires": {"ui.tree": 1}, "optional": {"audio": 1},
 }
 
 
-def run(source):
+def run(source, *options, arch="native"):
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         (root / "m.json").write_bytes(source if isinstance(source, bytes) else source.encode())
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            code = gen.main([str(root / "m.json"), "--symbol", "m", "--out-dir", str(root / "out")])
+            code = gen.main([str(root / "m.json"), "--arch", arch, *options, "--symbol", "m", "--out-dir", str(root / "out")])
+        manifest = root / "out" / "m_manifest.c"
+        text = manifest.read_text(encoding="utf-8") if manifest.exists() else ""
         files = sorted(p.name for p in (root / "out").glob("*")) if (root / "out").exists() else []
-        return code, err.getvalue(), files
+        return code, err.getvalue() if code else text, files
 
 
 def changed(path, value):
@@ -56,8 +58,8 @@ class ManifestGen(unittest.TestCase):
                        changed(["resources", "host_memory_preferred_bytes"], 0),
                        changed(["resources", "host_memory_preferred_bytes"], 2**32 - 1),
                        changed(["id"], "a" * 31), changed(["name"], "字" * 15)):
-            code, err, files = run(source)
-            self.assertEqual((code, err, files), (0, "", ["m_manifest.c", "m_manifest.h"]))
+            code, _, files = run(source)
+            self.assertEqual((code, files), (0, ["m_manifest.c", "m_manifest.h"]))
 
     def test_numbers(self):
         text = json.dumps(BASE)
@@ -84,14 +86,27 @@ class ManifestGen(unittest.TestCase):
         self.rejects(changed(["typo"], 1), "unknown field 'typo'")
         self.rejects(changed(["runtime", "ram"], 1), "unknown field 'ram'")
         self.rejects(changed(["resources"], [1]), "resources: expected an object")
-        for missing in (["id"], ["name"], ["runtime"], ["runtime", "abi"], ["runtime", "arch"]):
+        for missing in (["id"], ["name"], ["runtime"], ["runtime", "abi"]):
             self.rejects(changed(missing, None), missing[-1])
 
     def test_contradictions(self):
         self.rejects(changed(["optional"], {"ui.tree": 1}), "both required and optional")
         self.rejects(changed(["resources", "host_memory_preferred_bytes"], 9), "is below")
-        self.rejects(changed(["runtime", "image_bytes"], 4), "must be 0 for native")
-        self.rejects(changed(["runtime", "arch"], "xtensa"), "runtime.arch")
+
+    def test_build_options(self):
+        # One file serves every target; only the build knows these two values.
+        source = json.dumps(BASE)
+        self.rejects(changed(["runtime", "arch"], "native"), "unknown field 'arch'")
+        self.rejects(changed(["runtime", "image_bytes"], 4), "unknown field 'image_bytes'")
+        native, rv32 = run(source), run(source, "--image-bytes", "4096", arch="rv32im")
+        self.assertIn(".arch = CART_ARCH_NATIVE,\n", native[1])
+        self.assertIn(".image_bytes = 0u,\n", native[1])
+        self.assertEqual(rv32[1], native[1].replace("CART_ARCH_NATIVE", "CART_ARCH_RV32IM")
+                         .replace(".image_bytes = 0u", ".image_bytes = 4096u"))
+        for arch, size in (("native", "4"), ("xtensa", "0"), ("rv32im", "-1"),
+                           ("rv32im", "4294967296"), ("rv32im", "1.5")):
+            with self.subTest(arch=arch, size=size), self.assertRaises(SystemExit):
+                run(source, f"--image-bytes={size}", arch=arch)
 
     def test_limits(self):
         self.rejects(changed(["id"], "a" * 32), "at most 31")

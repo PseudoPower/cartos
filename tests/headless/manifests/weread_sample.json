@@ -2,7 +2,7 @@
   "id": "weread",
   "name": "微信\"读书\"?",
   "version": "1.2.0",
-  "runtime": { "abi": 1, "arch": "native", "ram_bytes": 262144 },
+  "runtime": { "abi": 1, "ram_bytes": 262144 },
   "resources": {
     "host_memory_min_bytes": 1572864,
     "host_memory_preferred_bytes": 3145728

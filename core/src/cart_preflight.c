@@ -42,9 +42,8 @@ static bool validate_manifest_structure(const char *expected_app_id,
     if (exp_len != man_len || memcmp(expected_app_id, m->id, exp_len) != 0) return false;
     if (m->abi_ver == 0u) return false;
     if (!cart_arch_supported(m->arch)) return false;
-    if (m->arch == CART_ARCH_NATIVE && m->image_bytes != 0u) return false;
-    if (is_xip && m->image_bytes != 0u) return false;
-    if (!is_xip && m->arch != CART_ARCH_NATIVE && m->image_bytes == 0u) return false;
+    if (m->arch == CART_ARCH_NATIVE && !is_xip) return false; /* never from copied bytes */
+    if (is_xip != (m->image_bytes == 0u)) return false;
     if (m->req_count > CART_MANIFEST_MAX_REQ || m->opt_count > CART_MANIFEST_MAX_OPT) {
         return false;
     }
@@ -177,10 +176,10 @@ cart_err_t cart_host_check_manifest(const cart_host_t *host,
         cart_report_issue(&first, visit, visit_ctx, &issue, false);
     }
 
-    if (manifest->arch != host->cfg.runner_arch) {
+    if (!cart_runner_installed(&host->cfg.runners[manifest->arch])) {
         init_diag(&issue, expected_app_id, CART_PF_ARCH_MISMATCH);
         issue.expected = manifest->arch;
-        issue.actual = host->cfg.runner_arch;
+        issue.actual = cart_runners_first_arch(host->cfg.runners);
         cart_report_issue(&first, visit, visit_ctx, &issue, false);
     }
 

@@ -75,6 +75,7 @@ typedef struct {
     uint16_t            args_len;
     bool                from_guest;
     bool                is_fallback;
+    uint16_t            arch; /* set by a passed preflight, selects the runner */
     uint32_t            requester_gen;
     cart_resource_req_t resources;
     cart_load_ref_t     load;

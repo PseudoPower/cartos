@@ -181,13 +181,12 @@ static void init_default_cfg(cart_host_cfg_t *cfg,
 {
     *cfg = (cart_host_cfg_t){
         .sys                   = env_hal(e),
-        .runner                = mock_runner_interface(r),
+        .runners[CART_ARCH_NATIVE] = mock_runner_interface(r),
         .loader                = mock_loader_interface(l),
         .mode                  = CART_HOST_MODE_LAUNCHER,
         .home_app_id           = "home",
         .fallback_app_id       = "fallback",
         .supported_abi_ver     = 1u,
-        .runner_arch           = CART_ARCH_NATIVE,
         .max_app_ram_bytes     = 256u * KIB,
         .max_app_image_bytes   = 128u * KIB,
         .memory                = {
@@ -204,6 +203,13 @@ static void init_default_cfg(cart_host_cfg_t *cfg,
         .async_table_cap       = 0u,
         .handle_table_cap      = 0u
     };
+}
+
+/* Makes the given runner the only one, for that architecture. */
+static void cfg_only_runner(cart_host_cfg_t *cfg, mock_runner_t *r, cart_arch_t arch)
+{
+    memset(cfg->runners, 0, sizeof(cfg->runners));
+    cfg->runners[arch] = mock_runner_interface(r);
 }
 
 /* Copied-image fixtures are RV32IM. Promote every registered app so a mixed
@@ -328,11 +334,16 @@ static void test_t00_create_oom_and_zero_runtime_alloc(void)
     g_cfg.supported_abi_ver = 0u;
     assert(cart_host_create(&g_cfg) == NULL);
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
-    g_cfg.runner_arch = 0u;
+    g_env.alloc_calls = 0u;
+    memset(g_cfg.runners, 0, sizeof(g_cfg.runners)); /* nothing can run */
+    assert(cart_host_create(&g_cfg) == NULL);
+    g_cfg.runners[0] = mock_runner_interface(&g_runner); /* no such architecture */
+    assert(cart_host_create(&g_cfg) == NULL);
+    g_cfg.runners[CART_ARCH_NATIVE] = mock_runner_interface(&g_runner);
     assert(cart_host_create(&g_cfg) == NULL);
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
-    g_env.alloc_calls = 0u;
-    g_cfg.runner_arch = 3u; /* R4-3: undefined nonzero architecture */
+    g_cfg.runners[CART_ARCH_RV32IM] = mock_runner_interface(&g_runner);
+    g_cfg.runners[CART_ARCH_RV32IM].unload = NULL; /* partly filled */
     assert(cart_host_create(&g_cfg) == NULL);
     assert(g_env.alloc_calls == 0u);
     assert(g_env.live_bytes == 0u);
@@ -1294,7 +1305,7 @@ static void test_t04_deadline_slow_load_and_r2_2(void)
     mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
 
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
-    g_cfg.runner_arch = CART_ARCH_RV32IM;
+    cfg_only_runner(&g_cfg, &g_runner, CART_ARCH_RV32IM);
     loader_use_rv32im(&g_loader);
     g_cfg.event_wall_timeout_ms = 300u;
     g_cfg.event_exec_timeout_ms = 0u; /* isolate wall clock */
@@ -2579,7 +2590,7 @@ static void test_t09_two_stage_loader(void)
     mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
 
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
-    g_cfg.runner_arch = CART_ARCH_RV32IM;
+    cfg_only_runner(&g_cfg, &g_runner, CART_ARCH_RV32IM);
     loader_use_rv32im(&g_loader);
     cart_host_t *host = cart_host_create(&g_cfg);
     assert(host != NULL);
@@ -2706,7 +2717,7 @@ static void test_t10_version_policy_and_visitor(void)
 
     t10_auth_t auth = {0};
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
-    g_cfg.runner_arch = CART_ARCH_RV32IM;
+    cfg_only_runner(&g_cfg, &g_runner, CART_ARCH_RV32IM);
     g_cfg.max_app_image_bytes = 0u; /* 0 = unlimited even for non-XIP */
     g_cfg.authorize_svc = t10_authorize;
     g_cfg.authorize_ctx = &auth;
@@ -2807,8 +2818,8 @@ static void test_t10_version_policy_and_visitor(void)
 
     assert(cart_host_destroy(host) == CART_OK);
 
-    /* R3-6: Native image occupancy must be 0 whether or not the image is XIP. */
-    g_cfg.runner_arch = CART_ARCH_NATIVE;
+    /* R3-6: Native image occupancy must be 0. Copied bytes never count as native code. */
+    cfg_only_runner(&g_cfg, &g_runner, CART_ARCH_NATIVE);
     g_cfg.max_app_image_bytes = 128u * KIB;
     host = cart_host_create(&g_cfg);
     assert(host != NULL);
@@ -2820,7 +2831,8 @@ static void test_t10_version_policy_and_visitor(void)
     native_m.ram_bytes = 65536u;
     native_m.image_bytes = 0u;
     assert(cart_host_check_manifest(host, "native_app", &native_m, true, &first, NULL, NULL, NULL) == CART_OK);
-    assert(cart_host_check_manifest(host, "native_app", &native_m, false, &first, NULL, NULL, NULL) == CART_OK);
+    assert(cart_host_check_manifest(host, "native_app", &native_m, false, &first, NULL, NULL, NULL) == CART_ERR_INVALID);
+    assert(first.reason == CART_PF_MANIFEST_INVALID);
     native_m.image_bytes = 4u;
     assert(cart_host_check_manifest(host, "native_app", &native_m, true, &first, NULL, NULL, NULL) == CART_ERR_INVALID);
     assert(first.reason == CART_PF_MANIFEST_INVALID);
@@ -3496,7 +3508,7 @@ static void test_t18_21_host_memory_integration(void)
         .name = "reader", .version = 1u, .memory = {.max_app_bytes = UINT32_MAX}
     };
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
-    g_cfg.runner_arch = CART_ARCH_RV32IM;
+    cfg_only_runner(&g_cfg, &g_runner, CART_ARCH_RV32IM);
     loader_use_rv32im(&g_loader);
     g_cfg.home_app_id = "fallback";
     g_cfg.memory = (cart_mem_profile_t){100u, 100u, 128u, 32u};
@@ -4003,6 +4015,101 @@ static void test_t20_cancel_after_acceptance(void)
     t20_teardown(host);
 }
 
+/* =========================================================================
+ * T25: One host, one runner per architecture, chosen by the manifest
+ * ========================================================================= */
+static cart_step_status_t t25_step(mock_runner_t *r, void *ctx, cart_host_t *host,
+                                   const cart_guest_ops_t *ops, const cart_event_t *ev,
+                                   uint32_t insn, uint64_t dl)
+{
+    (void)r; (void)ctx; (void)host; (void)ops; (void)insn; (void)dl;
+    if (ev && ev->type == CART_EV_KEY) return ev->arg0 ? CART_STEP_FAULT : CART_STEP_EXITED;
+    return CART_STEP_WAITING;
+}
+
+static void t25_expect(const mock_runner_t *on, const uint8_t *image, const mock_runner_t *off)
+{
+    assert(on->is_loaded && on->loaded_image == image && !off->is_loaded);
+    assert(on->load_calls == on->unload_calls + 1u && off->load_calls == off->unload_calls);
+}
+
+static void t25_key(cart_host_t *host, uint32_t fault)
+{
+    const cart_event_t ev = {
+        .type = CART_EV_KEY, .target_app_gen = cart_host_app_gen(host), .arg0 = fault
+    };
+    assert(cart_post_event(host, &ev) == CART_OK);
+    pump_until_running(host, 16u);
+}
+
+static void test_t25_mixed_runners(void)
+{
+    static mock_runner_t vm;
+    env_init(&g_env);
+    mock_runner_init(&g_runner, t25_step, NULL);
+    mock_runner_init(&vm, t25_step, NULL);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+    mock_app_entry_t *cart = mock_loader_add_app(&g_loader, "cart", g_img_a, sizeof(g_img_a), false);
+
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.runners[CART_ARCH_RV32IM] = mock_runner_interface(&vm);
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_start(host, "home", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    t25_expect(&g_runner, g_img_home, &vm);
+
+    /* Native -> VM: PAUSE goes to the old runner, START to the new one. */
+    assert(cart_host_request_switch(host, "cart", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    t25_expect(&vm, g_img_a, &g_runner);
+    assert(g_runner.log[g_runner.log_count - 1u].ev.type == CART_EV_APP_PAUSE);
+    assert(vm.log_count == 1u && vm.log[0].ev.type == CART_EV_APP_START);
+
+    t25_key(host, 0u); /* VM app exits to native home */
+    t25_expect(&g_runner, g_img_home, &vm);
+
+    assert(cart_host_request_switch(host, "cart", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    t25_key(host, 1u); /* VM app faults to native fallback */
+    t25_expect(&g_runner, g_img_fb, &vm);
+
+    vm.fail_next_load = CART_ERR_NOMEM; /* failed VM load leaves native recovery intact */
+    assert(cart_host_request_switch(host, "cart", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    assert(vm.load_calls == vm.unload_calls + 1u && !vm.is_loaded);
+    assert(g_runner.is_loaded && g_runner.loaded_image == g_img_fb);
+
+    /* Copied bytes that call themselves native reach neither runner. */
+    const uint32_t vm_loads = vm.load_calls, native_loads = g_runner.load_calls;
+    cart->manifest.arch = CART_ARCH_NATIVE;
+    cart->manifest.image_bytes = 0u;
+    assert(cart_host_request_switch(host, "cart", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    assert(vm.load_calls == vm_loads && g_runner.load_calls == native_loads);
+    assert(g_runner.is_loaded && g_runner.loaded_image == g_img_fb);
+
+    cart_host_shutdown(host);
+    assert(!g_runner.is_loaded && mock_loader_live_count(&g_loader) == 0u);
+    assert(cart_host_destroy(host) == CART_OK);
+
+    /* A host without the VM still refuses the cartridge, and says what it runs. */
+    cart->manifest.arch = CART_ARCH_RV32IM;
+    cart->manifest.image_bytes = (uint32_t)cart->image_len;
+    cfg_only_runner(&g_cfg, &g_runner, CART_ARCH_NATIVE);
+    host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    cart_preflight_diag_t first;
+    assert(cart_host_check_manifest(host, "cart", &cart->manifest, false, &first, NULL, NULL,
+                                    NULL) == CART_ERR_INVALID);
+    assert(first.reason == CART_PF_ARCH_MISMATCH);
+    assert(first.expected == CART_ARCH_RV32IM && first.actual == CART_ARCH_NATIVE);
+    assert(cart_host_destroy(host) == CART_OK);
+    env_destroy(&g_env);
+}
+
 typedef void (*test_fn_t)(void);
 static test_fn_t volatile g_test_suite[] = {
     test_t00_create_oom_and_zero_runtime_alloc,
@@ -4027,7 +4134,8 @@ static test_fn_t volatile g_test_suite[] = {
     test_t14_destroy_with_live_ticket,
     test_t18_21_host_memory_integration,
     test_t20_svc_start_rejections,
-    test_t20_cancel_after_acceptance
+    test_t20_cancel_after_acceptance,
+    test_t25_mixed_runners
 };
 
 int main(void)
