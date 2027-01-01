@@ -646,7 +646,10 @@ cart_host_t *cart_host_create(const cart_host_cfg_t *cfg);
  * Product then stops and joins ALL producers (including loader, UI/display
  * and L2 workers), drains outstanding reads and only then calls destroy to
  * reap SYSTEM handles. Flush module pools and release backing tickets
- * before freeing the ledger. Keep module contexts alive throughout. */
+ * before freeing the ledger. Keep module contexts alive throughout.
+ * After SYSTEM dtors, destroy frees host memory only if all three pools hold
+ * zero reserved and committed bytes. Otherwise it frees nothing and host stays
+ * valid for settling the remaining tickets and calling destroy again. */
 void         cart_host_shutdown(cart_host_t *host);
 void         cart_host_destroy(cart_host_t *host);
 

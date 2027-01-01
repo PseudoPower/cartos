@@ -1697,6 +1697,9 @@ typedef struct {
     uint32_t          gen;
     uint32_t          req_id;
     cart_mem_ticket_t ticket;
+    cart_mem_ticket_t background_ticket;
+    cart_mem_ticket_t cache_ticket;
+    uint32_t          cache_freed;
     pthread_mutex_t   mu;
     pthread_cond_t    cv;
     bool              in_worker;
@@ -1722,6 +1725,15 @@ static void t14_surf_dtor(void *ptr, void *ctx)
     pthread_mutex_lock(&m->mu);
     ++m->surf_freed;
     pthread_mutex_unlock(&m->mu);
+}
+
+/* SYSTEM cache: storage and ticket live until the handle is reaped by destroy. */
+static void t14_cache_dtor(void *ptr, void *ctx)
+{
+    t14_mt_t *m = (t14_mt_t *)ctx;
+    env_free(&g_env, ptr);
+    assert(cart_mem_release(cart_host_memory(m->host), m->cache_ticket) == CART_OK);
+    ++m->cache_freed;
 }
 
 static void *t14_spam_worker(void *arg)
@@ -1750,6 +1762,7 @@ static void *t14_doc_worker(void *arg)
     const cart_async_resource_t res = {CART_TYPE_SURFACE, &surf, t14_surf_dtor, m};
     assert(cart_complete_async(m->host, m->gen, m->req_id, CART_OK, NULL, 0u, &res) == CART_ERR_STALE);
     assert(cart_mem_release(cart_host_memory(m->host), m->ticket) == CART_OK);
+    assert(cart_mem_release(cart_host_memory(m->host), m->background_ticket) == CART_OK);
 
     pthread_mutex_lock(&m->mu);
     if (--m->doc_refs == 0u) ++m->doc_freed;
@@ -1785,7 +1798,8 @@ static void test_t14_multithread_shutdown(void)
     mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
 
     static const cart_service_t svc = {
-        .name = "reader", .version = 1u, .memory = {.max_app_bytes = UINT32_MAX},
+        .name = "reader", .version = 1u,
+        .memory = {.max_app_bytes = UINT32_MAX, .allow_system = true, .allow_background = true},
         .call_async = t06_noop_async
     };
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
@@ -1807,6 +1821,15 @@ static void test_t14_multithread_shutdown(void)
     const cart_mem_account_t acc = {m.gen, 1u, CART_MEM_APP};
     assert(cart_mem_reserve(cart_host_memory(host), acc, 4096u, &m.ticket) == CART_OK);
     assert(cart_mem_commit(cart_host_memory(host), m.ticket, 4096u) == CART_OK);
+    const cart_mem_account_t bg_acc = {0u, 1u, CART_MEM_BACKGROUND};
+    assert(cart_mem_reserve(cart_host_memory(host), bg_acc, 1024u, &m.background_ticket) == CART_OK);
+    const cart_mem_account_t sys_acc = {0u, 1u, CART_MEM_SYSTEM};
+    assert(cart_mem_reserve(cart_host_memory(host), sys_acc, 2048u, &m.cache_ticket) == CART_OK);
+    void *cache = env_alloc(&g_env, 2048u);
+    assert(cache != NULL);
+    assert(cart_mem_commit(cart_host_memory(host), m.cache_ticket, 2048u) == CART_OK);
+    assert(cart_handle_create(host, CART_TYPE_USER + 2u, CART_SCOPE_SYSTEM, cache,
+                              t14_cache_dtor, &m) != CART_HANDLE_INVALID);
 
     assert(post_ev(host, CART_EV_UI, 0u, m.gen, 0u, 0u, 0) == CART_OK);
     pump_until_running(host, 8u);
@@ -1836,13 +1859,67 @@ static void test_t14_multithread_shutdown(void)
     cart_mem_stats_t ms;
     assert(cart_mem_snapshot(cart_host_memory(host), &ms) == CART_OK);
     assert(ms.app_pool.reserved_bytes == 0u && ms.app_pool.committed_bytes == 0u);
+    assert(ms.background.reserved_bytes == 0u && ms.background.committed_bytes == 0u);
+    assert(ms.system.reserved_bytes == 0u && ms.system.committed_bytes == 2048u);
+    assert(m.cache_freed == 0u);
 
-    /* Phase 2: destroy */
+    /* Phase 2: destroy reaps the SYSTEM cache first, so its pool check passes
+     * and every Core allocation is returned. */
     cart_host_destroy(host);
+    assert(m.cache_freed == 1u && g_env.live_bytes == 0u);
     assert(mock_loader_live_count(&g_loader) == 0u);
     assert(pthread_mutex_destroy(&m.mu) == 0);
     assert(pthread_cond_destroy(&m.cv) == 0);
     env_destroy(&g_env);
+}
+
+/* A ticket left in any pool, reserved or committed, must keep the ledger alive. */
+static void test_t14_destroy_with_live_ticket(void)
+{
+    static const cart_service_t svc = {
+        .name = "reader", .version = 1u,
+        .memory = {.max_app_bytes = UINT32_MAX, .allow_system = true, .allow_background = true}
+    };
+    static const cart_mem_pool_t pools[] = {CART_MEM_APP, CART_MEM_SYSTEM, CART_MEM_BACKGROUND};
+
+    for (unsigned i = 0; i < 6u; ++i) {
+        const cart_mem_pool_t pool = pools[i / 2u];
+        const bool committed = (i % 2u) != 0u;
+        env_init(&g_env);
+        mock_runner_init(&g_runner, NULL, NULL);
+        mock_loader_init(&g_loader, env_now_us, &g_env);
+        mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+        mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+        init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+        cart_host_t *host = cart_host_create(&g_cfg);
+        assert(host != NULL);
+        assert(cart_register_service(host, &svc, NULL) == CART_OK);
+        assert(cart_host_request_switch(host, "home", NULL, 0u) == CART_OK);
+        pump_until_running(host, 16u);
+
+        const cart_mem_account_t acc = {
+            (pool == CART_MEM_APP) ? cart_host_app_gen(host) : 0u, 1u, pool
+        };
+        cart_mem_ticket_t ticket = 0u;
+        assert(cart_mem_reserve(cart_host_memory(host), acc, 64u, &ticket) == CART_OK);
+        if (committed) assert(cart_mem_commit(cart_host_memory(host), ticket, 64u) == CART_OK);
+        test_obj_t obj = {.tag = 14};
+        assert(cart_handle_create(host, CART_TYPE_USER + 1u, CART_SCOPE_SYSTEM, &obj,
+                                  obj_dtor, NULL) != CART_HANDLE_INVALID);
+
+        cart_host_shutdown(host);
+        const size_t core_bytes = g_env.live_bytes;
+        const uint32_t frees = g_env.free_calls;
+        cart_host_destroy(host);
+        assert(obj.dtor_calls == 1u); /* SYSTEM handles are reaped either way */
+        assert(g_env.live_bytes == core_bytes && g_env.free_calls == frees);
+
+        /* Late settlement is still safe, after which destroy completes. */
+        assert(cart_mem_release(cart_host_memory(host), ticket) == CART_OK);
+        cart_host_destroy(host);
+        assert(obj.dtor_calls == 1u && g_env.live_bytes == 0u);
+        env_destroy(&g_env);
+    }
 }
 
 /* =========================================================================
@@ -2407,6 +2484,7 @@ static test_fn_t volatile g_test_suite[] = {
     test_t12_single_app_mode,
     test_t13_pause_budget_and_wall,
     test_t14_multithread_shutdown,
+    test_t14_destroy_with_live_ticket,
     test_t18_21_host_memory_integration,
     test_t20_svc_start_rejections,
     test_t20_cancel_after_acceptance
