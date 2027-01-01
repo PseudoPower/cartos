@@ -35,6 +35,7 @@ cartos_desktop_test(test_ibreader
     cartos_test_driver cartos_mod_ibreader cartos_ibreader_builtin cartos_port_posix cartos_port_panel)
 target_compile_definitions(test_ibreader PRIVATE BOOK_DIR="${books}" BOOK="book.ikb")
 add_dependencies(test_ibreader cartos_books)
+cartos_desktop_test(test_timer cartos_test_driver cartos_mod_timer)
 cartos_desktop_test(test_audio cartos_test_driver cartos_mod_audio cartos_port_posix)
 
 # The host as a whole. The library of the tour has a book and 30 s of music.
@@ -75,4 +76,4 @@ add_dependencies(test_acceptance cartos_library)
 add_test(NAME no_heap_of_their_own COMMAND ${CMAKE_COMMAND} -E env NM=${CMAKE_NM}
     ${PROJECT_SOURCE_DIR}/tools/check_heap.sh $<TARGET_FILE:lvgl> $<TARGET_FILE:reader> $<TARGET_FILE:ikb>
     $<TARGET_FILE:cartos_mod_ibreader> $<TARGET_FILE:cartos_ui_lvgl> $<TARGET_FILE:cartos_mod_font>
-    $<TARGET_FILE:cartos_ui_surface> $<TARGET_FILE:cartos_mod_audio>)
+    $<TARGET_FILE:cartos_mod_timer> $<TARGET_FILE:cartos_ui_surface> $<TARGET_FILE:cartos_mod_audio>)

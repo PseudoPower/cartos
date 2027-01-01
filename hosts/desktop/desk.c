@@ -166,6 +166,8 @@ static bool create_modules(desk_t *d)
         reader.notify = (cart_notify_t){cart_worker_notify, &d->worker[0]};
         audio.notify = (cart_notify_t){cart_worker_notify, &d->worker[1]};
     }
+    err = mod_timer_create(&ui.sys, &d->timer);
+    if (err != CART_OK) return complain("cannot start timers", err);
     err = mod_ibreader_create(&reader, &d->reader);
     if (err != CART_OK) return complain("cannot start the reader", err);
     err = mod_audio_create(&audio, &d->audio);
@@ -200,7 +202,8 @@ static bool create_host(desk_t *d)
     d->catalog = cart_mod_catalog_service(c->apps);
     err = cart_register_service(d->host, &d->catalog, NULL);
     const cart_service_t impls[DESK_SERVICES] = {
-        cart_ui_lvgl_service(d->ui), mod_ibreader_service(d->reader), mod_audio_service(d->audio)
+        cart_ui_lvgl_service(d->ui), mod_ibreader_service(d->reader),
+        mod_timer_service(d->timer), mod_audio_service(d->audio)
     };
     if (err == CART_OK) {
         err = cart_profile_assemble(d->host, profile, impls, c->small ? DESK_SERVICES - 1u : DESK_SERVICES,
@@ -256,6 +259,7 @@ bool desk_destroy(desk_t *d)
         if (d->worker[i].running) cart_worker_stop(&d->worker[i]);
         cart_worker_deinit(&d->worker[i]);
     }
+    mod_timer_destroy(d->timer);
     mod_audio_destroy(d->audio);
     if (d->reader) {
         const cart_err_t err = mod_ibreader_destroy(d->reader);
@@ -327,6 +331,8 @@ uint32_t desk_step(desk_t *d)
     }
     if (!d->cfg.threads && work_inline(d)) more = true;
     uint32_t wait = cart_ui_lvgl_tick(d->ui);
+    const uint32_t timer = mod_timer_tick(d->timer);
+    if (timer < wait) wait = timer;
     if (!d->cfg.threads) {
         const uint32_t audio = until(sys_now(&d->sys[DESK_SYS_AUDIO]), d->audio_at);
         if (audio < wait) wait = audio;
@@ -364,6 +370,7 @@ void desk_key(desk_t *d, uint32_t key)
 
 bool desk_audio(desk_t *d, cart_audio_state_t *out)
 {
+    if (d->cfg.small) return false;
     uint8_t resp[CART_AUDIO_STATE_SIZE];
     size_t len = sizeof(resp);
     const cart_service_t *s = &d->service[DESK_SERVICES - 1u];

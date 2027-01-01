@@ -13,6 +13,7 @@
 #include "cart_soft_panel.h"
 #include "cart_ui_lvgl.h"
 #include "mod_audio.h"
+#include "mod_timer.h"
 #include "mod_ibreader.h"
 #include "native_runner.h"
 #include "static_loader.h"
@@ -20,7 +21,7 @@
 #include <stdatomic.h>
 
 #define DESK_IDLE UINT32_MAX
-#define DESK_SERVICES 3u
+#define DESK_SERVICES 4u
 
 /* CART_KEY_* and the one key that stays with the host. */
 enum { DESK_KEY_HOME = 100 };
@@ -69,6 +70,7 @@ struct desk {
     cart_ui_lvgl_t      *ui;
     mod_ibreader_t      *reader;
     mod_audio_t         *audio;
+    mod_timer_t         *timer;
     cart_worker_t        worker[2];   /* reader, audio */
     cart_native_runner_t runner;
     cart_static_loader_t loader;

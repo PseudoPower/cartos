@@ -13,6 +13,11 @@ target_include_directories(cartos_mod_catalog PUBLIC mod_catalog)
 target_link_libraries(cartos_mod_catalog PUBLIC cartos_native_runtime)
 cartos_apply_strict_warnings(cartos_mod_catalog)
 
+add_library(cartos_mod_timer STATIC mod_timer/mod_timer.c)
+target_include_directories(cartos_mod_timer PUBLIC mod_timer)
+target_link_libraries(cartos_mod_timer PUBLIC cartos_core)
+cartos_apply_strict_warnings(cartos_mod_timer)
+
 add_library(cartos_mod_audio STATIC mod_audio/mod_audio.c mod_audio/wav.c)
 target_include_directories(cartos_mod_audio PUBLIC mod_audio)
 target_link_libraries(cartos_mod_audio PUBLIC cartos_core cartos_module_api)
