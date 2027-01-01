@@ -18,9 +18,23 @@ static void copy_event_clean(cart_event_t *dst, const cart_event_t *src)
     }
 }
 
+/* Allow-list, so an event type added later stays host-only until listed here. */
+static bool is_postable(uint16_t type)
+{
+    switch (type) {
+    case CART_EV_UI:
+    case CART_EV_SERVICE:
+    case CART_EV_KEY:
+    case CART_EV_TIMER:
+        return true;
+    default:
+        return false;
+    }
+}
+
 cart_err_t cart_post_event(cart_host_t *host, const cart_event_t *ev)
 {
-    if (!host || !ev || ev->type == 0u) return CART_ERR_INVALID;
+    if (!host || !ev || !is_postable(ev->type)) return CART_ERR_INVALID;
     if (ev->payload_len > CART_EVENT_INLINE_MAX) return CART_ERR_OVERFLOW;
 
     cart_err_t err = CART_OK;

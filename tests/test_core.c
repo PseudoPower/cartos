@@ -1,6 +1,7 @@
 /* Comprehensive M1 offline unit & concurrency regressions for CartOS Core:
  * Covers T00 (OOM rollback/budget), T01-T14 (R1 + R2), and T18-T21 host integration. */
 #include "cart_host.h"
+#include "cart_types_internal.h"
 #include "mock_loader.h"
 #include "mock_runner.h"
 
@@ -358,6 +359,104 @@ static void test_t01_handle_gen_type_scope(void)
     assert(o2.dtor_calls == 0u); /* SYSTEM handle reaped at destroy, not shutdown */
     cart_host_destroy(host);
     assert(o2.dtor_calls == 1u && total_dtors == 3u);
+    env_destroy(&g_env);
+}
+
+/* R3-4: the guest primitive returns APP handles only; SYSTEM objects stay host-owned. */
+typedef struct {
+    cart_err_t    drop_rc;
+    uint32_t      drop_calls;
+} t01_guest_t;
+
+static void t01_unlocked_dtor(void *ptr, void *ctx)
+{
+    assert(pthread_mutex_trylock(&g_env.mu) == 0); /* dtor must run outside the host lock */
+    assert(pthread_mutex_unlock(&g_env.mu) == 0);
+    obj_dtor(ptr, ctx);
+}
+
+static cart_step_status_t t01_step(mock_runner_t *r, void *ctx, cart_host_t *host,
+                                   const cart_guest_ops_t *ops, const cart_event_t *ev,
+                                   uint32_t insn, uint64_t dl)
+{
+    (void)r; (void)insn; (void)dl;
+    t01_guest_t *g = (t01_guest_t *)ctx;
+    if (ev && ev->type == CART_EV_UI) {
+        g->drop_rc = ops->handle_drop(host, ev->handle);
+        ++g->drop_calls;
+    }
+    return CART_STEP_WAITING;
+}
+
+static cart_err_t t01_guest_drop(cart_host_t *host, t01_guest_t *g, cart_handle_t h)
+{
+    const cart_event_t ev = {
+        .type = CART_EV_UI, .target_app_gen = cart_host_app_gen(host), .handle = h
+    };
+    const uint32_t calls = g->drop_calls;
+    assert(cart_post_event(host, &ev) == CART_OK);
+    pump_until_running(host, 8u);
+    assert(g->drop_calls == calls + 1u);
+    return g->drop_rc;
+}
+
+static void test_t01_guest_drop_app_scope_only(void)
+{
+    env_init(&g_env);
+    static t01_guest_t guest;
+    memset(&guest, 0, sizeof(guest));
+    mock_runner_init(&g_runner, t01_step, &guest);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+    mock_loader_add_app(&g_loader, "appB", g_img_b, sizeof(g_img_b), true);
+
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.handle_table_cap = 2u;
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_request_switch(host, "home", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+
+    const uint16_t type = CART_TYPE_USER + 1u;
+    test_obj_t sys = {.tag = 1}, app = {.tag = 2}, sys2 = {.tag = 3};
+    const cart_handle_t h_sys = cart_handle_create(host, type, CART_SCOPE_SYSTEM, &sys, t01_unlocked_dtor, NULL);
+    const cart_handle_t h_app = cart_handle_create(host, type, CART_SCOPE_APP, &app, t01_unlocked_dtor, NULL);
+    assert(h_sys != CART_HANDLE_INVALID && h_app != CART_HANDLE_INVALID);
+
+    /* SYSTEM handle delivered by an event: rejected, still live, not destroyed */
+    assert(t01_guest_drop(host, &guest, h_sys) == CART_ERR_DENIED);
+    assert(sys.dtor_calls == 0u);
+    assert(cart_handle_get(host, h_sys, type) == &sys);
+
+    /* APP handle still works once; stale and invalid IDs keep their results */
+    assert(t01_guest_drop(host, &guest, h_app) == CART_OK);
+    assert(app.dtor_calls == 1u && cart_handle_get(host, h_app, type) == NULL);
+    assert(t01_guest_drop(host, &guest, h_app) == CART_ERR_NOT_FOUND);
+    assert(t01_guest_drop(host, &guest, CART_HANDLE_INVALID) == CART_ERR_INVALID);
+    assert(t01_guest_drop(host, &guest, h_app | 0xFFFFu) == CART_ERR_NOT_FOUND);
+
+    /* A stale APP ID whose slot now holds a SYSTEM object is stale, not denied.
+     * The host-side release still accepts SYSTEM handles. */
+    const cart_handle_t h_sys2 = cart_handle_create(host, type, CART_SCOPE_SYSTEM, &sys2, t01_unlocked_dtor, NULL);
+    assert((h_sys2 & 0xFFFFu) == (h_app & 0xFFFFu) && h_sys2 != h_app);
+    assert(t01_guest_drop(host, &guest, h_app) == CART_ERR_NOT_FOUND);
+    assert(sys2.dtor_calls == 0u);
+    assert(cart_handle_release(host, h_sys2) == CART_OK);
+    assert(sys2.dtor_calls == 1u);
+    assert(t01_guest_drop(host, &guest, h_sys2) == CART_ERR_NOT_FOUND);
+
+    assert(cart_host_request_switch(host, "appB", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    assert(g_runner.loaded_image == g_img_b);
+    assert(sys.dtor_calls == 0u);
+    assert(t01_guest_drop(host, &guest, h_sys) == CART_ERR_DENIED);
+    assert(cart_handle_get(host, h_sys, type) == &sys);
+
+    cart_host_shutdown(host);
+    assert(sys.dtor_calls == 0u);
+    cart_host_destroy(host);
+    assert(sys.dtor_calls == 1u && app.dtor_calls == 1u && sys2.dtor_calls == 1u);
     env_destroy(&g_env);
 }
 
@@ -732,6 +831,78 @@ static void test_t03_start_before_system_event(void)
     assert(g_runner.log[1].is_resume);
     assert(!g_runner.log[2].is_resume && g_runner.log[2].ev.type == CART_EV_SERVICE &&
            g_runner.log[2].ev.arg0 == 777u);
+
+    cart_host_shutdown(host);
+    cart_host_destroy(host);
+    env_destroy(&g_env);
+}
+
+/* R3-5: only ordinary types enter the general queue (T03 + T06 invariants). */
+static void t03_assert_rejected(cart_host_t *host, uint16_t type, uint32_t target_gen,
+                                uint32_t coalesce_key)
+{
+    static cart_event_t before[2];
+    assert(host->event_cap == 2u);
+    memcpy(before, host->events, sizeof(before));
+    const uint32_t head = host->event_head, count = host->event_count, peak = host->event_peak;
+    const uint32_t wakes = g_env.wake_calls, logged = g_runner.log_count;
+
+    assert(post_ev(host, type, 1u, target_gen, coalesce_key, 999u, 0) == CART_ERR_INVALID);
+
+    assert(memcmp(before, host->events, sizeof(before)) == 0);
+    assert(host->event_head == head && host->event_count == count && host->event_peak == peak);
+    assert(g_env.wake_calls == wakes && g_runner.log_count == logged);
+}
+
+static void test_t03_t06_post_accepts_ordinary_only(void)
+{
+    static const uint16_t rejected[] = {
+        CART_EV_APP_START, CART_EV_APP_PAUSE, CART_EV_ASYNC_DONE, CART_EV_LAUNCH_FAILED,
+        0u, CART_EV_LAUNCH_FAILED + 1u, UINT16_MAX /* none, first undefined, field maximum */
+    };
+    static const uint16_t ordinary[] = {
+        CART_EV_UI, CART_EV_SERVICE, CART_EV_KEY, CART_EV_TIMER
+    };
+    env_init(&g_env);
+    mock_runner_init(&g_runner, NULL, NULL);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.event_queue_cap = 2u;
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_request_switch(host, "home", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    const uint32_t gen = cart_host_app_gen(host);
+    mock_runner_clear_log(&g_runner);
+
+    /* Empty, partly filled and full FIFO: rejected before coalescing, stale and capacity checks */
+    for (uint32_t queued = 0u; queued <= 2u; ++queued) {
+        if (queued > 0u) assert(post_ev(host, CART_EV_KEY, 1u, gen, queued, queued, 0) == CART_OK);
+        for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i) {
+            t03_assert_rejected(host, rejected[i], gen, 0u);
+            t03_assert_rejected(host, rejected[i], gen, 1u);
+            t03_assert_rejected(host, rejected[i], gen + 99u, 0u);
+            t03_assert_rejected(host, rejected[i], CART_APP_GEN_SYSTEM, 0u);
+        }
+    }
+    pump_until_running(host, 8u);
+    assert(g_runner.log_count == 2u);
+    for (uint32_t i = 0; i < 2u; ++i) {
+        assert(g_runner.log[i].ev.type == CART_EV_KEY && g_runner.log[i].ev.arg0 == i + 1u);
+    }
+
+    mock_runner_clear_log(&g_runner);
+    for (uint32_t i = 0; i < sizeof(ordinary) / sizeof(ordinary[0]); ++i) {
+        const uint32_t wakes = g_env.wake_calls;
+        assert(post_ev(host, ordinary[i], 1u, gen, 0u, i, 0) == CART_OK);
+        assert(g_env.wake_calls == wakes + 1u);
+        pump_until_running(host, 8u);
+        assert(g_runner.log_count == i + 1u);
+        assert(g_runner.log[i].ev.type == ordinary[i] && g_runner.log[i].ev.arg0 == i);
+    }
 
     cart_host_shutdown(host);
     cart_host_destroy(host);
@@ -2867,8 +3038,10 @@ typedef void (*test_fn_t)(void);
 static test_fn_t volatile g_test_suite[] = {
     test_t00_create_oom_and_zero_runtime_alloc,
     test_t01_handle_gen_type_scope,
+    test_t01_guest_drop_app_scope_only,
     test_t02_stale_async_and_worker_input,
     test_t03_start_before_system_event,
+    test_t03_t06_post_accepts_ordinary_only,
     test_t04_deadline_slow_load_and_r2_2,
     test_t05_multi_service_coalesce,
     test_t06_async_full_fifo_and_fairness,

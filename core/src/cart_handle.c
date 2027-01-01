@@ -67,7 +67,7 @@ void *cart_handle_get(cart_host_t *host,
     return e->ptr;
 }
 
-cart_err_t cart_handle_release(cart_host_t *host, cart_handle_t h)
+static cart_err_t release_handle(cart_host_t *host, cart_handle_t h, bool app_only)
 {
     if (!host || h == CART_HANDLE_INVALID) return CART_ERR_INVALID;
     const uint16_t idx = (uint16_t)(h & 0xFFFFu);
@@ -75,7 +75,15 @@ cart_err_t cart_handle_release(cart_host_t *host, cart_handle_t h)
     if (!gen || idx >= host->handle_cap) return CART_ERR_NOT_FOUND;
 
     cart_handle_entry_t *e = &host->handles[idx];
-    if (!e->used || e->gen != gen) return CART_ERR_NOT_FOUND;
+    cart_lock(host);
+    if (!e->used || e->gen != gen) {
+        cart_unlock(host);
+        return CART_ERR_NOT_FOUND;
+    }
+    if (app_only && e->scope != (uint8_t)CART_SCOPE_APP) {
+        cart_unlock(host);
+        return CART_ERR_DENIED;
+    }
 
     void *ptr = e->ptr;
     cart_handle_dtor_fn dtor = e->dtor;
@@ -90,9 +98,20 @@ cart_err_t cart_handle_release(cart_host_t *host, cart_handle_t h)
     e->next_free = host->handle_free_head;
     host->handle_free_head = idx;
     if (host->handle_used > 0u) --host->handle_used;
+    cart_unlock(host);
 
     if (dtor) dtor(ptr, dtor_ctx);
     return CART_OK;
+}
+
+cart_err_t cart_handle_release(cart_host_t *host, cart_handle_t h)
+{
+    return release_handle(host, h, false);
+}
+
+cart_err_t cart_handle_release_app(cart_host_t *host, cart_handle_t h)
+{
+    return release_handle(host, h, true);
 }
 
 void cart_handle_reap_scope(cart_host_t *host, cart_scope_t scope)

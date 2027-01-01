@@ -60,8 +60,8 @@ cartos/
 | 子结构 | 线程所有权 | 同步方式 | 关键不变量 |
 |---|---|---|---|
 | `services[]`（最大 32 槽） | 主线程装配后只读 | 启动 Worker 前冻结 | ID 从 1 开始，按 id - 1 索引。借用描述符、策略和上下文到 destroy 返回，允许同 `name` 不同 `version` 共存；拒绝重复 `(name, version)` |
-| `handles[]`（默认 256 槽） | **主线程独占创建/读取** | `CART_SCOPE_APP` 严禁跨线程创建 | 槽位代际 `gen` 16 位回绕时跳过 `0`；`reap_app()` 批量提取并调用 `dtor` |
-| `event_queue`（默认 64 槽） | 主线程消费 / 多线程 `post` | `sys.lock_fn` 短临界区 | Coalescing 键为 `(type, source_svc_id, target_app_gen, coalesce_key)`；入队前校验 `target_app_gen` 与 `shutting_down` |
+| `handles[]`（默认 256 槽） | **主线程独占创建/读取** | `CART_SCOPE_APP` 严禁跨线程创建 | 槽位代际 `gen` 16 位回绕时跳过 `0`；`reap_app()` 批量提取并调用 `dtor`。归还时的代际、作用域校验与摘除在同一 `sys.lock_fn` 临界区内完成，`dtor` 在锁外调用 |
+| `event_queue`（默认 64 槽） | 主线程消费 / 多线程 `post` | `sys.lock_fn` 短临界区 | Coalescing 键为 `(type, source_svc_id, target_app_gen, coalesce_key)`；入队前只放行 `UI`、`SERVICE`、`KEY`、`TIMER`，再校验 `target_app_gen` 与 `shutting_down` |
 | `async_slots[]`（默认 16 槽） | 主线程预留与交付 / Worker 完成 | `sys.lock_fn` 短临界区 | **严禁在持锁期间调用 `resource.dtor()`**；所有过期/取消/失败析构一律先出锁再调用 |
 | `lifecycle` & `preflight` | **主线程独占** | 无锁（单线程确定性） | 单候选共用宿主的 888 B 清单缓冲，ID 和参数按值保存。失败快照独立于 FIFO，加载引用只移动 |
 | `app_gen`（32 位单调） | 主线程递增 / 跨线程读 | 递增与读均在 `sys.lock_fn` 内 | 永不为 `0`（`0` 保留给 `CART_APP_GEN_SYSTEM`）；先标记旧代际不再接收事件，`runner.load` 成功且账户准入后递增并激活，不回绕 |
@@ -88,9 +88,9 @@ cartos/
 
 | 编号 | 用例名 | 覆盖契约与来源 |
 |---|---|---|
-| T01 | `test_handle_gen_type_scope` | 句柄代际防 UAF、类型错配返回 `NULL`、`APP` 回收而 `SYSTEM` 存活 |
+| T01 | `test_handle_gen_type_scope` | 句柄代际防 UAF、类型错配返回 `NULL`、`APP` 回收而 `SYSTEM` 存活。**R3-4** Guest 归还 `SYSTEM` 句柄返回 `CART_ERR_DENIED`，归还被拒、切换应用、最终 destroy 后析构计数依次为 0、0、1，`APP` 句柄仍可归还 |
 | T02 | `test_r1_p1_stale_async_resource` | **R1-P1-1**：A 渲染完成前切到 B，放行后 B 无新增句柄/事件，缓冲 `dtor` 恰好调用 1 次；另覆盖 `READY` 未交付前切换 & 句柄表满两条路径。**R2-3** 在 Worker 取到文档后设屏障，覆写请求原文，再分别关书、卸载。旧 ID 立即失效，Worker 仍读原值，最后引用释放才析构一次。同步入队失败与排队取消也要归还副本和引用，同代际取消仍须收到一次取消终态 |
-| T03 | `test_r1_p1_start_before_system_event` | **R1-P1-2**：队列容量=1 且存 1 条系统通知，切到 B 且 `START` 首拍 `BUDGET_HIT`；断言严格收到 `START -> NULL -> 系统通知`，`START` 仅 1 次，`needs_more` 全程准确 |
+| T03 | `test_r1_p1_start_before_system_event` | **R1-P1-2**：队列容量=1 且存 1 条系统通知，切到 B 且 `START` 首拍 `BUDGET_HIT`；断言严格收到 `START -> NULL -> 系统通知`，`START` 仅 1 次，`needs_more` 全程准确。**R3-5** 向空、半满和全满队列投递 `START`、`PAUSE`、`ASYNC_DONE`、`LAUNCH_FAILED` 以及未定义的类型值（0、9、65535）均返回 `CART_ERR_INVALID`，队列内容、唤醒次数和 Runner 日志不变（同时覆盖 T06 的完成通道），四种普通类型照常送达 |
 | T04 | `test_r1_p1_deadline_slow_load_sla` | **R1-P1-3**：模拟 16 ms 调度周期、4 ms 单拍上限、50 ms 异步慢加载与死循环卡带；断言单拍不越界、墙钟达到 300 ms 后首次检查即强杀、`< 500 ms` 完成 Flash 兜底 Launcher 启动。**R2-2** 关闭执行时限隔离墙钟，299→301 ms 返回 WAITING 或 EXITED 均故障，288 ms 让出后 304 ms 不再调用 step。另测累计执行恰达 100 ms 与跨 32 位时间戳。**R3-1** 单拍上限 4,000 µs，时钟依次读到 0、3,999、4,000 µs，KEY 当拍不派发但 `needs_more`，后续恰好交付一次，事件墙钟从实际派发起算，4,001 µs 作对照。未派发时切换则丢弃旧代际事件、保留系统事件，停机不再派发 |
 | T05 | `test_r1_p2_multi_service_coalesce` | **R1-P2-1**：音频 10 / 传感器 20 / 音频 30（键均为 1）合并为音频 30 + 传感器 20；键=0 保留全部 3 条；旧 `target_app_gen` 事件投递返回 `CART_ERR_STALE` |
 | T06 | `test_r1_p2_async_slot_full_fifo` | **R1-P2-2**：`svc_start` 受理后用普通事件填满 FIFO 再完成，终态恰好送达 1 次，重复完成返回 `CART_ERR_STALE`，槽位复用；槽满时 `svc_start` 同步返 `CART_ERR_BUSY`。**R2-6** FIFO 和 READY 持续补充 128 次普通派发，断言严格交替。低编号槽立即复用，最后一个 READY 槽仍在 `2 × cap` 次内送达，续跑不改变轮次。**R3-1** 同一时钟边界下 ASYNC_DONE 恰好交付一次且不失去轮次，单槽的句柄表和异步表在同代际可复用。未派发时切换或停机，资源恰好析构一次 |

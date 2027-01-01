@@ -41,6 +41,7 @@ static inline void cart_drop_async_resource(cart_async_resource_t *res)
 
 /* Internal module entry points */
 void       cart_handle_init_table(cart_host_t *host);
+cart_err_t cart_handle_release_app(cart_host_t *host, cart_handle_t h);
 void       cart_handle_reap_scope(cart_host_t *host, cart_scope_t scope);
 
 void       cart_event_filter_non_system_locked(cart_host_t *host);

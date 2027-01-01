@@ -414,6 +414,7 @@ IDLE 或 RUNNING  ── 请求启动 ──▶ PREFLIGHT
 - **跨线程通知归属区分（`target_app_gen`）**：
   - `target_app_gen == CART_APP_GEN_SYSTEM (0)`：系统级通知（如音频切歌、低电量），跨卡带切换保留，并在新卡带完成 `CART_EV_APP_START` 之后投递；
   - `target_app_gen != 0`：应用专属跨线程通知，若投递时没有活跃代际或 `target_app_gen != current_app_gen`，`cart_post_event` 立即丢弃并返回 `CART_ERR_STALE`；切换卸载旧卡带时，队列中所有非 0 的旧应用事件一并清空。
+- **普通队列只收普通事件**：`cart_post_event` 只接受 `CART_EV_UI`、`CART_EV_SERVICE`、`CART_EV_KEY`、`CART_EV_TIMER`。`CART_EV_APP_START`、`CART_EV_APP_PAUSE`、`CART_EV_ASYNC_DONE`、`CART_EV_LAUNCH_FAILED` 只能由宿主合成。投递这些类型或未定义的类型值，都先于其他检查返回 `CART_ERR_INVALID`，不改队列，也不唤醒主循环。以后新增的类型默认拒绝，确认属于普通事件后再加入允许列表。异步结果一律走 `cart_complete_async`。
 
 ### 4.5 固定核心原语、启动参数所有权与大载荷读取约定
 
@@ -424,7 +425,7 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 | `svc_bind(name, major_ver) -> svc_id` | 按服务名、精确主版本与 `authorize_svc` 策略绑定；分别区分 `CART_ERR_NOT_FOUND`、`CART_ERR_VERSION` 与 `CART_ERR_DENIED` |
 | `svc_call(svc_id, op, req, resp)` | 同步轻调用（提交 UI Patch、查询本地状态、读取元数据） |
 | `svc_start(svc_id, op, req) -> req_id` | 预留异步槽并投递后台任务；满槽同步返回 `CART_ERR_BUSY` |
-| `handle_drop(h)` | 主动归还宿主大对象句柄（如翻页后释放旧页 Surface 或已读完的 Blob） |
+| `handle_drop(h)` | 主动归还 `CART_SCOPE_APP` 句柄（如翻页后释放旧页 Surface 或已读完的 Blob）。`CART_SCOPE_SYSTEM` 句柄返回 `CART_ERR_DENIED`，对象不析构且句柄仍有效，只能由宿主或所属服务释放。需要共享时，服务为 APP 另建持有独立引用的句柄。过期句柄仍返回 `CART_ERR_NOT_FOUND` |
 | `blob_read(blob, offset, dst, *io_len, *total)` | 分块安全读取宿主 `CART_TYPE_BLOB` 句柄（支持远超 64 B 的目录/响应载荷） |
 | `launch_app(app_id, args, args_len)` | 请求启动候选卡带。返回 `CART_OK` 表示已受理，预检通过后才切换前台 |
 | `log_msg(level, msg)` | 诊断日志（受宿主限流） |
