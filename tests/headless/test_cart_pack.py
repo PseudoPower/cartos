@@ -115,6 +115,9 @@ class Output(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<I", pack(manifest=ram(declared)), 20)[0], expected)
         with self.assertRaisesRegex(cart_pack.PackError, "ram_bytes is 1219"):
             pack(manifest=ram(need - 1))
+        cart = pack(state_bytes=0)
+        self.assertEqual(struct.unpack_from("<I", cart, 20)[0], 1024 + 96)
+        self.assertEqual(self.sections(cart)[2][-8:], struct.pack("<II", 0, RO))
         # state starts at a multiple of 16
         cart = pack(data=b"12345", bss=2, allow_data=True)
         self.assertEqual(struct.unpack_from("<I", cart, 20)[0], 1024 + 96 + 16 + 100)

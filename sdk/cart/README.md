@@ -19,7 +19,7 @@ cmake -S . -B build-cart -DCARTOS_BUILD_HEADLESS=ON -DCARTOS_WITH_VM=ON -DCARTOS
 ```
 
 - **清单中的 `ram_bytes` 要算上栈。** 它至少为栈、96 B 事件区和应用状态之和。填小了打包器会报错并给出所需值，省略则自动计算。
-- **可变数据放在应用状态里。** 打包器默认拒绝可写的全局变量，因为原生应用重新启动时不会重置它们。只以 `.cart` 发布的应用可以加 `ALLOW_DATA`。
+- **可变数据放在应用状态里。** 打包器默认拒绝可写的全局变量，因为原生应用重新启动时不会重置它们。只以 `.cart` 发布的应用可以加 `ALLOW_DATA`。`state_bytes` 为 0 时，`on_event` 收到的 `state` 是空指针，与原生形态相同。
 - **`<string.h>` 只有 8 个函数**：`memcpy`、`memmove`、`memset`、`memcmp`、`memchr`、`strlen`、`strcmp`、`strncmp`。没有堆和 `printf`。
 - **向宿主传错指针会直接终止应用**，不返回错误码。长度为 0 的缓冲区可以传任意地址。
 

@@ -18,8 +18,9 @@ typedef enum {
     CART_APP_FAIL = 3  /* unrecoverable; Host falls back */
 } cart_app_result_t;
 
-/* `state` is zeroed on every launch and gone after unload. Keep all mutable data
- * there: writable globals would survive a native relaunch but not a VM one.
+/* `state` is zeroed on every launch and gone after unload. It is NULL when
+ * `state_bytes` is 0. Keep all mutable data there: writable globals would
+ * survive a native relaunch but not a VM one.
  * `ev` is NULL when resuming after CART_APP_MORE, and is borrowed for the call.
  * Return promptly, native code cannot be preempted. */
 typedef struct {

@@ -3,7 +3,8 @@
 #include "cart_guest.h"
 #include <string.h>
 
-/* start.S loads on_event from this offset. */
+/* start.S loads state_bytes and on_event from these offsets. */
+_Static_assert(sizeof(void *) != 4u || offsetof(cart_app_entry_t, state_bytes) == 0u, "entry layout");
 _Static_assert(sizeof(void *) != 4u || offsetof(cart_app_entry_t, on_event) == 4u, "entry layout");
 
 typedef struct {

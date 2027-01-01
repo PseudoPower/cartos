@@ -1,0 +1,5 @@
+{
+  "id": "zero", "name": "zero",
+  "runtime": { "abi": 1, "ram_bytes": 16384 },
+  "requires": { "probe": 1 }
+}

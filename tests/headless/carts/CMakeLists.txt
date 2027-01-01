@@ -15,6 +15,7 @@ headless_cart(reading app_reader)
 cartos_add_cart(weread ENTRY app_target MANIFEST ../manifests/weread_sample.json SOURCES ../apps/app_target.c)
 add_dependencies(headless_carts weread)
 headless_cart(math app_math)
+headless_cart(zero app_zero)
 headless_cart(rogue app_rogue)
 cartos_add_cart(data ENTRY app_data MANIFEST ../manifests/data.json SOURCES app_data.c
     STACK_BYTES 1040 ALLOW_DATA)
