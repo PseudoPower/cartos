@@ -184,6 +184,17 @@ static void init_default_cfg(cart_host_cfg_t *cfg,
     };
 }
 
+/* Copied-image fixtures are RV32IM. Promote every registered app so a mixed
+ * XIP fallback can still load on the same host. */
+static void loader_use_rv32im(mock_loader_t *l)
+{
+    for (uint32_t i = 0; i < l->app_count; ++i) {
+        mock_app_entry_t *e = &l->apps[i];
+        e->manifest.arch = CART_ARCH_RV32IM;
+        e->manifest.image_bytes = e->is_xip ? 0u : (uint32_t)e->image_len;
+    }
+}
+
 static cart_err_t post_ev(cart_host_t *host,
                           uint16_t type,
                           uint16_t src_svc,
@@ -264,6 +275,12 @@ static void test_t00_create_oom_and_zero_runtime_alloc(void)
     assert(cart_host_create(&g_cfg) == NULL);
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
     g_cfg.handle_table_cap = 70000u;
+    assert(cart_host_create(&g_cfg) == NULL);
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.supported_abi_ver = 0u;
+    assert(cart_host_create(&g_cfg) == NULL);
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.runner_arch = 0u;
     assert(cart_host_create(&g_cfg) == NULL);
 
     /* R3-7: cap * slot size must fit size_t. 64-bit hosts cannot pass a
@@ -1103,6 +1120,8 @@ static void test_t04_deadline_slow_load_and_r2_2(void)
     mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
 
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.runner_arch = CART_ARCH_RV32IM;
+    loader_use_rv32im(&g_loader);
     g_cfg.event_wall_timeout_ms = 300u;
     g_cfg.event_exec_timeout_ms = 0u; /* isolate wall clock */
     cart_host_t *host = cart_host_create(&g_cfg);
@@ -1789,6 +1808,8 @@ static void test_t09_two_stage_loader(void)
     mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
 
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.runner_arch = CART_ARCH_RV32IM;
+    loader_use_rv32im(&g_loader);
     cart_host_t *host = cart_host_create(&g_cfg);
     assert(host != NULL);
 
@@ -1964,6 +1985,28 @@ static void test_t10_version_policy_and_visitor(void)
     wr.image_bytes = 128u * KIB + 1u;
     assert(cart_host_check_manifest(host, "weread", &wr, false, &first, NULL, NULL, NULL) == CART_ERR_NOMEM);
     assert(first.reason == CART_PF_IMAGE_EXCEEDED);
+
+    assert(cart_host_destroy(host) == CART_OK);
+
+    /* R3-6: Native image occupancy must be 0 whether or not the image is XIP. */
+    g_cfg.runner_arch = CART_ARCH_NATIVE;
+    g_cfg.max_app_image_bytes = 128u * KIB;
+    host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    static cart_manifest_t native_m;
+    memset(&native_m, 0, sizeof(native_m));
+    strcpy(native_m.id, "native_app");
+    native_m.abi_ver = 1u;
+    native_m.arch = CART_ARCH_NATIVE;
+    native_m.ram_bytes = 65536u;
+    native_m.image_bytes = 0u;
+    assert(cart_host_check_manifest(host, "native_app", &native_m, true, &first, NULL, NULL, NULL) == CART_OK);
+    assert(cart_host_check_manifest(host, "native_app", &native_m, false, &first, NULL, NULL, NULL) == CART_OK);
+    native_m.image_bytes = 4u;
+    assert(cart_host_check_manifest(host, "native_app", &native_m, true, &first, NULL, NULL, NULL) == CART_ERR_INVALID);
+    assert(first.reason == CART_PF_MANIFEST_INVALID);
+    assert(cart_host_check_manifest(host, "native_app", &native_m, false, &first, NULL, NULL, NULL) == CART_ERR_INVALID);
+    assert(first.reason == CART_PF_MANIFEST_INVALID);
 
     assert(cart_host_destroy(host) == CART_OK);
     env_destroy(&g_env);
@@ -2587,6 +2630,8 @@ static void test_t18_21_host_memory_integration(void)
         .name = "reader", .version = 1u, .memory = {.max_app_bytes = UINT32_MAX}
     };
     init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.runner_arch = CART_ARCH_RV32IM;
+    loader_use_rv32im(&g_loader);
     g_cfg.home_app_id = "fallback";
     g_cfg.memory = (cart_mem_profile_t){100u, 100u, 128u, 32u};
     cart_host_t *host = cart_host_create(&g_cfg);

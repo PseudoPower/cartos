@@ -176,10 +176,16 @@ mock_app_entry_t *mock_loader_add_app(mock_loader_t *l,
     memcpy(e->reg_id, reg_id, n);
     memcpy(e->manifest.id, reg_id, n);
     e->manifest.abi_ver = 1u;
-    e->manifest.arch = CART_ARCH_NATIVE;
     e->manifest.ram_bytes = 65536u;
-    e->manifest.image_bytes = is_xip ? 0u : (uint32_t)image_len;
     e->is_xip = is_xip;
+    if (is_xip) {
+        e->manifest.arch = CART_ARCH_NATIVE;
+        e->manifest.image_bytes = 0u;
+    } else {
+        /* Copied images are RV32IM; Native occupancy is always 0. */
+        e->manifest.arch = CART_ARCH_RV32IM;
+        e->manifest.image_bytes = (uint32_t)image_len;
+    }
     e->image = image;
     e->image_len = image_len;
     return e;

@@ -635,8 +635,8 @@ typedef struct {
     const char           *fallback_app_id;      /* launcher mode: safe Flash-XIP recovery target */
     cart_authorize_svc_fn authorize_svc;        /* optional policy callback; NULL allows all */
     void                 *authorize_ctx;
-    uint16_t              supported_abi_ver;    /* e.g. 1 */
-    uint16_t              runner_arch;          /* cart_arch_t */
+    uint16_t              supported_abi_ver;    /* required, nonzero, e.g. 1 */
+    uint16_t              runner_arch;          /* required, nonzero cart_arch_t */
     uint32_t              max_app_ram_bytes;    /* 0 = unlimited */
     uint32_t              max_app_image_bytes;  /* 0 = unlimited, including copied images */
     cart_mem_profile_t    memory;               /* separate from RAM and image */
@@ -649,6 +649,8 @@ typedef struct {
     uint32_t              handle_table_cap;     /* 0 = default (256) */
 } cart_host_cfg_t;
 
+/* Returns NULL if cfg is incomplete, a table capacity cannot be represented,
+ * supported_abi_ver is 0, or runner_arch is 0. */
 cart_host_t *cart_host_create(const cart_host_cfg_t *cfg);
 
 /* Main thread, between pumps. Shutdown rejects new work, retires app_gen,

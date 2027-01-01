@@ -42,8 +42,9 @@ static bool validate_manifest_structure(const char *expected_app_id,
     if (exp_len != man_len || memcmp(expected_app_id, m->id, exp_len) != 0) return false;
     if (m->abi_ver == 0u) return false;
     if (m->arch != CART_ARCH_NATIVE && m->arch != CART_ARCH_RV32IM) return false;
+    if (m->arch == CART_ARCH_NATIVE && m->image_bytes != 0u) return false;
     if (is_xip && m->image_bytes != 0u) return false;
-    if (!is_xip && m->image_bytes == 0u) return false;
+    if (!is_xip && m->arch != CART_ARCH_NATIVE && m->image_bytes == 0u) return false;
     if (m->req_count > CART_MANIFEST_MAX_REQ || m->opt_count > CART_MANIFEST_MAX_OPT) {
         return false;
     }
@@ -169,14 +170,14 @@ cart_err_t cart_host_check_manifest(const cart_host_t *host,
     }
 
     cart_preflight_diag_t issue;
-    if (host->cfg.supported_abi_ver != 0u && manifest->abi_ver != host->cfg.supported_abi_ver) {
+    if (manifest->abi_ver != host->cfg.supported_abi_ver) {
         init_diag(&issue, expected_app_id, CART_PF_ABI_MISMATCH);
         issue.expected = manifest->abi_ver;
         issue.actual = host->cfg.supported_abi_ver;
         cart_report_issue(&first, visit, visit_ctx, &issue, false);
     }
 
-    if (host->cfg.runner_arch != 0u && manifest->arch != host->cfg.runner_arch) {
+    if (manifest->arch != host->cfg.runner_arch) {
         init_diag(&issue, expected_app_id, CART_PF_ARCH_MISMATCH);
         issue.expected = manifest->arch;
         issue.actual = host->cfg.runner_arch;
