@@ -125,6 +125,10 @@ for f in abi/include/*.h; do includes_ok "$f" "$std" "$abi_headers"; done
 
 for f in $(find modules -name '*.[ch]' | sort); do module_source_ok "$f"; done
 
+# The port for all ESP32 devices knows no board and no product.
+bad=$(grep -nE 'eink_bsp|bsp_[a-z]+\.h|CONFIG_EINK|cardputer|GPIO_NUM' ports/esp32/* || true)
+[ -z "$bad" ] || { echo "ports/esp32 depends on a board: $bad"; exit 1; }
+
 # SDK sources may call each other; applications may call the SDK.
 app_unit_ok sdk ""
 sdk_syms=$LAST_UNIT_SYMS

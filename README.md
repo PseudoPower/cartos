@@ -4,7 +4,7 @@
 
 **当前处于 Phase 0。** CartOS Core（M1）、ABI 与 Native Runner（M2）、桌面宿主（M3）以及桌面卡带混用（A0）已实现。macOS 和 Linux 上的 `cartos-host` 可在内置原生应用和 RV32IMC 卡带之间切换。示例包括桌面、阅读器、音乐和只从文件加载的游戏《星砂》。见 [A0 实施与验收](docs/a0-plan.md) 和 [卡带 SDK](sdk/cart/README.md)。
 
-ESP32 固件和真机移植仍在规划中。详见[架构设计](docs/design.md)、[Phase 0 实施计划](docs/phase0-plan.md)和 [M4 与双线合流实施计划](docs/m4-plan.md)。
+M5Stack Cardputer ADV 上的音乐播放器已能在真机运行，其他 ESP32 设备的移植仍在规划中。详见[架构设计](docs/design.md)、[Phase 0 实施计划](docs/phase0-plan.md)和 [M4 与双线合流实施计划](docs/m4-plan.md)。
 
 ## 在电脑上试用
 
@@ -21,6 +21,22 @@ cmake --build build-desktop -j
 ### 口袋播放器
 
 `cartos-host --player --library <音乐目录>` 按 Cardputer ADV 的条件运行：240 × 135 屏幕、只用按键、点阵字体和小内存配置。方向键移动，回车确认，Esc 返回，Tab 播放或暂停，`-` 和 `=` 调音量，H 回桌面。一首放完自动接下一首，损坏的文件会跳过。
+
+真机固件在 [`hosts/cardputer_adv`](hosts/cardputer_adv)，用 ESP-IDF 6.1 编译和烧录：
+
+```sh
+cd hosts/cardputer_adv
+idf.py build flash
+```
+
+烧录会覆盖原厂固件。想保留的话，先备份，以后可以原样写回：
+
+```sh
+esptool --chip esp32s3 read-flash 0 0x800000 factory.bin
+esptool --chip esp32s3 write-flash 0 factory.bin
+```
+
+microSD 卡用 exFAT 或 FAT32 格式，分区方案为主引导记录（MBR）。歌放在 `music` 或 `mp3` 文件夹，两者都没有时读整张卡。
 
 ### 编译和试玩卡带
 
