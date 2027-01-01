@@ -11,7 +11,8 @@ cc=${CC:-cc}
 nm=${NM:-nm}
 flags="-std=c11 -O0 -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Wall -Wextra -Werror"
 # ELF position-independent code files relocated constants under .data.rel.ro.
-[ "$(uname -s)" = Darwin ] || flags="$flags -fno-pic -fno-pie"
+# Mach-O prefixes every C symbol with an underscore.
+if [ "$(uname -s)" = Darwin ]; then prefix='^_'; else prefix='^$'; flags="$flags -fno-pic -fno-pie"; fi
 
 guest='cart_svc_bind|cart_svc_call|cart_svc_start|cart_handle_drop|cart_blob_read|cart_launch_app|cart_log_msg'
 libc='memcpy|memset|memmove|memcmp|memchr|strlen|strcmp|strncmp|bzero'
@@ -24,7 +25,7 @@ includes_ok() {
 }
 
 names() { # names FILE nm-type-class
-    "$nm" "$1" | awk -v c="$2" 'NF >= 2 && $(NF-1) ~ c { sub(/^_/, "", $NF); print $NF }' | sort -u
+    "$nm" "$1" | awk -v c="$2" -v u="$prefix" 'NF >= 2 && $(NF-1) ~ c { sub(u, "", $NF); print $NF }' | sort -u
 }
 
 abi_headers=$(cd abi/include && ls | tr '\n' '|' | sed 's/|$//; s/\./\\./g')
@@ -83,8 +84,8 @@ cmake -S . -B "$tmp/core" -DCARTOS_BUILD_CORE_ONLY=ON -DBUILD_TESTING=OFF \
     -DCMAKE_C_FLAGS="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0" > "$tmp/cmake.log" 2>&1 &&
     cmake --build "$tmp/core" >> "$tmp/cmake.log" 2>&1 || { cat "$tmp/cmake.log"; exit 1; }
 "$nm" "$tmp/core/core/libcartos.a" > "$tmp/core.nm" 2>/dev/null
-awk 'NF >= 3 && $(NF-1) ~ /^[A-TV-Z]$/ { sub(/^_/, "", $NF); print $NF }' "$tmp/core.nm" | sort -u > "$tmp/core.def"
-bad=$(awk 'NF >= 2 && $(NF-1) == "U" { sub(/^_/, "", $NF); print $NF }' "$tmp/core.nm" | sort -u |
-    grep -vxFf "$tmp/core.def" | grep -vxE "$libc|__stack_chk_(fail|guard)" || true)
+awk -v u="$prefix" 'NF >= 3 && $(NF-1) ~ /^[A-TV-Z]$/ { sub(u, "", $NF); print $NF }' "$tmp/core.nm" | sort -u > "$tmp/core.def"
+bad=$(awk -v u="$prefix" 'NF >= 2 && $(NF-1) == "U" { sub(u, "", $NF); print $NF }' "$tmp/core.nm" | sort -u |
+    grep -vxFf "$tmp/core.def" | grep -vxE "$libc|__stack_chk_(fail|guard)|_GLOBAL_OFFSET_TABLE_" || true)
 [ -z "$bad" ] || { echo "libcartos.a needs external symbols: $bad"; exit 1; }
 echo "Boundaries hold: standalone Core, $count application and SDK sources"

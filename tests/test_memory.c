@@ -54,11 +54,11 @@ static void retire(bool shutdown)
     unlock(&mutex);
 }
 
-static cart_mem_stats_t stats(void)
+static const cart_mem_stats_t *stats(void)
 {
-    cart_mem_stats_t snapshot;
+    static cart_mem_stats_t snapshot; /* by pointer: GCC gives every by-value call its own frame slot */
     assert(cart_mem_snapshot(&ledger, &snapshot) == CART_OK);
-    return snapshot;
+    return &snapshot;
 }
 
 static void test_profile(void)
@@ -99,19 +99,19 @@ static void test_accounting(void)
     assert(cart_mem_reserve(&ledger, tree, 64, &a) == CART_OK);
     assert(cart_mem_reserve(&ledger, tree, 1, &ignored) == CART_ERR_QUOTA); /* service */
     assert(cart_mem_reserve(&ledger, page, 37, &ignored) == CART_ERR_QUOTA); /* app */
-    assert(!ignored && stats().active.reserved_bytes == 64);
+    assert(!ignored && stats()->active.reserved_bytes == 64);
     assert(cart_mem_commit(&ledger, a, 65) == CART_ERR_OVERFLOW);
     assert(cart_mem_commit(&ledger, a, 0) == CART_ERR_INVALID);
     assert(cart_mem_commit(&ledger, a, 40) == CART_OK);
     assert(cart_mem_commit(&ledger, a, 40) == CART_ERR_STALE);
     assert(cart_mem_reserve(&ledger, page, 60, &b) == CART_OK);
-    assert(stats().active.peak_bytes == 100 && stats().active.committed_bytes == 40);
+    assert(stats()->active.peak_bytes == 100 && stats()->active.committed_bytes == 40);
     assert(cart_mem_release(&ledger, a) == CART_OK);
     assert(cart_mem_release(&ledger, b) == CART_OK); /* failed allocation or enqueue */
-    assert(!stats().active.committed_bytes && !stats().active.reserved_bytes);
+    assert(!stats()->active.committed_bytes && !stats()->active.reserved_bytes);
     assert(cart_mem_reserve(&ledger, tree, 64, &b) == CART_OK);
     assert(cart_mem_release(&ledger, a) == CART_ERR_STALE); /* slot reused */
-    assert(stats().active.reserved_bytes == 64);
+    assert(stats()->active.reserved_bytes == 64);
     assert(cart_mem_release(&ledger, b) == CART_OK);
 }
 
@@ -125,22 +125,22 @@ static void test_draining(void)
     assert(cart_mem_commit(&ledger, b, 10) == CART_OK);
     retire(false);
     assert(activate(2, 31, 100) == CART_ERR_BUSY);
-    assert(stats().app_gen == 0 && stats().app_pool.reserved_bytes == 60);
+    assert(stats()->app_gen == 0 && stats()->app_pool.reserved_bytes == 60);
     assert(activate(2, 30, 100) == CART_OK);
-    assert(stats().grant_bytes == 30);
+    assert(stats()->grant_bytes == 30);
     const cart_mem_account_t next = {2, 1, CART_MEM_APP};
     assert(cart_mem_reserve(&ledger, next, 30, &c) == CART_OK);
     assert(cart_mem_reserve(&ledger, page, 1, &ignored) == CART_ERR_STALE);
     assert(cart_mem_commit(&ledger, a, 50) == CART_OK); /* finish an old allocation */
     assert(cart_mem_release(&ledger, a) == CART_OK);
     assert(cart_mem_release(&ledger, b) == CART_OK);
-    assert(stats().active.reserved_bytes == 30 && stats().app_pool.peak_bytes == 100);
+    assert(stats()->active.reserved_bytes == 30 && stats()->app_pool.peak_bytes == 100);
     assert(cart_mem_reserve(&ledger, next, 1, &ignored) == CART_ERR_QUOTA);
     assert(cart_mem_release(&ledger, c) == CART_OK);
-    assert(!stats().app_pool.committed_bytes && !stats().app_pool.reserved_bytes);
+    assert(!stats()->app_pool.committed_bytes && !stats()->app_pool.reserved_bytes);
     retire(false);
     assert(activate(1, 0, 0) == CART_ERR_STALE);
-    assert(activate(3, 0, 0) == CART_OK && stats().grant_bytes == 100);
+    assert(activate(3, 0, 0) == CART_OK && stats()->grant_bytes == 100);
 }
 
 static void test_independent_pools(void)
@@ -159,15 +159,15 @@ static void test_independent_pools(void)
     assert(cart_mem_reserve(&ledger, font, 1, &ignored) == CART_ERR_QUOTA);
     assert(cart_mem_reserve(&ledger, music, 32, &b) == CART_OK);
     assert(cart_mem_reserve(&ledger, music, 1, &ignored) == CART_ERR_QUOTA);
-    assert(!stats().active.peak_bytes);
+    assert(!stats()->active.peak_bytes);
     retire(false);
     assert(activate(2, 0, 0) == CART_OK);
-    assert(stats().background.reserved_bytes == 32 && stats().system.committed_bytes == 128);
+    assert(stats()->background.reserved_bytes == 32 && stats()->system.committed_bytes == 128);
     retire(true);
     assert(cart_mem_reserve(&ledger, font, 1, &ignored) == CART_ERR_STALE);
     assert(cart_mem_release(&ledger, a) == CART_OK);
     assert(cart_mem_release(&ledger, b) == CART_OK);
-    assert(!stats().system.committed_bytes && !stats().background.reserved_bytes);
+    assert(!stats()->system.committed_bytes && !stats()->background.reserved_bytes);
 }
 
 static void test_capacity_and_overflow(void)
@@ -189,12 +189,12 @@ static void test_capacity_and_overflow(void)
     for (unsigned i = 0; i < CART_MEM_TICKETS; ++i)
         assert(cart_mem_reserve(&ledger, page, 1, &tickets[i]) == CART_OK);
     assert(cart_mem_reserve(&ledger, page, 1, &ignored) == CART_ERR_BUSY);
-    assert(stats().active.reserved_bytes == CART_MEM_TICKETS);
+    assert(stats()->active.reserved_bytes == CART_MEM_TICKETS);
     for (unsigned i = 0; i < CART_MEM_TICKETS; ++i)
         assert(cart_mem_release(&ledger, tickets[i]) == CART_OK);
     ledger.last_ticket = UINT64_MAX;
     assert(cart_mem_reserve(&ledger, page, 1, &ignored) == CART_ERR_OVERFLOW);
-    assert(!stats().active.reserved_bytes);
+    assert(!stats()->active.reserved_bytes);
 }
 
 /* One physical allocation, two references, one ticket. */
@@ -217,12 +217,12 @@ static void test_shared_surface(void)
     assert(cart_mem_commit(&ledger, shared, 80) == CART_OK);
     refs = 1;
     surface.retain(&surface); /* Canvas */
-    assert(stats().active.committed_bytes == 80);
+    assert(stats()->active.committed_bytes == 80);
     surface.release(&surface); /* handle_drop */
     retire(false);
-    assert(stats().app_pool.committed_bytes == 80);
+    assert(stats()->app_pool.committed_bytes == 80);
     surface.release(&surface); /* last display read */
-    assert(stats().app_pool.committed_bytes == 0);
+    assert(stats()->app_pool.committed_bytes == 0);
 }
 
 typedef struct {
@@ -256,7 +256,7 @@ static void test_concurrent_reservation(void)
     assert(!pthread_cond_broadcast(&start));
     unlock(&mutex);
     for (unsigned i = 0; i < 8; ++i) assert(!pthread_join(threads[i], NULL));
-    assert(stats().active.peak_bytes == 80);
+    assert(stats()->active.peak_bytes == 80);
     unsigned accepted = 0;
     for (unsigned i = 0; i < 8; ++i) {
         if (requests[i].result == CART_OK) {
@@ -266,7 +266,7 @@ static void test_concurrent_reservation(void)
             assert(requests[i].result == CART_ERR_QUOTA && !requests[i].ticket);
         }
     }
-    assert(accepted == 2 && !stats().active.reserved_bytes);
+    assert(accepted == 2 && !stats()->active.reserved_bytes);
 }
 
 int main(void)
