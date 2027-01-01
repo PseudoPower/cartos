@@ -1,0 +1,7 @@
+app music
+tap 播放
+wait 1000
+audio playing
+no-gaps
+key back
+stopped exited

@@ -9,7 +9,10 @@
 #include "cart_pcm.h"
 #include "cart_posix.h"
 #include "cart_profile.h"
-#include "cart_registry.h"
+#include "cart_source.h"
+#if CARTOS_WITH_VM
+#include "rv32vm_runner.h"
+#endif
 #include "cart_soft_panel.h"
 #include "cart_ui_lvgl.h"
 #include "mod_audio.h"
@@ -22,6 +25,7 @@
 
 #define DESK_IDLE UINT32_MAX
 #define DESK_SERVICES 4u
+#define DESK_MAX_CARTS 64u
 
 /* CART_KEY_* and the one key that stays with the host. */
 enum { DESK_KEY_HOME = 100 };
@@ -30,6 +34,9 @@ typedef struct {
     const cart_registry_t *apps;
     const char            *home;     /* launcher mode, also the fallback; NULL = single application */
     const char            *library;  /* directory applications may read */
+    const char            *carts_dir;   /* optional, separate from the media library */
+    const char            *single_cart; /* one filename under carts_dir, no builtins */
+    uint32_t               exec_timeout_ms; /* 0 uses the build default */
     const char            *font;     /* NULL = ASCII only */
     uint16_t               width, height, dpi;
     cart_pixel_fmt_t       fmt;
@@ -74,6 +81,13 @@ struct desk {
     cart_worker_t        worker[2];   /* reader, audio */
     cart_native_runner_t runner;
     cart_static_loader_t loader;
+    cart_source_t        source;
+#if CARTOS_WITH_VM
+    cart_posix_files_t   cart_files;
+    cart_rv32vm_runner_t vm_runner;
+    cart_loader_t        cart_loader;
+    cart_loader_pair_t   loader_pair;
+#endif
     cart_service_t       catalog;
     cart_service_t       service[DESK_SERVICES];
     uint32_t             missing;     /* services of the profile not built, by bit */

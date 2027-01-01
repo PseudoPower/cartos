@@ -11,6 +11,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if CARTOS_SANITIZED
+#define EXEC_MS 1000u
+#else
+#define EXEC_MS 100u
+#endif
+
 #define KIB(n) ((uint32_t)(n) * 1024u)
 #define FONT_CACHE  KIB(1024)
 #define BOOK_BYTES  KIB(3072) /* 6 MiB in the profile: this and two pages */
@@ -45,12 +51,17 @@ static void sys_free(void *ctx, void *p)
     free(p);
 }
 
-static uint64_t sys_now(void *ctx)
+static uint64_t real_now(void *ctx)
 {
     desk_sys_t *s = (desk_sys_t *)ctx;
-    if (s->desk->cfg.now_us) return s->desk->cfg.now_us(s->desk->cfg.ctx);
     const cart_sys_hal_t hal = cart_posix_hal_interface(&s->posix);
     return hal.now_us(hal.ctx);
+}
+
+static uint64_t sys_now(void *ctx)
+{
+    const desk_cfg_t *c = &((desk_sys_t *)ctx)->desk->cfg;
+    return c->now_us ? c->now_us(c->ctx) : real_now(ctx);
 }
 
 static void sys_lock(void *ctx)
@@ -97,6 +108,17 @@ static bool complain(const char *what, cart_err_t err)
     (void)fprintf(stderr, "cartos-host: %s (error %d)\n", what, (int)err);
     return false;
 }
+
+#if CARTOS_WITH_VM
+static void report_cart(const char *file, cart_err_t err)
+{
+    const char *why = err == CART_ERR_NOT_FOUND ? "file not found" :
+                      err == CART_ERR_INVALID ? "invalid cartridge header or manifest" :
+                      err == CART_ERR_VERSION ? "unsupported format or ISA" :
+                      err == CART_ERR_NOMEM ? "out of memory" : "cannot read cartridge";
+    (void)fprintf(stderr, "cartos-host: %s: %s (error %d)\n", file, why, (int)err);
+}
+#endif
 
 static uint32_t font_cache(const desk_t *d) { return d->cfg.small ? FONT_CACHE / 2u : FONT_CACHE; }
 
@@ -174,32 +196,93 @@ static bool create_modules(desk_t *d)
     return err == CART_OK || complain("cannot start the player", err);
 }
 
+#if CARTOS_WITH_VM
+static bool mount_carts(desk_t *d, cart_host_cfg_t *cfg)
+{
+    const desk_cfg_t *c = &d->cfg;
+    cart_err_t err = cart_posix_files_init(&d->cart_files, c->carts_dir);
+    if (err != CART_OK) return complain(c->carts_dir, err);
+    const uint16_t cap = c->single_cart ? 1u : DESK_MAX_CARTS;
+    cart_ext_app_t *ext = (cart_ext_app_t *)sys_alloc(cfg->sys.ctx, cap * sizeof(*ext));
+    if (!ext) return complain("cartridge directory", CART_ERR_NOMEM);
+    cart_source_init(&d->source, c->single_cart ? NULL : c->apps, ext, cap);
+    const cart_loader_cfg_t lc = {
+        .sys = cfg->sys, .files = cart_posix_files_interface(&d->cart_files),
+        .isa_flags = cart_rv32vm_isa_flags(), .find = cart_source_find_location, .find_ctx = &d->source
+    };
+    cart_loader_init(&d->cart_loader, &lc);
+    cart_rv32vm_runner_init(&d->vm_runner, &cfg->sys);
+    cfg->runners[CART_ARCH_RV32IM] = cart_rv32vm_runner_interface(&d->vm_runner);
+    cfg->max_app_ram_bytes = KIB(256);
+    cfg->max_app_image_bytes = KIB(256);
+    const cart_app_loader_t files = cart_loader_interface(&d->cart_loader);
+    if (c->single_cart) {
+        cfg->loader = files;
+        err = cart_source_add_file(&d->source, &d->cart_loader, c->single_cart, true);
+        if (err != CART_OK) report_cart(c->single_cart, err);
+        return err == CART_OK;
+    }
+    cart_loader_pair_init(&d->loader_pair, &cfg->loader, &files);
+    cfg->loader = cart_loader_pair_interface(&d->loader_pair);
+    char (*names)[CART_POSIX_NAME_MAX] = sys_alloc(cfg->sys.ctx, cap * sizeof(*names));
+    if (!names) return complain("cartridge names", CART_ERR_NOMEM);
+    size_t n;
+    err = cart_posix_scan_carts(&d->cart_files, names, cap, &n);
+    if (err == CART_OK) {
+        for (size_t i = 0; i < n; ++i) {
+            const cart_err_t added = cart_source_add_file(&d->source, &d->cart_loader, names[i], true);
+            if (added == CART_ERR_BUSY) continue; /* built-in or earlier filename wins */
+            if (added != CART_OK) report_cart(names[i], added);
+        }
+    }
+    sys_free(cfg->sys.ctx, names);
+    return err == CART_OK || complain(c->carts_dir, err);
+}
+#endif
+
 static bool create_host(desk_t *d)
 {
     const desk_cfg_t *c = &d->cfg;
     const cart_profile_t *profile = c->small ? &cart_profile_reader : &cart_profile_desktop;
     const cart_static_app_t *bad = NULL;
-    cart_err_t err = cart_registry_validate(c->apps, c->home, c->home, &bad);
-    if (err != CART_OK) return complain(bad ? bad->id : "the table of applications is unusable", err);
-    const cart_sys_hal_t sys = sys_of(d, DESK_SYS_HOST);
-    cart_native_runner_init(&d->runner, &sys, c->apps);
-    cart_static_loader_init(&d->loader, c->apps);
-    const cart_host_cfg_t cfg = {
+    cart_err_t err = CART_OK;
+    if (c->single_cart && (c->home || !c->carts_dir)) return complain("single cartridge", CART_ERR_INVALID);
+    if (!c->single_cart) {
+        err = cart_registry_validate(c->apps, c->home, c->home, &bad);
+        if (err != CART_OK) return complain(bad ? bad->id : "the table of applications is unusable", err);
+    }
+    cart_sys_hal_t sys = sys_of(d, DESK_SYS_HOST);
+    /* Guest timers and audio follow replay time. Core and the VM must share a
+     * real clock so that a stuck event cannot freeze its own deadline. */
+    sys.now_us = real_now;
+    cart_host_cfg_t cfg = {
         .sys = sys,
-        .runners[CART_ARCH_NATIVE] = cart_native_runner_interface(&d->runner),
-        .loader = cart_static_loader_interface(&d->loader),
         .mode = c->home ? CART_HOST_MODE_LAUNCHER : CART_HOST_MODE_SINGLE_APP,
         .home_app_id = c->home, .fallback_app_id = c->home,
         .supported_abi_ver = CART_GUEST_ABI_VERSION,
         .memory = profile->memory,
-        /* Native code cannot be stopped, and a computer may be busy elsewhere. */
+        .event_exec_timeout_ms = c->exec_timeout_ms ? c->exec_timeout_ms : EXEC_MS,
         .event_wall_timeout_ms = 5000u,
         .pause_budget_insns = 20000u, .pause_wall_timeout_ms = 500u,
         .log_fn = log_line
     };
+    if (!c->single_cart) {
+        cart_source_init(&d->source, c->apps, NULL, 0u);
+        cart_native_runner_init(&d->runner, &sys, c->apps);
+        cart_static_loader_init(&d->loader, c->apps);
+        cfg.runners[CART_ARCH_NATIVE] = cart_native_runner_interface(&d->runner);
+        cfg.loader = cart_static_loader_interface(&d->loader);
+    }
+    if (c->carts_dir) {
+#if CARTOS_WITH_VM
+        if (!mount_carts(d, &cfg)) return false;
+#else
+        return complain("built without CARTOS_WITH_VM", CART_ERR_VERSION);
+#endif
+    }
     d->host = cart_host_create(&cfg);
     if (!d->host) return complain("cannot create the host", CART_ERR_NOMEM);
-    d->catalog = cart_mod_catalog_service(c->apps);
+    d->catalog = cart_mod_catalog_source_service(&d->source);
     err = cart_register_service(d->host, &d->catalog, NULL);
     const cart_service_t impls[DESK_SERVICES] = {
         cart_ui_lvgl_service(d->ui), mod_ibreader_service(d->reader),
@@ -224,6 +307,9 @@ desk_t *desk_create(const desk_cfg_t *cfg)
     desk_t *d = (desk_t *)calloc(1u, sizeof(*d));
     if (!d) return NULL;
     d->cfg = *cfg;
+#if CARTOS_WITH_VM
+    d->cart_files.root = -1;
+#endif
     d->files.root = -1;
     d->audio_at = UINT64_MAX;
     atomic_init(&d->woken, false);
@@ -274,6 +360,10 @@ bool desk_destroy(desk_t *d)
     if (d->font) cart_font_destroy(d->font);
     if (d->font_data) (void)munmap((void *)(uintptr_t)d->font_data, d->font_size);
     cart_soft_panel_deinit(&d->panel);
+#if CARTOS_WITH_VM
+    cart_posix_files_deinit(&d->cart_files);
+    sys_free(&d->sys[DESK_SYS_HOST], d->source.ext);
+#endif
     if (d->files.root >= 0) cart_posix_files_deinit(&d->files);
     for (uint32_t i = 0u; i < DESK_SYS_COUNT; ++i) {
         static const char *const names[DESK_SYS_COUNT] = {"host", "font", "reader", "audio"};
@@ -291,6 +381,7 @@ bool desk_destroy(desk_t *d)
 
 cart_err_t desk_start(desk_t *d, const char *app_id, const char *args)
 {
+    if (d->cfg.single_cart) app_id = d->source.ext[0].manifest.id;
     return cart_host_start(d->host, app_id, (const uint8_t *)args, args ? strlen(args) : 0u);
 }
 
@@ -323,6 +414,14 @@ uint32_t desk_step(desk_t *d)
     atomic_store(&d->woken, false);
     if (d->stop == CART_STOP_NONE) {
         const cart_pump_result_t r = cart_host_pump(d->host, 50000u, 4000u);
+#if CARTOS_WITH_VM
+        cart_rv32vm_fault_t *fault = &d->vm_runner.fault;
+        if (fault->what) {
+            (void)fprintf(stderr, "cartos-host: VM %s pc=0x%08x addr=0x%08x\n",
+                          fault->what, fault->pc, fault->addr);
+            *fault = (cart_rv32vm_fault_t){0};
+        }
+#endif
         more = r.needs_more;
         d->stop = r.stop_reason;
         if (d->stop == CART_STOP_FALLBACK_FAILED) {
@@ -345,6 +444,12 @@ const char *desk_foreground(const desk_t *d)
     for (uint32_t i = 0u; i < CART_STATIC_LOADER_SLOTS; ++i) {
         if (d->loader.slots[i].load_id != 0u && d->loader.slots[i].body) return d->loader.slots[i].app->id;
     }
+#if CARTOS_WITH_VM
+    for (uint32_t i = 0u; i < CART_LOADER_SLOTS; ++i) {
+        const cart_loader_slot_t *s = &d->cart_loader.slots[i];
+        if (s->load_id && s->body) return s->app_id;
+    }
+#endif
     return "";
 }
 

@@ -18,14 +18,15 @@ typedef struct {
     const char *replay;
     bool        launcher;
     desk_cfg_t  desk;
-    char        folder[1024]; /* of the file given to --open */
+    char        folder[1024]; /* parent of a single book or cartridge */
 } options_t;
 
 static int usage(const char *problem, const char *detail)
 {
     if (problem) (void)fprintf(stderr, "cartos-host: %s%s\n\n", problem, detail);
-    (void)fputs("cartos-host --launcher | --app ID [-- ARGUMENT]\n"
-                "cartos-host services | inspect ID | check ID\n"
+    (void)fputs("cartos-host --launcher | --app ID|FILE.cart [-- ARGUMENT]\n"
+                "cartos-host services | inspect ID|FILE.cart | check ID|FILE.cart\n"
+                "  --carts DIR       scan external .cart files (built-ins win duplicate IDs)\n"
                 "  --library DIR     what applications may read, default: current directory\n"
                 "  --open FILE.ikb   start with this book\n"
                 "  --font FILE       TrueType or OpenType, default: a Chinese font of the system,\n"
@@ -119,6 +120,8 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
             o->app = v;
         } else if (strcmp(a, "--app") == 0) {
             o->app = v;
+        } else if (strcmp(a, "--carts") == 0) {
+            o->desk.carts_dir = v;
         } else if (strcmp(a, "--library") == 0) {
             o->desk.library = v;
         } else if (strcmp(a, "--open") == 0) {
@@ -173,10 +176,9 @@ static void list_deps(const char *title, const cart_svc_dep_t *dep, uint32_t cou
     }
 }
 
-static int inspect(const cart_static_app_t *app)
+static int inspect(const cart_manifest_t *m, const char *name)
 {
-    const cart_manifest_t *m = app->manifest;
-    (void)printf("%-10s %s\n%-10s %s\n%-10s %u, %s\n%-10s %u KiB\n", "id", app->id, "name", app->name, "abi",
+    (void)printf("%-10s %s\n%-10s %s\n%-10s %u, %s\n%-10s %u KiB\n", "id", m->id, "name", name, "abi",
                  m->abi_ver, m->arch == CART_ARCH_NATIVE ? "native" : "rv32im", "ram", m->ram_bytes / 1024u);
     (void)printf("%-10s %u KiB, prefers %u KiB\n", "host", m->resources.host_memory_min_bytes / 1024u,
                  m->resources.host_memory_preferred_bytes / 1024u);
@@ -200,7 +202,7 @@ static int check(const desk_t *d, const char *id)
 {
     uint32_t grant = 0u;
     (void)printf("%s\n", id);
-    const cart_err_t err = cart_registry_check(d->host, d->cfg.apps, id, NULL, print_issue, NULL, &grant);
+    const cart_err_t err = cart_source_check(d->host, &d->source, id, NULL, print_issue, NULL, &grant);
     if (err != CART_OK) return EXIT_PREFLIGHT;
     (void)printf("  can start with up to %u KiB of host memory\n", grant / 1024u);
     return EXIT_FINE;
@@ -242,7 +244,7 @@ static int replay(const options_t *o, const char *app)
     cfg.ctx = &r;
     cfg.pcm = cart_sim_pcm_interface(&r.pcm);
     desk_t *d = desk_create(&cfg);
-    if (!d) return EXIT_USAGE;
+    if (!d) return cfg.single_cart ? EXIT_LOAD : EXIT_USAGE;
     (void)desk_start(d, app, o->args); /* an error shows as a stop or the desktop */
     return finish(d, replay_run(&r, d, o->replay) ? EXIT_FINE : EXIT_REPLAY);
 }
@@ -256,12 +258,14 @@ static int look(const options_t *o)
     cfg.ctx = &r;
     cfg.pcm = cart_sim_pcm_interface(&r.pcm);
     desk_t *d = desk_create(&cfg);
-    if (!d) return EXIT_USAGE;
+    if (!d) return cfg.single_cart ? EXIT_PREFLIGHT : EXIT_USAGE;
     int code = EXIT_PREFLIGHT;
-    const cart_static_app_t *app = o->app ? cart_registry_find(cfg.apps, o->app) : NULL;
+    const char *id = cfg.single_cart ? d->source.ext[0].manifest.id : o->app;
+    const char *name = NULL;
+    const cart_manifest_t *m = id ? cart_source_manifest(&d->source, id, &name) : NULL;
     if (strcmp(o->command, "services") == 0) code = list_services(d);
-    else if (!app) (void)fprintf(stderr, "cartos-host: no application %s\n", o->app);
-    else code = strcmp(o->command, "inspect") == 0 ? inspect(app) : check(d, o->app);
+    else if (!m) (void)fprintf(stderr, "cartos-host: no application %s\n", id);
+    else code = strcmp(o->command, "inspect") == 0 ? inspect(m, name) : check(d, id);
     return desk_destroy(d) ? code : EXIT_USAGE;
 }
 
@@ -275,7 +279,7 @@ static int show(const options_t *o, const char *app)
     desk_t *d = desk_create(&cfg);
     if (!d) {
         cart_sdl_close(w);
-        return EXIT_USAGE;
+        return cfg.single_cart ? EXIT_LOAD : EXIT_USAGE;
     }
     (void)desk_start(d, app, o->args);
     window_run(w, d);
@@ -295,6 +299,22 @@ int cartos_host_main(int argc, char **argv, const host_product_t *product)
     if (argc == 2 && strcmp(argv[1], "--help") == 0) return usage(NULL, "");
     const int bad = parse(argc, argv, product, &o);
     if (bad != EXIT_FINE) return bad;
+    if (o.app && !o.launcher) {
+        const char *slash = strrchr(o.app, '/');
+        const size_t len = strlen(o.app);
+        if (slash || (len >= 5u && strcmp(o.app + len - 5u, ".cart") == 0)) {
+            if (o.desk.carts_dir) return usage("--carts and a single file exclude each other", "");
+            o.desk.single_cart = slash ? slash + 1 : o.app;
+            o.desk.carts_dir = ".";
+            if (slash) {
+                const size_t n = slash == o.app ? 1u : (size_t)(slash - o.app);
+                if (n >= sizeof(o.folder)) return usage("path too long: ", o.app);
+                memcpy(o.folder, o.app, n);
+                o.folder[n] = '\0';
+                o.desk.carts_dir = o.folder;
+            }
+        }
+    }
     if (!o.desk.library) o.desk.library = ".";
     if (o.desk.font && strcmp(o.desk.font, "none") == 0) o.desk.font = NULL;
     else if (!o.desk.font && !o.command) o.desk.font = system_font();

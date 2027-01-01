@@ -7,6 +7,13 @@ target_link_libraries(cartos_desk PUBLIC
     cartos_native_runtime cartos_mod_catalog cartos_ui_lvgl cartos_mod_font cartos_mod_ibreader
     cartos_ibreader_builtin cartos_mod_audio cartos_mod_timer cartos_profiles cartos_port_posix cartos_port_panel)
 cartos_apply_strict_warnings(cartos_desk)
+if(CARTOS_WITH_VM)
+    target_compile_definitions(cartos_desk PUBLIC CARTOS_WITH_VM=1)
+    target_link_libraries(cartos_desk PUBLIC cartos_rv32vm_runner)
+endif()
+if(CARTOS_SAN_FLAGS)
+    target_compile_definitions(cartos_desk PUBLIC CARTOS_SANITIZED=1)
+endif()
 if(CARTOS_WITH_SDL)
     target_sources(cartos_desk PRIVATE window.c)
     target_compile_definitions(cartos_desk PRIVATE CARTOS_WITH_SDL=1)

@@ -77,6 +77,16 @@ static void test_command_line(void)
 
 static void test_single(void)
 {
+#ifdef MUSIC_CART
+    const char *const check[] = {"check", MUSIC_CART, NULL};
+    const char *const broken[] = {"inspect", script, NULL};
+    const char *const absent[] = {"check", "no-such-file.cart", NULL};
+    assert(run("launcher", check) == EXIT_FINE);
+    assert(run("launcher", broken) == EXIT_PREFLIGHT);
+    assert(run("launcher", absent) == EXIT_PREFLIGHT);
+    assert(replay("launcher", script, "not an image\n") == EXIT_LOAD);
+    assert(replay("launcher", MUSIC_CART, "app music\nkey back\nstopped exited\n") == EXIT_FINE);
+#endif
     assert(replay("launcher", "quits", "stopped exited\n") == EXIT_FINE);
     assert(replay("launcher", "needy", "stopped preflight\n") == EXIT_PREFLIGHT);
     assert(replay("launcher", "nobody", "stopped preflight\n") == EXIT_PREFLIGHT);
