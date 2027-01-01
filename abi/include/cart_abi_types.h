@@ -95,6 +95,16 @@ typedef enum {
     CART_EV_LAUNCH_FAILED = 8  /* synthesized to caller when async preflight fails */
 } cart_event_type_t;
 
+/* CART_EV_KEY arg0. Home, volume and power stay with the host and never reach an
+ * app. Page keys reach it only when the UI backend has nothing to turn. */
+typedef enum {
+    CART_KEY_BACK = 1, CART_KEY_MENU = 2, CART_KEY_SELECT = 3, CART_KEY_PREV = 4, CART_KEY_NEXT = 5
+} cart_key_t;
+
+/* cart_log_msg levels. Longer messages are cut at a character boundary. */
+typedef enum { CART_LOG_ERROR = 1, CART_LOG_WARN = 2, CART_LOG_INFO = 3, CART_LOG_DEBUG = 4 } cart_log_level_t;
+#define CART_LOG_MSG_MAX 256u
+
 /* Special target_app_gen value: event survives cartridge switches and is
  * delivered to the active cartridge only AFTER CART_EV_APP_START completes. */
 #define CART_APP_GEN_SYSTEM ((uint32_t)0u)

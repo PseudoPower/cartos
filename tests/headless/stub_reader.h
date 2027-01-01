@@ -1,7 +1,7 @@
 #ifndef CARTOS_STUB_READER_H
 #define CARTOS_STUB_READER_H
 
-/* reader double: a book of 3 chapters, each of 3 pages of 100 characters, whose
+/* reader double: a book of 3 chapters, each of 3 pages of 100 bytes, whose
  * every page is the T16 fixture. Jobs wait until the test runs them, on any
  * thread. Inputs are copied, documents pinned and every byte has a ticket. */
 #include "cart_reader_v1.h"

@@ -1,5 +1,6 @@
 /* Native Runner, registry and static loader against the real Core. */
 #include "apps/app_script.h"
+#include "cart_abi_wire.h"
 #include "hl_env.h"
 
 static const cart_manifest_t m_home = {.id = "home", .abi_ver = 1u, .arch = CART_ARCH_NATIVE,
@@ -101,6 +102,32 @@ static void test_hundred_switches(void)
     hl_finish(&env);
 }
 
+static struct { uint32_t calls; int level; size_t len; bool whole; } logged;
+
+static void on_log(void *ctx, const char *app_id, int level, const char *msg, size_t len)
+{
+    assert(ctx == &logged && strcmp(app_id, "home") == 0);
+    ++logged.calls;
+    logged.level = level;
+    logged.len = len;
+    logged.whole = cart_utf8_valid((const uint8_t *)msg, len);
+}
+
+static void test_log(void)
+{
+    hl_init(&env, &reg, "home", "fallback");
+    env.cfg.log_fn = on_log;
+    env.cfg.log_ctx = &logged;
+    hl_create(&env);
+    hl_probe_init(&probe);
+    hl_register(&env, &probe.svc, NULL);
+    hl_start(&env, "home");
+    key(SCRIPT_LOG);
+    assert(logged.calls == 2u && logged.level == CART_LOG_INFO);
+    assert(logged.len == 255u && logged.whole); /* cut between characters */
+    hl_finish(&env);
+}
+
 static void test_guest_calls_outside_step(void)
 {
     uint16_t id = 7u;
@@ -180,6 +207,7 @@ int main(void)
     test_results_and_state();
     test_state_alloc_failure_falls_back();
     test_hundred_switches();
+    test_log();
     test_guest_calls_outside_step();
     test_runner_rejects_bad_images();
     test_registry_rules();

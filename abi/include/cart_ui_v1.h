@@ -28,7 +28,11 @@
  * reference to a surface before the call returns, and copies or decodes a blob,
  * so the app may drop either one right after a successful batch. On Image,
  * setting a non-zero SURFACE clears BLOB, and setting a non-zero BLOB clears
- * SURFACE (releasing any bound surface on commit). */
+ * SURFACE (releasing any bound surface on commit). A backend that cannot decode
+ * images answers a non-zero BLOB with CART_ERR_VERSION.
+ *
+ * Canvas: a horizontal swipe, a tap in the left or right third, and the page
+ * keys are all SWIPE_PAGE. A tap in the middle third is CLICK. */
 #include "cart_abi_wire.h"
 
 #define CART_UI_SERVICE "ui.tree"

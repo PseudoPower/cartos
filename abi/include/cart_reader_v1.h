@@ -4,8 +4,10 @@
 /* reader v1: documents in, page surfaces out. Documents and pages belong to the
  * app that asked for them and disappear with it.
  *
- * A location is chapter:u32 offset:u32. Offsets count characters of the chapter
- * text, so a saved location survives a change of font or screen.
+ * A location is chapter:u32 offset:u32. Offsets count UTF-8 bytes of the chapter
+ * text, so a saved location survives a change of font or screen. An offset past
+ * the end, UINT32_MAX included, means the chapter's last page: prev may say so
+ * instead of laying out the previous chapter early. start is always exact.
  *
  * Asynchronous, answered by CART_EV_ASYNC_DONE (handle, payload):
  *   OPEN          source:u16 uri_len:u16 blob:u32 uri

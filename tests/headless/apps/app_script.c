@@ -37,6 +37,12 @@ static cart_app_result_t on_event(void *state, const cart_event_t *ev)
     case SCRIPT_MORE_TWICE:
         s->more_left = 2u;
         return CART_APP_MORE;
+    case SCRIPT_LOG:
+        cart_log_msg(CART_LOG_WARN, "hi", 2u);
+        for (size_t i = 0u; i < sizeof(s->fill); ++i) s->fill[i] = (uint8_t)"\xE4\xB8\x80"[i % 3u];
+        cart_log_msg(CART_LOG_INFO, (const char *)s->fill, sizeof(s->fill));
+        cart_log_msg(CART_LOG_INFO, NULL, 5u);
+        return CART_APP_WAIT;
     default: return CART_APP_WAIT;
     }
 }

@@ -548,6 +548,12 @@ typedef struct {
     uint32_t              event_exec_timeout_ms;/* optional cumulative exec cap (0 = disabled, e.g. 100) */
     uint32_t              pause_budget_insns;   /* total PAUSE gas (0 skips PAUSE, e.g. 20000) */
     uint32_t              pause_wall_timeout_ms;/* PAUSE wall from its first step (0 disables, e.g. 30) */
+    /* Optional sink for cart_log_msg. Main thread, inside a step, outside the HAL
+     * lock. msg is borrowed, unterminated, at most CART_LOG_MSG_MAX bytes and not
+     * validated. Rate limiting is the product's. Must not reenter the host. */
+    void                (*log_fn)(void *ctx, const char *app_id, int level,
+                                  const char *msg, size_t len);
+    void                 *log_ctx;
     uint32_t              event_queue_cap;      /* 0 = default (64); rejected if cap * slot exceeds SIZE_MAX */
     uint32_t              async_table_cap;      /* 0 = default (16); pre-reserved async slots */
     uint32_t              handle_table_cap;     /* 0 = default (256) */

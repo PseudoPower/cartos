@@ -173,10 +173,12 @@ static cart_err_t guest_launch_app(cart_host_t *host,
 
 static void guest_log_msg(cart_host_t *host, int level, const char *msg, size_t len)
 {
-    (void)host;
-    (void)level;
-    (void)msg;
-    (void)len;
+    if (!host || !host->cfg.log_fn || (!msg && len != 0u)) return;
+    if (len > CART_LOG_MSG_MAX) {
+        len = CART_LOG_MSG_MAX;
+        while (len > 0u && ((uint8_t)msg[len] & 0xC0u) == 0x80u) --len;
+    }
+    host->cfg.log_fn(host->cfg.log_ctx, host->active.app_id, level, msg, len);
 }
 
 /* =========================================================================

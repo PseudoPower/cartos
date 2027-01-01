@@ -103,12 +103,13 @@ static void blob_dtor(void *ptr, void *ctx)
 
 static bool loc_ok(cart_reader_loc_t l)
 {
-    return l.chapter < STUB_READER_CHAPTERS && l.offset < STUB_READER_PAGES * STUB_READER_CHARS;
+    return l.chapter < STUB_READER_CHAPTERS;
 }
 
 static uint32_t page_of(cart_reader_loc_t l)
 {
-    return l.chapter * STUB_READER_PAGES + l.offset / STUB_READER_CHARS;
+    const uint32_t page = l.offset / STUB_READER_CHARS;
+    return l.chapter * STUB_READER_PAGES + (page < STUB_READER_PAGES ? page : STUB_READER_PAGES - 1u);
 }
 
 static cart_reader_loc_t loc_of(uint32_t page)
@@ -116,6 +117,14 @@ static cart_reader_loc_t loc_of(uint32_t page)
     return (cart_reader_loc_t){
         page / STUB_READER_PAGES, page % STUB_READER_PAGES * STUB_READER_CHARS
     };
+}
+
+/* Like a real engine: the last page of the chapter before, place unknown. */
+static cart_reader_loc_t loc_before(uint32_t page)
+{
+    if (page == 0u) return loc_of(0u);
+    if (page % STUB_READER_PAGES != 0u) return loc_of(page - 1u);
+    return (cart_reader_loc_t){page / STUB_READER_PAGES - 1u, UINT32_MAX};
 }
 
 /* ---- Jobs ---- */
@@ -163,7 +172,7 @@ static cart_err_t produce(stub_reader_t *s, stub_reader_job_t *j, cart_wr_t *pay
         const uint32_t n = page_of(q.at);
         const cart_reader_page_t meta = {
             .start = loc_of(n),
-            .prev = loc_of(n > 0u ? n - 1u : 0u),
+            .prev = loc_before(n),
             .next = loc_of(n + 1u < BOOK_PAGES ? n + 1u : n),
             .flags = (n == 0u ? (uint32_t)CART_READER_PAGE_FIRST : 0u) |
                      (n + 1u == BOOK_PAGES ? (uint32_t)CART_READER_PAGE_LAST : 0u)
