@@ -125,7 +125,7 @@ static cart_err_t guest_svc_start(cart_host_t *host,
 
 static cart_err_t guest_handle_drop(cart_host_t *host, cart_handle_t h)
 {
-    return cart_handle_release(host, h);
+    return cart_handle_release_app(host, h);
 }
 
 static cart_err_t guest_blob_read(cart_host_t *host,

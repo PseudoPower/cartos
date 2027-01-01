@@ -319,6 +319,104 @@ static void test_t01_handle_gen_type_scope(void)
     env_destroy(&g_env);
 }
 
+/* R3-4: the guest primitive returns APP handles only; SYSTEM objects stay host-owned. */
+typedef struct {
+    cart_err_t    drop_rc;
+    uint32_t      drop_calls;
+} t01_guest_t;
+
+static void t01_unlocked_dtor(void *ptr, void *ctx)
+{
+    assert(pthread_mutex_trylock(&g_env.mu) == 0); /* dtor must run outside the host lock */
+    assert(pthread_mutex_unlock(&g_env.mu) == 0);
+    obj_dtor(ptr, ctx);
+}
+
+static cart_step_status_t t01_step(mock_runner_t *r, void *ctx, cart_host_t *host,
+                                   const cart_guest_ops_t *ops, const cart_event_t *ev,
+                                   uint32_t insn, uint64_t dl)
+{
+    (void)r; (void)insn; (void)dl;
+    t01_guest_t *g = (t01_guest_t *)ctx;
+    if (ev && ev->type == CART_EV_UI) {
+        g->drop_rc = ops->handle_drop(host, ev->handle);
+        ++g->drop_calls;
+    }
+    return CART_STEP_WAITING;
+}
+
+static cart_err_t t01_guest_drop(cart_host_t *host, t01_guest_t *g, cart_handle_t h)
+{
+    const cart_event_t ev = {
+        .type = CART_EV_UI, .target_app_gen = cart_host_app_gen(host), .handle = h
+    };
+    const uint32_t calls = g->drop_calls;
+    assert(cart_post_event(host, &ev) == CART_OK);
+    pump_until_running(host, 8u);
+    assert(g->drop_calls == calls + 1u);
+    return g->drop_rc;
+}
+
+static void test_t01_guest_drop_app_scope_only(void)
+{
+    env_init(&g_env);
+    static t01_guest_t guest;
+    memset(&guest, 0, sizeof(guest));
+    mock_runner_init(&g_runner, t01_step, &guest);
+    mock_loader_init(&g_loader, env_now_us, &g_env);
+    mock_loader_add_app(&g_loader, "home", g_img_home, sizeof(g_img_home), true);
+    mock_loader_add_app(&g_loader, "fallback", g_img_fb, sizeof(g_img_fb), true);
+    mock_loader_add_app(&g_loader, "appB", g_img_b, sizeof(g_img_b), true);
+
+    init_default_cfg(&g_cfg, &g_env, &g_runner, &g_loader);
+    g_cfg.handle_table_cap = 2u;
+    cart_host_t *host = cart_host_create(&g_cfg);
+    assert(host != NULL);
+    assert(cart_host_request_switch(host, "home", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+
+    const uint16_t type = CART_TYPE_USER + 1u;
+    test_obj_t sys = {.tag = 1}, app = {.tag = 2}, sys2 = {.tag = 3};
+    const cart_handle_t h_sys = cart_handle_create(host, type, CART_SCOPE_SYSTEM, &sys, t01_unlocked_dtor, NULL);
+    const cart_handle_t h_app = cart_handle_create(host, type, CART_SCOPE_APP, &app, t01_unlocked_dtor, NULL);
+    assert(h_sys != CART_HANDLE_INVALID && h_app != CART_HANDLE_INVALID);
+
+    /* SYSTEM handle delivered by an event: rejected, still live, not destroyed */
+    assert(t01_guest_drop(host, &guest, h_sys) == CART_ERR_DENIED);
+    assert(sys.dtor_calls == 0u);
+    assert(cart_handle_get(host, h_sys, type) == &sys);
+
+    /* APP handle still works once; stale and invalid IDs keep their results */
+    assert(t01_guest_drop(host, &guest, h_app) == CART_OK);
+    assert(app.dtor_calls == 1u && cart_handle_get(host, h_app, type) == NULL);
+    assert(t01_guest_drop(host, &guest, h_app) == CART_ERR_NOT_FOUND);
+    assert(t01_guest_drop(host, &guest, CART_HANDLE_INVALID) == CART_ERR_INVALID);
+    assert(t01_guest_drop(host, &guest, h_app | 0xFFFFu) == CART_ERR_NOT_FOUND);
+
+    /* A stale APP ID whose slot now holds a SYSTEM object is stale, not denied.
+     * The host-side release still accepts SYSTEM handles. */
+    const cart_handle_t h_sys2 = cart_handle_create(host, type, CART_SCOPE_SYSTEM, &sys2, t01_unlocked_dtor, NULL);
+    assert((h_sys2 & 0xFFFFu) == (h_app & 0xFFFFu) && h_sys2 != h_app);
+    assert(t01_guest_drop(host, &guest, h_app) == CART_ERR_NOT_FOUND);
+    assert(sys2.dtor_calls == 0u);
+    assert(cart_handle_release(host, h_sys2) == CART_OK);
+    assert(sys2.dtor_calls == 1u);
+    assert(t01_guest_drop(host, &guest, h_sys2) == CART_ERR_NOT_FOUND);
+
+    assert(cart_host_request_switch(host, "appB", NULL, 0u) == CART_OK);
+    pump_until_running(host, 16u);
+    assert(g_runner.loaded_image == g_img_b);
+    assert(sys.dtor_calls == 0u);
+    assert(t01_guest_drop(host, &guest, h_sys) == CART_ERR_DENIED);
+    assert(cart_handle_get(host, h_sys, type) == &sys);
+
+    cart_host_shutdown(host);
+    assert(sys.dtor_calls == 0u);
+    cart_host_destroy(host);
+    assert(sys.dtor_calls == 1u && app.dtor_calls == 1u && sys2.dtor_calls == 1u);
+    env_destroy(&g_env);
+}
+
 /* =========================================================================
  * T02: R1-P1-1 Stale Async Resource + Ready-Reap + Full Handle Table + R2-3
  * ========================================================================= */
@@ -1925,6 +2023,7 @@ typedef void (*test_fn_t)(void);
 static test_fn_t volatile g_test_suite[] = {
     test_t00_create_oom_and_zero_runtime_alloc,
     test_t01_handle_gen_type_scope,
+    test_t01_guest_drop_app_scope_only,
     test_t02_stale_async_and_worker_input,
     test_t03_start_before_system_event,
     test_t04_deadline_slow_load_and_r2_2,

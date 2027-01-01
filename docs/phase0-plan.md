@@ -60,7 +60,7 @@ cartos/
 | 子结构 | 线程所有权 | 同步方式 | 关键不变量 |
 |---|---|---|---|
 | `services[]`（最大 32 槽） | 主线程装配后只读 | 启动 Worker 前冻结 | ID 从 1 开始，按 id - 1 索引。借用描述符、策略和上下文到 destroy 返回，允许同 `name` 不同 `version` 共存；拒绝重复 `(name, version)` |
-| `handles[]`（默认 256 槽） | **主线程独占创建/读取** | `CART_SCOPE_APP` 严禁跨线程创建 | 槽位代际 `gen` 16 位回绕时跳过 `0`；`reap_app()` 批量提取并调用 `dtor` |
+| `handles[]`（默认 256 槽） | **主线程独占创建/读取** | `CART_SCOPE_APP` 严禁跨线程创建 | 槽位代际 `gen` 16 位回绕时跳过 `0`；`reap_app()` 批量提取并调用 `dtor`。归还时的代际、作用域校验与摘除在同一 `sys.lock_fn` 临界区内完成，`dtor` 在锁外调用 |
 | `event_queue`（默认 64 槽） | 主线程消费 / 多线程 `post` | `sys.lock_fn` 短临界区 | Coalescing 键为 `(type, source_svc_id, target_app_gen, coalesce_key)`；入队前校验 `target_app_gen` 与 `shutting_down` |
 | `async_slots[]`（默认 16 槽） | 主线程预留与交付 / Worker 完成 | `sys.lock_fn` 短临界区 | **严禁在持锁期间调用 `resource.dtor()`**；所有过期/取消/失败析构一律先出锁再调用 |
 | `lifecycle` & `preflight` | **主线程独占** | 无锁（单线程确定性） | 单候选共用宿主的 888 B 清单缓冲，ID 和参数按值保存。失败快照独立于 FIFO，加载引用只移动 |
@@ -88,7 +88,7 @@ cartos/
 
 | 编号 | 用例名 | 覆盖契约与来源 |
 |---|---|---|
-| T01 | `test_handle_gen_type_scope` | 句柄代际防 UAF、类型错配返回 `NULL`、`APP` 回收而 `SYSTEM` 存活 |
+| T01 | `test_handle_gen_type_scope` | 句柄代际防 UAF、类型错配返回 `NULL`、`APP` 回收而 `SYSTEM` 存活。**R3-4** Guest 归还 `SYSTEM` 句柄返回 `CART_ERR_DENIED`，归还被拒、切换应用、最终 destroy 后析构计数依次为 0、0、1，`APP` 句柄仍可归还 |
 | T02 | `test_r1_p1_stale_async_resource` | **R1-P1-1**：A 渲染完成前切到 B，放行后 B 无新增句柄/事件，缓冲 `dtor` 恰好调用 1 次；另覆盖 `READY` 未交付前切换 & 句柄表满两条路径。**R2-3** 在 Worker 取到文档后设屏障，覆写请求原文，再分别关书、卸载。旧 ID 立即失效，Worker 仍读原值，最后引用释放才析构一次。同步入队失败与排队取消也要归还副本和引用，同代际取消仍须收到一次取消终态 |
 | T03 | `test_r1_p1_start_before_system_event` | **R1-P1-2**：队列容量=1 且存 1 条系统通知，切到 B 且 `START` 首拍 `BUDGET_HIT`；断言严格收到 `START -> NULL -> 系统通知`，`START` 仅 1 次，`needs_more` 全程准确 |
 | T04 | `test_r1_p1_deadline_slow_load_sla` | **R1-P1-3**：模拟 16 ms 调度周期、4 ms 单拍上限、50 ms 异步慢加载与死循环卡带；断言单拍不越界、墙钟达到 300 ms 后首次检查即强杀、`< 500 ms` 完成 Flash 兜底 Launcher 启动。**R2-2** 关闭执行时限隔离墙钟，299→301 ms 返回 WAITING 或 EXITED 均故障，288 ms 让出后 304 ms 不再调用 step。另测累计执行恰达 100 ms 与跨 32 位时间戳 |

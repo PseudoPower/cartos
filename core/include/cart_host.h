@@ -67,7 +67,7 @@ typedef struct {
     void    *(*alloc_fn)(void *ctx, size_t size);
     void     (*free_fn)(void *ctx, void *ptr);
     uint64_t (*now_us)(void *ctx);       /* strictly monotonic clock in microseconds */
-    void     (*lock_fn)(void *ctx);      /* protects queues, async slots and memory ledger */
+    void     (*lock_fn)(void *ctx);      /* protects queues, async slots, handle release and memory ledger */
     void     (*unlock_fn)(void *ctx);
     void     (*wake_host_fn)(void *ctx); /* optional: wake sleeping host main loop */
 } cart_sys_hal_t;
@@ -110,7 +110,10 @@ cart_handle_t cart_handle_create(cart_host_t *host,
 /* Main thread only. get validates generation/type and returns a borrowed
  * pointer (NULL on mismatch). release/eject invalidates the ID immediately
  * and runs its dtor once outside the lock. For shared objects that dtor
- * drops the handle's reference only. Pin inputs before dispatching work. */
+ * drops the handle's reference only. Pin inputs before dispatching work.
+ * release is host-side and accepts both scopes. It takes the HAL lock to
+ * validate and detach, so never call it with that lock held. Guests go
+ * through cart_guest_ops_t.handle_drop, which is limited to APP handles. */
 void      *cart_handle_get(cart_host_t *host,
                            cart_handle_t h,
                            uint16_t expected_type_id);
@@ -522,6 +525,10 @@ typedef struct {
                             uint16_t svc_id, uint16_t op,
                             const uint8_t *req, size_t req_len,
                             uint32_t *out_req_id);
+    /* Releases APP-scope handles only. A live SYSTEM handle returns
+     * CART_ERR_DENIED and stays valid, its dtor does not run. Stale or unknown
+     * IDs return CART_ERR_NOT_FOUND, CART_HANDLE_INVALID returns CART_ERR_INVALID.
+     * Scope check and detach share one HAL lock section. */
     cart_err_t (*handle_drop)(cart_host_t *host, cart_handle_t h);
     /* Reads slice [offset, offset + *io_len) from a host CART_TYPE_BLOB handle.
      * On entry *io_len = dst capacity; on exit *io_len = bytes actually copied.

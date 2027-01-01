@@ -423,7 +423,7 @@ Host Core 面向执行器固定仅暴露 7 个核心原语（`cart_guest_ops_t`�
 | `svc_bind(name, major_ver) -> svc_id` | 按服务名、精确主版本与 `authorize_svc` 策略绑定；分别区分 `CART_ERR_NOT_FOUND`、`CART_ERR_VERSION` 与 `CART_ERR_DENIED` |
 | `svc_call(svc_id, op, req, resp)` | 同步轻调用（提交 UI Patch、查询本地状态、读取元数据） |
 | `svc_start(svc_id, op, req) -> req_id` | 预留异步槽并投递后台任务；满槽同步返回 `CART_ERR_BUSY` |
-| `handle_drop(h)` | 主动归还宿主大对象句柄（如翻页后释放旧页 Surface 或已读完的 Blob） |
+| `handle_drop(h)` | 主动归还 `CART_SCOPE_APP` 句柄（如翻页后释放旧页 Surface 或已读完的 Blob）。`CART_SCOPE_SYSTEM` 句柄返回 `CART_ERR_DENIED`，对象不析构且句柄仍有效，只能由宿主或所属服务释放。需要共享时，服务为 APP 另建持有独立引用的句柄。过期句柄仍返回 `CART_ERR_NOT_FOUND` |
 | `blob_read(blob, offset, dst, *io_len, *total)` | 分块安全读取宿主 `CART_TYPE_BLOB` 句柄（支持远超 64 B 的目录/响应载荷） |
 | `launch_app(app_id, args, args_len)` | 请求启动候选卡带。返回 `CART_OK` 表示已受理，预检通过后才切换前台 |
 | `log_msg(level, msg)` | 诊断日志（受宿主限流） |
