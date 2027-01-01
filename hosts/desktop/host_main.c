@@ -33,7 +33,8 @@ static int usage(const char *problem, const char *detail)
                 "                    \"none\" for ASCII only\n"
                 "  --size 680x1212   --dpi 300   --format i1|i4|l8\n"
                 "  --player          a pocket music player: 240x135, keys only, its memory, no books.\n"
-                "                    Arrows and Enter, Esc back, Tab play or pause, - and = volume\n"
+                "                    3 to 7 the buttons below, arrows and Enter, Esc back,\n"
+                "                    Tab play or pause, - and = volume\n"
                 "  --headless-replay SCRIPT\n", problem ? stderr : stdout);
     return problem ? EXIT_USAGE : EXIT_FINE;
 }
@@ -256,6 +257,7 @@ static int replay(const options_t *o, const char *app)
     cfg.now_us = replay_now;
     cfg.ctx = &r;
     cfg.pcm = cart_sim_pcm_interface(&r.pcm);
+    cfg.listen = cart_sim_pcm_listen(&r.pcm);
     desk_t *d = desk_create(&cfg);
     if (!d) return cfg.single_cart ? EXIT_LOAD : EXIT_USAGE;
     (void)desk_start(d, app, o->args); /* an error shows as a stop or the desktop */
@@ -270,6 +272,7 @@ static int look(const options_t *o)
     cfg.now_us = replay_now;
     cfg.ctx = &r;
     cfg.pcm = cart_sim_pcm_interface(&r.pcm);
+    cfg.listen = cart_sim_pcm_listen(&r.pcm);
     desk_t *d = desk_create(&cfg);
     if (!d) return cfg.single_cart ? EXIT_PREFLIGHT : EXIT_USAGE;
     int code = EXIT_PREFLIGHT;

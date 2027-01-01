@@ -1,6 +1,6 @@
 #include "board.h"
 
-#include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
@@ -26,7 +26,7 @@ static uint16_t              *buffer[BUFFERS];
 static unsigned               turn;
 static uint16_t               colour[256]; /* grey to RGB565, high byte first */
 #if ADV_MIRROR
-static uint8_t mirror[ADV_HEIGHT][ADV_WIDTH / 8];
+static uint8_t mirror[ADV_HEIGHT][ADV_WIDTH]; /* RGB332 */
 #endif
 
 static bool IRAM_ATTR sent(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *ctx)
@@ -41,8 +41,13 @@ static bool IRAM_ATTR sent(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_
 
 void adv_lcd_init(void)
 {
-    ESP_ERROR_CHECK(gpio_config(&(gpio_config_t){.pin_bit_mask = 1ULL << PIN_LIGHT, .mode = GPIO_MODE_OUTPUT}));
-    adv_lcd_light(false);
+    /* As slow as the vendor's: the light does not follow a fast clock. */
+    ESP_ERROR_CHECK(ledc_timer_config(&(ledc_timer_config_t){
+        .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT, .timer_num = LEDC_TIMER_0,
+        .freq_hz = 256u, .clk_cfg = LEDC_AUTO_CLK}));
+    ESP_ERROR_CHECK(ledc_channel_config(&(ledc_channel_config_t){
+        .gpio_num = PIN_LIGHT, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = LEDC_CHANNEL_0,
+        .timer_sel = LEDC_TIMER_0}));
     const size_t bytes = ADV_WIDTH * ROWS * sizeof(uint16_t);
     const spi_bus_config_t bus = {
         .sclk_io_num = PIN_SCLK, .mosi_io_num = PIN_MOSI, .miso_io_num = -1,
@@ -78,7 +83,37 @@ void adv_lcd_init(void)
     }
 }
 
-void adv_lcd_light(bool on) { (void)gpio_set_level(PIN_LIGHT, on ? 1u : 0u); }
+/* Squared, for the eye, from the 6 per cent below which there is no light. */
+void adv_lcd_light(unsigned percent)
+{
+    const unsigned duty = percent == 0u ? 0u : percent >= 100u ? 1024u : 62u + percent * percent * 962u / 10000u;
+    (void)ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
+    (void)ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
+/* map: 256 or fewer colours in the order of the wire. */
+static void show(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint8_t *pixels, size_t stride,
+                 const uint16_t *map)
+{
+    for (unsigned from = 0; from < h; from += ROWS) {
+        const unsigned rows = h - from < ROWS ? h - from : ROWS;
+        (void)xSemaphoreTake(room, portMAX_DELAY);
+        uint16_t *out = buffer[turn];
+        turn = (turn + 1u) % BUFFERS;
+        for (unsigned j = 0; j < rows; ++j) {
+            const uint8_t *in = pixels + (from + j) * stride;
+            for (unsigned i = 0; i < w; ++i) out[j * w + i] = map[in[i]];
+#if ADV_MIRROR
+            for (unsigned i = 0; i < w; ++i) {
+                const unsigned c = (map[in[i]] >> 8 | map[in[i]] << 8) & 0xFFFFu;
+                mirror[y + from + j][x + i] = (uint8_t)((c >> 13) << 5 | (c >> 8 & 7u) << 2 | (c >> 3 & 3u));
+            }
+#endif
+        }
+        const int top = (int)(y + from);
+        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(lcd, x, top, x + w, top + (int)rows, out));
+    }
+}
 
 static void flush(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                   const uint8_t *grey, size_t stride, bool last, cart_refresh_hint_t hint)
@@ -86,32 +121,29 @@ static void flush(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     (void)ctx;
     (void)last;
     (void)hint;
-#if ADV_MIRROR
+    show(x, y, w, h, grey, stride, colour);
+}
+
+static void blit(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                 const uint8_t *pixels, size_t stride, const uint16_t *palette, bool last)
+{
+    static uint16_t map[256];
+    (void)ctx;
+    (void)last;
+    /* Only the places in use: the rest of the palette may not be there. */
     for (unsigned j = 0; j < h; ++j) {
         for (unsigned i = 0; i < w; ++i) {
-            uint8_t *b = &mirror[y + j][(x + i) / 8u];
-            const unsigned bit = 0x80u >> ((x + i) % 8u);
-            *b = (uint8_t)(grey[j * stride + i] < 128u ? *b | bit : *b & ~bit);
+            const uint8_t p = pixels[j * stride + i];
+            map[p] = (uint16_t)(palette[p] >> 8 | palette[p] << 8);
         }
     }
-#endif
-    for (unsigned from = 0; from < h; from += ROWS) {
-        const unsigned rows = h - from < ROWS ? h - from : ROWS;
-        (void)xSemaphoreTake(room, portMAX_DELAY);
-        uint16_t *out = buffer[turn];
-        turn = (turn + 1u) % BUFFERS;
-        for (unsigned j = 0; j < rows; ++j) {
-            const uint8_t *in = grey + (from + j) * stride;
-            for (unsigned i = 0; i < w; ++i) out[j * w + i] = colour[in[i]];
-        }
-        const int top = (int)(y + from);
-        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(lcd, x, top, x + w, top + (int)rows, out + 0));
-    }
+    show(x, y, w, h, pixels, stride, map);
 }
 
 cart_panel_t adv_lcd_panel(uint32_t caps)
 {
-    return (cart_panel_t){.width = ADV_WIDTH, .height = ADV_HEIGHT, .dpi = ADV_DPI, .caps = caps, .flush = flush};
+    return (cart_panel_t){.width = ADV_WIDTH, .height = ADV_HEIGHT, .dpi = ADV_DPI, .caps = caps,
+                          .flush = flush, .blit = blit};
 }
 
 void adv_lcd_print(void)
@@ -119,7 +151,7 @@ void adv_lcd_print(void)
 #if ADV_MIRROR
     for (unsigned j = 0; j < ADV_HEIGHT; ++j) {
         (void)fputs("SCREEN ", stdout);
-        for (unsigned i = 0; i < ADV_WIDTH / 8u; ++i) (void)printf("%02x", mirror[j][i]);
+        for (unsigned i = 0; i < ADV_WIDTH; ++i) (void)printf("%02x", mirror[j][i]);
         (void)fputc('\n', stdout);
     }
 #endif

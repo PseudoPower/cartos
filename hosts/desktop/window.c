@@ -7,6 +7,7 @@ cart_sdl_t *window_open(desk_cfg_t *cfg)
     cart_sdl_t *w = cart_sdl_open("CartOS", cfg->width, cfg->height);
     if (!w) return NULL;
     cfg->pcm = cart_sdl_pcm(w);
+    cfg->listen = cart_sdl_listen(w);
     cfg->wake = cart_sdl_wake;
     cfg->ctx = w;
     return w;
@@ -14,6 +15,7 @@ cart_sdl_t *window_open(desk_cfg_t *cfg)
 
 static uint32_t key_of(int32_t key)
 {
+    if (key >= SDLK_3 && key <= SDLK_7) return DESK_KEY_SOFT + (uint32_t)(key - SDLK_3);
     switch (key) {
     case SDLK_ESCAPE:
     case SDLK_BACKSPACE: return CART_KEY_BACK;

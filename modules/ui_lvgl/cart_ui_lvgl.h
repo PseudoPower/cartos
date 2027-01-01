@@ -14,6 +14,7 @@
  * shown in reverse, and keys move and press it. */
 #include "cart_font.h"
 #include "cart_panel.h"
+#include "cart_listen.h"
 #include "cart_ui_v1.h"
 
 #include "lvgl.h"
@@ -30,6 +31,8 @@ typedef struct {
     cart_font_t   *font;  /* shared, NULL for the fallback alone */
     const lv_font_t *fallback; /* for what font lacks, NULL = LVGL's 16 px one */
     uint32_t       app_bytes;  /* charged per application, 0 = CART_UI_LVGL_APP_BYTES */
+    cart_listen_t   listen;      /* for CART_UI_VISUAL, read = NULL: none. Adds CART_UI_CAP_VISUAL */
+    uint8_t        first_soft_key; /* printed on the key below the first button of a key bar, 0 = no such keys */
 } cart_ui_lvgl_cfg_t;
 
 cart_err_t     cart_ui_lvgl_create(const cart_ui_lvgl_cfg_t *cfg, cart_ui_lvgl_t **out);
@@ -52,6 +55,16 @@ bool cart_ui_lvgl_turn(cart_ui_lvgl_t *ui, int dir);
  * item up and down and by a page to the sides. False if they are not for it: no
  * CART_UI_CAP_KEYS, a canvas in front or nothing to press. */
 bool cart_ui_lvgl_key(cart_ui_lvgl_t *ui, uint32_t key);
+
+/* The key below the nth button of the key bar in front, from 0. False if there is
+ * no bar. */
+bool cart_ui_lvgl_soft_key(cart_ui_lvgl_t *ui, uint32_t nth);
+
+/* The screen is dark: nothing is drawn until it is on again. */
+void cart_ui_lvgl_sleep(cart_ui_lvgl_t *ui, bool on);
+
+/* Shows for a moment, along the upper edge, what a key of the host has set. */
+void cart_ui_lvgl_level(cart_ui_lvgl_t *ui, const char *name, uint32_t percent);
 
 /* The host's own screen over everything, for when no application can run.
  * NULL title removes it. */

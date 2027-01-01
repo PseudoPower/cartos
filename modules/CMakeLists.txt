@@ -23,6 +23,11 @@ target_include_directories(cartos_mod_library PUBLIC mod_library)
 target_link_libraries(cartos_mod_library PUBLIC cartos_core cartos_module_api)
 cartos_apply_strict_warnings(cartos_mod_library)
 
+add_library(cartos_mod_settings STATIC mod_settings/mod_settings.c)
+target_include_directories(cartos_mod_settings PUBLIC mod_settings)
+target_link_libraries(cartos_mod_settings PUBLIC cartos_core)
+cartos_apply_strict_warnings(cartos_mod_settings)
+
 if(NOT CARTOS_BUILD_HEADLESS)
     add_library(cartos_mod_audio STATIC mod_audio/mod_audio.c mod_audio/decoder.c mod_audio/wav.c
         mod_audio/mp3.c mod_audio/mp3_dec.c)
@@ -41,7 +46,7 @@ if(NOT CARTOS_BUILD_HEADLESS)
     cartos_apply_strict_warnings(cartos_mod_font)
 
     add_library(cartos_ui_lvgl STATIC
-        ui_lvgl/cart_ui_lvgl.c ui_lvgl/uil_surface.c ui_lvgl/uil_font.c)
+        ui_lvgl/cart_ui_lvgl.c ui_lvgl/uil_surface.c ui_lvgl/uil_font.c ui_lvgl/uil_visual.c)
     target_include_directories(cartos_ui_lvgl PUBLIC ui_lvgl)
     target_link_libraries(cartos_ui_lvgl PUBLIC cartos_ui_surface cartos_module_api cartos_mod_font lvgl)
     # LVGL calls back into this for its heap, so it is part of that library.

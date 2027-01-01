@@ -595,6 +595,7 @@ Phase 0 的账户先限制字节数。句柄、异步槽和页面数量仍有独
   - 容器与结构：`Screen`、`TopBar`、`Column`、`Row`、`BottomSheet`、`ModalCard`
   - 交互与展示：`Text`、`RowBtn`、`SwitchRow`、`PillGroup`、`Image(blob_or_surface_handle)`、`Canvas(surface_handle)`
   - 虚拟化列表：`ListView(item_count, page_size)` —— **严禁一次性创建数百上千个节点**；宿主按当前可见窗口向卡带发 `CART_EV_UI(LIST_REQUEST_RANGE, start, count)` 按需填充可见项。
+- **口袋设备增补**：`KeyBar`（屏幕下沿最多五个按钮，对应其下方的实体键，可代表某个 `CART_KEY_*`）、`StepRow`（左右调节的一行，回投 `STEP`）、`Visual`（宿主绘制的声音画面，能力位 `CART_UI_CAP_VISUAL`）。
 - **回投事件（`CART_EV_UI`，`target_app_gen = current_app_gen`）**：`CLICK`、`LONG_PRESS`、`TOGGLE_CHANGED`、`PILL_SELECTED`、`SWIPE_PAGE(dir)`、`SHEET_DISMISSED`、`LIST_REQUEST_RANGE`。
 
 #### Canvas 的原始像素契约

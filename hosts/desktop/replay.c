@@ -112,11 +112,13 @@ static int pick(const char *arg, const char *const *names, int count)
 static bool key(run_t *x, const char *arg)
 {
     static const char *const names[] = {"back", "menu", "select", "prev", "next", "home",
-                                        "up", "down", "left", "right", "volume-up", "volume-down"};
+                                        "up", "down", "left", "right", "volume-up", "volume-down",
+                                        "brighter", "dimmer", "3", "4", "5", "6", "7"};
     static const uint32_t keys[] = {
         CART_KEY_BACK, CART_KEY_MENU, CART_KEY_SELECT, CART_KEY_PREV, CART_KEY_NEXT, DESK_KEY_HOME,
         CART_KEY_UP, CART_KEY_DOWN, CART_KEY_LEFT, CART_KEY_RIGHT,
-        DESK_KEY_VOLUME_UP, DESK_KEY_VOLUME_DOWN
+        DESK_KEY_VOLUME_UP, DESK_KEY_VOLUME_DOWN, DESK_KEY_BRIGHTER, DESK_KEY_DIMMER,
+        DESK_KEY_SOFT, DESK_KEY_SOFT + 1, DESK_KEY_SOFT + 2, DESK_KEY_SOFT + 3, DESK_KEY_SOFT + 4
     };
     const int i = pick(arg, names, (int)(sizeof(keys) / sizeof(keys[0])));
     if (i < 0) return fail(x, "no such key: ", arg);

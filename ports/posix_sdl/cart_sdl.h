@@ -5,6 +5,7 @@
  * Main thread, except for cart_sdl_wake() and the sound, which belongs to
  * whoever plays. */
 #include "cart_pcm.h"
+#include "cart_listen.h"
 #include "cart_soft_panel.h"
 
 typedef struct cart_sdl cart_sdl_t;
@@ -33,5 +34,6 @@ void           cart_sdl_present(cart_sdl_t *s, cart_soft_panel_t *panel);
 cart_sdl_event_t cart_sdl_next(cart_sdl_t *s, uint32_t ms);
 void           cart_sdl_wake(void *s); /* any thread */
 cart_pcm_api_t cart_sdl_pcm(cart_sdl_t *s);
+cart_listen_t   cart_sdl_listen(cart_sdl_t *s); /* of what cart_sdl_pcm() plays */
 
 #endif /* CARTOS_SDL_H */

@@ -43,7 +43,8 @@ static const cart_profile_service_t player_services[] = {
     {"ui.tree", 1u, true,  {KIB(32), false, false}},
     {"timer",   1u, false, {KIB(1),  false, false}},
     {"audio",   1u, true,  {KIB(40), false, true}},
-    {"library", 1u, true,  {KIB(12), false, false}}
+    {"library", 1u, true,  {KIB(12), false, false}},
+    {"settings", 1u, true, {KIB(1), false, false}}
 };
 
 #define LIST(a) .services = (a), .count = (uint8_t)(sizeof(a) / sizeof((a)[0]))

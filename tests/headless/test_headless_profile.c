@@ -162,7 +162,7 @@ static void test_presets(void)
         &cart_profile_minimal, &cart_profile_standard, &cart_profile_reader,
         &cart_profile_audio, &cart_profile_desktop, &cart_profile_player
     };
-    static const uint8_t counts[] = {0u, 4u, 9u, 7u, 11u, 4u};
+    static const uint8_t counts[] = {0u, 4u, 9u, 7u, 11u, 5u};
     for (size_t i = 0u; i < 6u; ++i) {
         const cart_profile_t *p = all[i];
         assert(p->count == counts[i]);

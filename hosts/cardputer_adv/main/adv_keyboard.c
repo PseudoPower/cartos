@@ -3,20 +3,24 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 
+#include <stdatomic.h>
+
 #define PIN_SDA 8
 #define PIN_SCL 9
 #define PIN_INT 11
+#define PIN_G0  0
 #define ADDRESS 0x34
 
 enum { REG_CFG = 0x01, REG_INT_STAT = 0x02, REG_KEY_EVENT = 0x04, REG_KP_GPIO_1 = 0x1D };
 
 static i2c_master_dev_handle_t chip;
+static atomic_bool             g0; /* went down, not fetched yet */
 
 /* As printed, 4 rows of 14. */
 static const char keys[4][15] = {
     "`1234567890-=\b",
     "\tqwertyuiop[]\\",
-    "\x01\x01" "asdfghjkl;'\n",
+    "\x02\x01" "asdfghjkl;'\n",
     "\x01\x01\x01" "zxcvbnm,./ "
 };
 
@@ -48,8 +52,19 @@ static void IRAM_ATTR pressed(void *task)
     portYIELD_FROM_ISR(woken);
 }
 
+static void IRAM_ATTR g0_pressed(void *task)
+{
+    atomic_store(&g0, true);
+    pressed(task);
+}
+
 bool adv_keyboard_init(i2c_master_bus_handle_t bus, TaskHandle_t wake)
 {
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+    ESP_ERROR_CHECK(gpio_config(&(gpio_config_t){
+        .pin_bit_mask = 1ULL << PIN_G0, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE,
+        .intr_type = GPIO_INTR_NEGEDGE}));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(PIN_G0, g0_pressed, wake));
     const i2c_device_config_t dev = {.device_address = ADDRESS, .scl_speed_hz = 400000u};
     ESP_ERROR_CHECK(i2c_master_bus_add_device(bus, &dev, &chip));
     /* 7 rows and 8 columns are the matrix, everything else stays an idle input. */
@@ -66,13 +81,22 @@ bool adv_keyboard_init(i2c_master_bus_handle_t bus, TaskHandle_t wake)
         .intr_type = GPIO_INTR_NEGEDGE
     };
     ESP_ERROR_CHECK(gpio_config(&pin));
-    ESP_ERROR_CHECK(gpio_install_isr_service(0));
     ESP_ERROR_CHECK(gpio_isr_handler_add(PIN_INT, pressed, wake));
     return true;
 }
 
 bool adv_keyboard_next(adv_key_t *out)
 {
+    if (atomic_exchange(&g0, false)) {
+        static TickType_t last;
+        const TickType_t now = xTaskGetTickCount();
+        const bool bounced = now - last < pdMS_TO_TICKS(250); /* so does the release */
+        last = now;
+        if (!bounced) {
+            *out = (adv_key_t){.key = ADV_KEY_G0, .down = true};
+            return true;
+        }
+    }
     /* Low as long as there is something to fetch. */
     while (gpio_get_level(PIN_INT) == 0) {
         uint8_t e = 0u;

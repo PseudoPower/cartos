@@ -160,6 +160,27 @@ static void pcm_pause(void *ctx, bool on)
     portEXIT_CRITICAL(&mux);
 }
 
+/* Main task. What is next in the ring is heard 20 ms from now. */
+static bool listen_read(void *ctx, int16_t *mono, size_t n, uint32_t *hz)
+{
+    (void)ctx;
+    portENTER_CRITICAL(&mux);
+    uint32_t at = head;
+    const uint32_t there = paused ? 0u : fill;
+    portEXIT_CRITICAL(&mux);
+    if (there == 0u) return false;
+    /* Copied without the lock: the worst that can happen is a wrong picture. */
+    for (size_t i = 0u; i < n; ++i) {
+        const uint32_t both = ring[at];
+        mono[i] = i < there ? (int16_t)(((int16_t)(both & 0xFFFFu) + (int16_t)(both >> 16)) / 2) : 0;
+        at = at + 1u == RING ? 0u : at + 1u;
+    }
+    *hz = rate;
+    return true;
+}
+
+cart_listen_t adv_audio_listen(void) { return (cart_listen_t){.read = listen_read}; }
+
 cart_pcm_api_t adv_audio_pcm(void)
 {
     return (cart_pcm_api_t){

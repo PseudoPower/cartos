@@ -33,6 +33,10 @@ cart_err_t     mod_audio_create(const mod_audio_cfg_t *cfg, mod_audio_t **out);
 /* After the worker has stopped: silences the output and returns the charge. */
 void           mod_audio_destroy(mod_audio_t *m);
 cart_service_t mod_audio_service(mod_audio_t *m);
+/* For keys of the host, main thread. The application in front hears of the volume. */
+uint8_t        mod_audio_volume(mod_audio_t *m);
+void           mod_audio_set_volume(mod_audio_t *m, cart_host_t *host, uint8_t volume); /* host may be NULL */
+void           mod_audio_toggle(mod_audio_t *m); /* pauses or goes on, if a track is loaded */
 /* Worker thread. Returns when to call again, see cart_work.h. */
 uint32_t       mod_audio_work(void *m);
 

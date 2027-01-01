@@ -1,4 +1,4 @@
-/* A music player: launcher and Music on ui_lvgl, sound, a card with MP3 files.
+/* A music player: launcher, Music and Settings on ui_lvgl, sound, a card with MP3 files.
  * The main task runs CartOS, draws and reads the keyboard, one worker decodes. */
 #include "board.h"
 
@@ -10,6 +10,7 @@
 #include "mod_audio.h"
 #include "mod_catalog.h"
 #include "mod_library.h"
+#include "mod_settings.h"
 #include "mod_timer.h"
 #include "native_runner.h"
 #include "ref_apps.h"
@@ -24,19 +25,19 @@
 
 #define KIB(n)        ((uint32_t)(n) * 1024u)
 #define HOME          "launcher"
-#define SERVICES      4u
+#define PLAYER        "music"
+#define SERVICES      5u
 #define AUDIO_BYTES   KIB(40)
 #define LIBRARY_BYTES KIB(12)
 #define AUDIO_STACK   KIB(24)
-#define VOLUME_STEP   10u
 #define REPEAT_AFTER  400 /* ms */
 #define REPEAT_EVERY  120
-#define DARK_AFTER    30000
 #define REPORT_EVERY  10000
 #define CARD_EVERY    1000
 
 /* What the keys mean to the host itself, next to CART_KEY_*. */
-enum { KEY_HOME = 100, KEY_VOLUME_UP, KEY_VOLUME_DOWN };
+enum { KEY_HOME = 100, KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_BRIGHTER, KEY_DIMMER, KEY_SCREEN,
+       KEY_SOFT = 110 /* to 114: 3 to 7, right below the screen */ };
 
 static const char TAG[] = "player";
 
@@ -47,6 +48,7 @@ static struct {
     cart_ui_lvgl_t      *ui;
     mod_audio_t         *audio;
     mod_library_t       *library;
+    mod_settings_t      *settings;
     mod_timer_t         *timer;
     cart_native_runner_t runner;
     cart_static_loader_t loader;
@@ -62,6 +64,8 @@ static struct {
     int64_t              report_at;
     int64_t              card_at;
     bool                 dark;
+    bool                 fn;        /* held */
+    uint32_t             drawing_us; /* in all */
 } d;
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
@@ -84,14 +88,35 @@ static bool authorize(void *ctx, const char *app_id, const char *service, uint16
 {
     (void)ctx;
     (void)version;
-    return strcmp(service, CART_LIBRARY_SERVICE) != 0 || strcmp(app_id, "music") == 0;
+    return strcmp(service, CART_LIBRARY_SERVICE) != 0 || strcmp(app_id, PLAYER) == 0;
+}
+
+static bool load_setting(void *ctx, uint32_t id, uint32_t *out)
+{
+    (void)ctx;
+    return adv_store_load(id, out);
+}
+
+static void save_setting(void *ctx, uint32_t id, uint32_t value)
+{
+    (void)ctx;
+    adv_store_save(id, value);
+}
+
+/* The others are looked up when they matter. */
+static void apply_setting(void *ctx, uint32_t id, uint32_t value)
+{
+    (void)ctx;
+    if (id == CART_SETTING_VOLUME) mod_audio_set_volume(d.audio, d.host, (uint8_t)value);
+    if (id == CART_SETTING_BRIGHTNESS && !d.dark) adv_lcd_light(value);
 }
 
 static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audio_sys)
 {
     const cart_ui_lvgl_cfg_t ui = {
         .sys = *sys, .panel = adv_lcd_panel((uint32_t)CART_UI_CAP_KEYS | (uint32_t)CART_UI_CAP_GRAY),
-        .fallback = &cart_pixel_12, .app_bytes = cart_profile_player.services[0].memory.max_app_bytes
+        .fallback = &cart_pixel_12, .app_bytes = cart_profile_player.services[0].memory.max_app_bytes,
+        .listen = adv_audio_listen(), .first_soft_key = '3'
     };
     must(cart_ui_lvgl_create(&ui, &d.ui), "interface");
     const mod_audio_cfg_t audio = {
@@ -99,6 +124,12 @@ static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audi
         .notify = {cart_esp32_worker_notify, &d.worker}, .volume = 50u, .bytes = AUDIO_BYTES, .queue_ms = 100u
     };
     must(mod_audio_create(&audio, &d.audio), "audio");
+    const mod_settings_cfg_t settings = {
+        .sys = sys, .load = load_setting, .save = save_setting, .apply = apply_setting,
+        .offered = 1u << CART_SETTING_VOLUME | 1u << CART_SETTING_BRIGHTNESS | 1u << CART_SETTING_SCREEN_OFF |
+                   1u << CART_SETTING_VISUAL
+    };
+    must(mod_settings_create(&settings, &d.settings), "settings");
     const mod_library_cfg_t library = {
         .sys = sys, .dirs = cart_esp32_dirs_interface(&d.files), .bytes = LIBRARY_BYTES
     };
@@ -128,47 +159,37 @@ static void create_host(const cart_sys_hal_t *sys)
     must(cart_register_service(d.host, &d.catalog, NULL), "catalog");
     const cart_service_t impls[SERVICES] = {
         cart_ui_lvgl_service(d.ui), mod_timer_service(d.timer), mod_library_service(d.library),
-        mod_audio_service(d.audio)
+        mod_settings_service(d.settings), mod_audio_service(d.audio)
     };
     must(cart_profile_assemble(d.host, &cart_profile_player, impls, SERVICES, d.service, SERVICES, NULL), "services");
 }
 
 /* ---- Keys ---- */
 
-/* Works in every application, and tells the one in front. */
-static void change_volume(bool up)
-{
-    const cart_service_t *s = &d.service[SERVICES - 1u];
-    cart_mem_account_t account = {0};
-    cart_audio_state_t a;
-    uint8_t resp[CART_AUDIO_STATE_SIZE], req[4];
-    size_t len = sizeof(resp);
-    if (s->call_sync(s->ctx, d.host, account, CART_AUDIO_OP_GET_STATE, NULL, 0u, resp, &len) != CART_OK ||
-        !cart_audio_state_decode(resp, len, &a)) {
-        return;
-    }
-    const uint32_t v = a.volume;
-    a.volume = (uint8_t)(up ? (v + VOLUME_STEP < 100u ? v + VOLUME_STEP : 100u)
-                            : v > VOLUME_STEP ? v - VOLUME_STEP : 0u);
-    cart_wr_t w = cart_wr_init(req, sizeof(req));
-    cart_audio_volume_encode(&w, a.volume);
-    len = 0u;
-    if (s->call_sync(s->ctx, d.host, account, CART_AUDIO_OP_SET_VOLUME, req, w.len, NULL, &len) != CART_OK ||
-        cart_bind_service(d.host, CART_AUDIO_SERVICE, CART_AUDIO_VERSION, &account.svc_id) != CART_OK) {
-        return;
-    }
-    const cart_event_t ev = cart_audio_event_encode(CART_AUDIO_EV_PROGRESS, &a, account.svc_id);
-    (void)cart_post_event(d.host, &ev);
-}
-
-static bool at_home(void)
+/* "" while none is loaded. */
+static const char *in_front(void)
 {
     for (uint32_t i = 0u; i < CART_STATIC_LOADER_SLOTS; ++i) {
-        if (d.loader.slots[i].load_id != 0u && d.loader.slots[i].body) {
-            return strcmp(d.loader.slots[i].app->id, HOME) == 0;
-        }
+        if (d.loader.slots[i].load_id != 0u && d.loader.slots[i].body) return d.loader.slots[i].app->id;
     }
-    return false;
+    return "";
+}
+
+static void post_key(uint32_t key)
+{
+    const cart_event_t ev = {.type = CART_EV_KEY, .target_app_gen = cart_host_app_gen(d.host), .arg0 = key};
+    if (ev.target_app_gen != 0u) (void)cart_post_event(d.host, &ev);
+}
+
+/* Work in every application, and tell the one in front. */
+static void change(uint32_t key)
+{
+    const bool volume = key == KEY_VOLUME_UP || key == KEY_VOLUME_DOWN;
+    const uint32_t id = volume ? CART_SETTING_VOLUME : CART_SETTING_BRIGHTNESS;
+    if (volume) mod_settings_note(d.settings, d.host, id, mod_audio_volume(d.audio));
+    const int way = key == KEY_VOLUME_UP || key == KEY_BRIGHTER ? 1 : -1;
+    const uint32_t to = mod_settings_step(d.settings, d.host, id, way);
+    if (!d.dark) cart_ui_lvgl_level(d.ui, volume ? "音量" : "亮度", to);
 }
 
 static void act(uint32_t key)
@@ -176,18 +197,20 @@ static void act(uint32_t key)
     if (d.stop != CART_STOP_NONE) return;
     if (key == KEY_HOME) {
         /* Busy means a switch is under way; the next press will do. */
-        if (!at_home()) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
-    } else if (key == KEY_VOLUME_UP || key == KEY_VOLUME_DOWN) {
-        change_volume(key == KEY_VOLUME_UP);
+        if (strcmp(in_front(), HOME) != 0) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
+    } else if (key >= KEY_VOLUME_UP && key <= KEY_DIMMER) {
+        change(key);
+    } else if (key >= KEY_SOFT) {
+        (void)cart_ui_lvgl_soft_key(d.ui, key - KEY_SOFT);
     } else if (!cart_ui_lvgl_key(d.ui, key)) {
-        const cart_event_t ev = {.type = CART_EV_KEY, .target_app_gen = cart_host_app_gen(d.host), .arg0 = key};
-        if (ev.target_app_gen != 0u) (void)cart_post_event(d.host, &ev);
+        post_key(key);
     }
 }
 
 /* The arrows are printed on ; , . and /. */
 static uint32_t key_of(char c)
 {
+    if (c >= '3' && c <= '7') return KEY_SOFT + (uint32_t)(c - '3');
     switch (c) {
     case ';': return CART_KEY_UP;
     case '.': return CART_KEY_DOWN;
@@ -200,8 +223,9 @@ static uint32_t key_of(char c)
     case ADV_KEY_TAB: return CART_KEY_MENU; /* play and pause */
     case '[': return CART_KEY_PREV;
     case ']': return CART_KEY_NEXT;
-    case '-': return KEY_VOLUME_DOWN;
-    case '=': return KEY_VOLUME_UP;
+    case '-': return d.fn ? KEY_DIMMER : KEY_VOLUME_DOWN;
+    case '=': return d.fn ? KEY_BRIGHTER : KEY_VOLUME_UP;
+    case ADV_KEY_G0: return KEY_SCREEN;
     case 'h': return KEY_HOME;
     default:  return 0u;
     }
@@ -210,29 +234,69 @@ static uint32_t key_of(char c)
 static bool repeats(uint32_t key)
 {
     return key == CART_KEY_UP || key == CART_KEY_DOWN || key == CART_KEY_LEFT || key == CART_KEY_RIGHT ||
-           key == KEY_VOLUME_UP || key == KEY_VOLUME_DOWN;
+           (key >= KEY_VOLUME_UP && key <= KEY_DIMMER);
 }
 
-/* True if the key only woke the screen. */
-static bool light_up(void)
+static void stay_light(void)
 {
-    d.dark_at = now_ms() + DARK_AFTER;
-    if (!d.dark) return false;
-    d.dark = false;
-    adv_lcd_light(true);
+    const uint32_t seconds = mod_settings_get(d.settings, CART_SETTING_SCREEN_OFF);
+    d.dark_at = seconds != 0u ? now_ms() + (int64_t)seconds * 1000 : INT64_MAX;
+}
+
+static void set_dark(bool dark)
+{
+    ESP_LOGI(TAG, "screen %s", dark ? "off" : "on");
+    d.dark = dark;
+    cart_ui_lvgl_sleep(d.ui, dark);
+    if (!dark) (void)cart_ui_lvgl_tick(d.ui); /* the picture first */
+    adv_lcd_light(dark ? 0u : mod_settings_get(d.settings, CART_SETTING_BRIGHTNESS));
+    stay_light();
+}
+
+/* In a pocket the keys for the music work without a look at the screen. */
+static bool act_in_the_dark(uint32_t key)
+{
+    if (key == KEY_VOLUME_UP || key == KEY_VOLUME_DOWN) {
+        change(key);
+        return true;
+    }
+    uint32_t means = key;
+    if (key == KEY_SOFT + 1u) means = CART_KEY_PREV;
+    if (key == KEY_SOFT + 2u) means = CART_KEY_MENU;
+    if (key == KEY_SOFT + 3u) means = CART_KEY_NEXT;
+    if (means != CART_KEY_PREV && means != CART_KEY_MENU && means != CART_KEY_NEXT) return false;
+    /* Only Music knows what comes next. */
+    if (strcmp(in_front(), PLAYER) == 0) post_key(means);
+    else if (means == CART_KEY_MENU) mod_audio_toggle(d.audio);
+    else return false;
     return true;
+}
+
+static void key_down(uint32_t key)
+{
+    if (d.dark) {
+        if (d.stop == CART_STOP_NONE && act_in_the_dark(key)) return;
+        d.held = 0u;
+        set_dark(false);
+    } else if (key == KEY_SCREEN) {
+        set_dark(true);
+    } else {
+        if (key != 0u) act(key);
+        stay_light(); /* after it: the time may just have been changed */
+    }
 }
 
 /* Of one core, since the last report. */
 static void report(void)
 {
     static int64_t at;
-    static uint32_t busy, reading;
+    static uint32_t busy, reading, drawing;
     const int64_t now = esp_timer_get_time();
     const uint32_t per_cent = (uint32_t)(now - at) / 100u + 1u;
     const uint32_t b = atomic_load(&d.worker.busy_us), r = d.files.reading_us;
-    ESP_LOGI(TAG, "audio task %u%%, of it %u%% reading", (unsigned)((b - busy) / per_cent),
-             (unsigned)((r - reading) / per_cent));
+    ESP_LOGI(TAG, "audio task %u%%, of it %u%% reading; drawing %u%% of the other core", (unsigned)((b - busy) / per_cent),
+             (unsigned)((r - reading) / per_cent), (unsigned)((d.drawing_us - drawing) / per_cent));
+    drawing = d.drawing_us;
     at = now;
     busy = b;
     reading = r;
@@ -248,6 +312,10 @@ static void read_keys(void)
 {
     adv_key_t k;
     while (adv_keyboard_next(&k)) {
+        if (k.key == ADV_KEY_FN) {
+            d.fn = k.down;
+            continue;
+        }
         if (!k.down) {
             if (k.key == d.held_char) d.held = 0u;
             continue;
@@ -256,20 +324,21 @@ static void read_keys(void)
         d.held = repeats(key) ? key : 0u;
         d.held_char = k.key;
         d.repeat_at = now_ms() + REPEAT_AFTER;
-        if (light_up()) d.held = 0u;
-        else if (key != 0u) act(key);
+        key_down(key);
     }
     if (d.held != 0u && now_ms() >= d.repeat_at) {
         d.repeat_at = now_ms() + REPEAT_EVERY;
-        (void)light_up();
-        act(d.held);
+        key_down(d.held);
     }
-    /* The same keys over USB, for tests: R reports, P prints the picture. */
+    /* The same keys over USB, for tests: R reports, P prints the picture,
+     * G is G0, D and B are darker and brighter. */
     char c;
     while (usb_serial_jtag_read_bytes(&c, 1u, 0) == 1) {
         if (c == 'R') report();
         else if (c == 'P') adv_lcd_print();
-        else if (key_of(c) != 0u && !light_up()) act(key_of(c));
+        else if (c == 'G') key_down(KEY_SCREEN);
+        else if (c == 'D' || c == 'B') key_down(c == 'B' ? KEY_BRIGHTER : KEY_DIMMER);
+        else if (key_of(c) != 0u) key_down(key_of(c));
     }
 }
 
@@ -314,9 +383,13 @@ static uint32_t step(void)
             cart_ui_lvgl_notice(d.ui, "CartOS", "桌面无法运行，请重新开机。");
         }
     }
+    const int64_t from = esp_timer_get_time();
     uint32_t wait = cart_ui_lvgl_tick(d.ui);
+    d.drawing_us += (uint32_t)(esp_timer_get_time() - from);
     const uint32_t timer = mod_timer_tick(d.timer);
     if (timer < wait) wait = timer;
+    const uint32_t settings = mod_settings_tick(d.settings);
+    if (settings < wait) wait = settings;
     return more ? 0u : wait;
 }
 
@@ -333,13 +406,14 @@ void app_main(void)
     cart_esp32_hal_init(&d.hal, self);
     cart_esp32_hal_init(&d.audio_hal, NULL);
     const cart_sys_hal_t sys = cart_esp32_hal_interface(&d.hal), audio_sys = cart_esp32_hal_interface(&d.audio_hal);
+    adv_store_init();
+    d.dark = true;
     create_modules(&sys, &audio_sys);
     create_host(&sys);
     look_for_card();
     must(cart_esp32_worker_start(&d.worker, "audio", AUDIO_STACK, 10u, 1, mod_audio_work, d.audio), "audio task");
     must(cart_host_start(d.host, HOME, NULL, 0u), "start");
 
-    d.dark = true;
     bool shown = false;
     for (;;) {
         look_for_card();
@@ -347,12 +421,11 @@ void app_main(void)
         uint32_t wait = step();
         if (!shown && wait != 0u) { /* not before there is a picture */
             shown = true;
-            (void)light_up();
+            set_dark(false);
             report();
         }
         if (shown && !d.dark && now_ms() >= d.dark_at) {
-            d.dark = true;
-            adv_lcd_light(false);
+            set_dark(true);
         }
         if (now_ms() >= d.report_at) {
             d.report_at = now_ms() + REPORT_EVERY;

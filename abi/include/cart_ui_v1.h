@@ -32,7 +32,15 @@
  * images answers a non-zero BLOB with CART_ERR_VERSION.
  *
  * Canvas: a horizontal swipe, a tap in the left or right third, and the page
- * keys are all SWIPE_PAGE. A tap in the middle third is CLICK. */
+ * keys are all SWIPE_PAGE. A tap in the middle third is CLICK.
+ *
+ * Later additions; a backend without them refuses to create the node:
+ * KeyBar: up to five RowBtn along the lower edge, which a device may have keys
+ * for right below. Without TEXT a place stays empty. With KEY a button stands for
+ * that key: for the focus or the list if it is theirs, else for the application.
+ * StepRow: a RowBtn for a value that goes up and down. Left and right are STEP.
+ * Visual: a moving picture of the sound now playing, drawn by the host. VALUE is
+ * 0 for a spectrum, 1 for the wave. Blank without CART_UI_CAP_VISUAL. */
 #include "cart_abi_wire.h"
 
 #define CART_UI_SERVICE "ui.tree"
@@ -92,7 +100,8 @@ typedef enum {
     CART_UI_BOTTOM_SHEET = 5, CART_UI_MODAL_CARD = 6,
     CART_UI_TEXT = 7, CART_UI_ROW_BTN = 8, CART_UI_SWITCH_ROW = 9, CART_UI_PILL_GROUP = 10,
     CART_UI_IMAGE = 11, CART_UI_CANVAS = 12,
-    CART_UI_LIST_VIEW = 13
+    CART_UI_LIST_VIEW = 13,
+    CART_UI_KEY_BAR = 14, CART_UI_STEP_ROW = 15, CART_UI_VISUAL = 16
 } cart_ui_kind_t;
 
 typedef enum {
@@ -111,7 +120,8 @@ typedef enum {
     CART_UI_PROP_PADDING    = 13, /* logical pixels, up to 255 */
     CART_UI_PROP_WEIGHT     = 14, /* share of free space in the parent, up to 255 */
     CART_UI_PROP_ALIGN      = 15, /* 0 start, 1 center, 2 end */
-    CART_UI_PROP_STYLE      = 16  /* text: 0 body, 1 title, 2 caption */
+    CART_UI_PROP_STYLE      = 16, /* text: 0 body, 1 title, 2 caption */
+    CART_UI_PROP_KEY        = 17  /* button in a key bar: CART_KEY_*, 0 = an ordinary CLICK */
 } cart_ui_prop_t;
 
 /* One decoded record. Unused fields are zero. */
@@ -148,6 +158,7 @@ static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
     case CART_UI_PROP_ENABLED:    return value <= 1u;
     case CART_UI_PROP_ALIGN:
     case CART_UI_PROP_STYLE:      return value <= 2u;
+    case CART_UI_PROP_KEY:        return value <= CART_KEY_RIGHT;
     default:                      return false;
     }
 }
@@ -155,7 +166,8 @@ static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
 /* Rules that need the node's kind, for backends and for building batches. */
 static inline bool cart_ui_is_container(uint32_t kind)
 {
-    return (kind >= CART_UI_SCREEN && kind <= CART_UI_MODAL_CARD) || kind == CART_UI_LIST_VIEW;
+    return (kind >= CART_UI_SCREEN && kind <= CART_UI_MODAL_CARD) || kind == CART_UI_LIST_VIEW ||
+           kind == CART_UI_KEY_BAR;
 }
 
 static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
@@ -163,10 +175,14 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     switch (prop) {
     case CART_UI_PROP_TEXT:
         return kind == CART_UI_TOP_BAR || kind == CART_UI_BOTTOM_SHEET ||
-               kind == CART_UI_MODAL_CARD || (kind >= CART_UI_TEXT && kind <= CART_UI_PILL_GROUP);
-    case CART_UI_PROP_DETAIL:     return kind == CART_UI_ROW_BTN || kind == CART_UI_SWITCH_ROW;
+               kind == CART_UI_MODAL_CARD || (kind >= CART_UI_TEXT && kind <= CART_UI_PILL_GROUP) ||
+               kind == CART_UI_STEP_ROW;
+    case CART_UI_PROP_DETAIL:
+        return kind == CART_UI_ROW_BTN || kind == CART_UI_SWITCH_ROW || kind == CART_UI_STEP_ROW;
+    case CART_UI_PROP_KEY:        return kind == CART_UI_ROW_BTN;
     case CART_UI_PROP_OPTIONS:    return kind == CART_UI_PILL_GROUP;
-    case CART_UI_PROP_VALUE:      return kind == CART_UI_SWITCH_ROW || kind == CART_UI_PILL_GROUP;
+    case CART_UI_PROP_VALUE:
+        return kind == CART_UI_SWITCH_ROW || kind == CART_UI_PILL_GROUP || kind == CART_UI_VISUAL;
     case CART_UI_PROP_SURFACE:    return kind == CART_UI_CANVAS || kind == CART_UI_IMAGE;
     case CART_UI_PROP_BLOB:       return kind == CART_UI_IMAGE;
     case CART_UI_PROP_ITEM_COUNT:
@@ -189,7 +205,8 @@ static inline bool cart_ui_node_value_ok(uint32_t kind, uint32_t parent_kind,
                                          uint32_t prop, uint32_t value)
 {
     if (!cart_ui_prop_allowed(kind, prop) || !cart_ui_value_ok(prop, value)) return false;
-    if (prop == CART_UI_PROP_VALUE && kind == CART_UI_SWITCH_ROW) return value <= 1u;
+    if (prop == CART_UI_PROP_VALUE && (kind == CART_UI_SWITCH_ROW || kind == CART_UI_VISUAL)) return value <= 1u;
+    if (prop == CART_UI_PROP_KEY) return parent_kind == CART_UI_KEY_BAR;
     if (prop == CART_UI_PROP_ITEM_INDEX) return parent_kind == CART_UI_LIST_VIEW;
     return true;
 }
@@ -283,7 +300,7 @@ static inline bool cart_ui_cmd_next(cart_rd_t *r, cart_ui_cmd_t *out)
         out->kind = cart_rd_u16(&b);
         cart_rd_zero(&b, 2u);
         out->parent_id = cart_rd_u32(&b);
-        ok = out->kind >= CART_UI_SCREEN && out->kind <= CART_UI_LIST_VIEW &&
+        ok = out->kind >= CART_UI_SCREEN && out->kind <= CART_UI_VISUAL &&
              (out->kind == CART_UI_SCREEN) == (out->parent_id == 0u) &&
              out->parent_id != out->node_id;
         break;
@@ -351,7 +368,8 @@ static inline cart_err_t cart_ui_batch_check(const uint8_t *buf, size_t len)
 
 enum { /* neither GRAY nor COLOR: monochrome */
     CART_UI_CAP_GRAY = 1u << 0, CART_UI_CAP_COLOR = 1u << 1, CART_UI_CAP_TOUCH = 1u << 2,
-    CART_UI_CAP_KEYS = 1u << 3, CART_UI_CAP_FRONTLIGHT = 1u << 4, CART_UI_CAP_HAPTIC = 1u << 5
+    CART_UI_CAP_KEYS = 1u << 3, CART_UI_CAP_FRONTLIGHT = 1u << 4, CART_UI_CAP_HAPTIC = 1u << 5,
+    CART_UI_CAP_VISUAL = 1u << 6
 };
 
 typedef struct {
@@ -430,7 +448,8 @@ typedef enum {
     CART_UI_EV_PILL_SELECTED = 4,      /* value = index */
     CART_UI_EV_SWIPE_PAGE = 5,         /* value = -1 back, 1 forward */
     CART_UI_EV_SHEET_DISMISSED = 6,
-    CART_UI_EV_LIST_REQUEST_RANGE = 7  /* only the latest range per list is kept */
+    CART_UI_EV_LIST_REQUEST_RANGE = 7, /* only the latest range per list is kept */
+    CART_UI_EV_STEP = 8                /* value = -1 down, 1 up */
 } cart_ui_event_kind_t;
 
 typedef struct {
@@ -446,6 +465,7 @@ static inline bool cart_ui_event_value_ok(uint32_t kind, int32_t value)
     switch (kind) {
     case CART_UI_EV_TOGGLE_CHANGED: return value == 0 || value == 1;
     case CART_UI_EV_PILL_SELECTED:  return value >= 0 && value <= 255;
+    case CART_UI_EV_STEP:
     case CART_UI_EV_SWIPE_PAGE:     return value == -1 || value == 1;
     case CART_UI_EV_CLICK:
     case CART_UI_EV_LONG_PRESS:

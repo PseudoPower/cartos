@@ -4,6 +4,7 @@
 /* A sound card without sound: plays what it is given at the pace of a clock and
  * notices when it runs dry. One thread, except for the counters. */
 #include "cart_pcm.h"
+#include "cart_listen.h"
 
 #include <stdatomic.h>
 
@@ -30,5 +31,8 @@ typedef struct {
 
 void           cart_sim_pcm_init(cart_sim_pcm_t *s, uint64_t (*now_us)(void *clock), void *clock);
 cart_pcm_api_t cart_sim_pcm_interface(cart_sim_pcm_t *s);
+/* A tone that wanders with the clock, as long as something plays: nothing that was
+ * written is kept. */
+cart_listen_t   cart_sim_pcm_listen(cart_sim_pcm_t *s);
 
 #endif /* CARTOS_SIM_PCM_H */

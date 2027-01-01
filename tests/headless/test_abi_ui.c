@@ -46,7 +46,7 @@ static void test_batch(void)
         {1, 1}, {10, 1},          /* reserved */
         {2, 12}, {2, 20}, {2, 15},/* wrong record size */
         {4, 0},                   /* node 0 */
-        {8, 0}, {8, 14},          /* unknown kind */
+        {8, 0}, {8, 17},          /* unknown kind */
         {12, 1},                  /* Screen with a parent, and its own */
         {28, 0}, {28, 2},         /* no parent, own parent */
         {40, 0}, {40, 17}, {40, 4},/* unknown property, number given as text */
@@ -163,6 +163,18 @@ static void test_metrics(void)
     assert(cart_ui_node_value_ok(CART_UI_PILL_GROUP, CART_UI_COLUMN, CART_UI_PROP_VALUE, 2u));
     assert(!cart_ui_node_value_ok(CART_UI_ROW_BTN, CART_UI_COLUMN, CART_UI_PROP_ITEM_INDEX, 0u));
     assert(cart_ui_node_value_ok(CART_UI_ROW_BTN, CART_UI_LIST_VIEW, CART_UI_PROP_ITEM_INDEX, 0u));
+
+    assert(cart_ui_is_container(CART_UI_KEY_BAR) && !cart_ui_is_container(CART_UI_STEP_ROW) &&
+           !cart_ui_is_container(CART_UI_VISUAL));
+    assert(cart_ui_node_value_ok(CART_UI_ROW_BTN, CART_UI_KEY_BAR, CART_UI_PROP_KEY, CART_KEY_RIGHT));
+    assert(!cart_ui_node_value_ok(CART_UI_ROW_BTN, CART_UI_ROW, CART_UI_PROP_KEY, CART_KEY_RIGHT));
+    assert(!cart_ui_value_ok(CART_UI_PROP_KEY, CART_KEY_RIGHT + 1u));
+    assert(cart_ui_node_value_ok(CART_UI_VISUAL, CART_UI_COLUMN, CART_UI_PROP_VALUE, 1u));
+    assert(!cart_ui_node_value_ok(CART_UI_VISUAL, CART_UI_COLUMN, CART_UI_PROP_VALUE, 2u));
+    assert(cart_ui_prop_allowed(CART_UI_STEP_ROW, CART_UI_PROP_TEXT) &&
+           cart_ui_prop_allowed(CART_UI_STEP_ROW, CART_UI_PROP_DETAIL) &&
+           !cart_ui_prop_allowed(CART_UI_STEP_ROW, CART_UI_PROP_VALUE) &&
+           !cart_ui_prop_allowed(CART_UI_VISUAL, CART_UI_PROP_TEXT));
 }
 
 static bool range_ok(const uint8_t *buf, size_t len)
@@ -198,6 +210,12 @@ static void test_events(void)
     ev = cart_ui_event_encode(&pill_ok, 3u, 4u);
     assert(cart_ui_event_decode(&ev, 3u, &out) && out.value == 255);
 
+    const cart_ui_event_t up = {.kind = CART_UI_EV_STEP, .node_id = 5u, .value = 1};
+    ev = cart_ui_event_encode(&up, 3u, 4u);
+    assert(cart_ui_event_decode(&ev, 3u, &out) && out.kind == CART_UI_EV_STEP && out.value == 1);
+    const cart_ui_event_t nowhere = {.kind = CART_UI_EV_STEP, .node_id = 5u, .value = 0};
+    ev = cart_ui_event_encode(&nowhere, 3u, 4u);
+    assert(!cart_ui_event_decode(&ev, 3u, &out));
     const cart_ui_event_t swipe = {.kind = CART_UI_EV_SWIPE_PAGE, .node_id = 5u, .value = -1};
     ev = cart_ui_event_encode(&swipe, 3u, 4u);
     assert(ev.coalesce_key == 0u && ev.payload_len == 4u && ev.arg1 == -1);

@@ -23,7 +23,7 @@
 #define BOOK_BYTES  KIB(3072) /* 6 MiB in the profile: this and two pages */
 #define SMALL_BOOK_BYTES KIB(1024) /* 2 MiB */
 #define PLAYER_QUEUE_MS 100u
-#define VOLUME_STEP 10u
+#define VOLUME_STEP 10
 
 /* In front of every allocation, as large as any alignment needs. */
 typedef union {
@@ -189,6 +189,14 @@ static bool authorize(void *ctx, const char *app_id, const char *service, uint16
     return strcmp(service, CART_LIBRARY_SERVICE) != 0 || strcmp(app_id, "music") == 0;
 }
 
+/* A window has no light of its own, so brightness and the time until the screen
+ * goes dark are only numbers here. */
+static void apply_setting(void *ctx, uint32_t id, uint32_t value)
+{
+    desk_t *d = (desk_t *)ctx;
+    if (id == CART_SETTING_VOLUME) mod_audio_set_volume(d->audio, d->host, (uint8_t)value);
+}
+
 static bool create_modules(desk_t *d)
 {
     const desk_cfg_t *c = &d->cfg;
@@ -205,7 +213,8 @@ static bool create_modules(desk_t *d)
                           (c->fmt != CART_PIX_I1 ? (uint32_t)CART_UI_CAP_GRAY : 0u);
     const cart_ui_lvgl_cfg_t ui = {
         .sys = sys_of(d, DESK_SYS_HOST), .panel = cart_soft_panel_interface(&d->panel, c->dpi, caps), .font = d->font,
-        .fallback = c->player ? &cart_pixel_12 : NULL, .app_bytes = c->player ? ui_bytes(&cart_profile_player) : 0u
+        .fallback = c->player ? &cart_pixel_12 : NULL, .app_bytes = c->player ? ui_bytes(&cart_profile_player) : 0u,
+        .listen = c->player ? c->listen : (cart_listen_t){0}, .first_soft_key = c->player ? '3' : 0u
     };
     err = cart_ui_lvgl_create(&ui, &d->ui);
     if (err != CART_OK) return complain("cannot start the interface", err);
@@ -234,7 +243,15 @@ static bool create_modules(desk_t *d)
     if (!c->player) err = mod_ibreader_create(&reader, &d->reader);
     if (err != CART_OK) return complain("cannot start the reader", err);
     err = mod_audio_create(&audio, &d->audio);
-    return err == CART_OK || complain("cannot start the player", err);
+    if (err != CART_OK) return complain("cannot start the player", err);
+    if (!c->player) return true;
+    const mod_settings_cfg_t settings = {
+        .sys = &ui.sys, .ctx = d, .apply = apply_setting,
+        .offered = 1u << CART_SETTING_VOLUME | 1u << CART_SETTING_BRIGHTNESS | 1u << CART_SETTING_SCREEN_OFF |
+                   1u << CART_SETTING_VISUAL
+    };
+    err = mod_settings_create(&settings, &d->settings);
+    return err == CART_OK || complain("cannot start the settings", err);
 }
 
 #if CARTOS_WITH_VM
@@ -329,6 +346,7 @@ static bool create_host(desk_t *d)
     cart_service_t impls[DESK_SERVICES] = {cart_ui_lvgl_service(d->ui), mod_timer_service(d->timer)};
     d->services = 2u;
     if (d->reader) impls[d->services++] = mod_ibreader_service(d->reader);
+    if (d->settings) impls[d->services++] = mod_settings_service(d->settings);
     if (!c->small) {
         impls[d->services++] = mod_library_service(d->library);
         impls[d->services++] = mod_audio_service(d->audio);
@@ -394,6 +412,7 @@ bool desk_destroy(desk_t *d)
     }
     mod_timer_destroy(d->timer);
     mod_library_destroy(d->library);
+    mod_settings_destroy(d->settings);
     mod_audio_destroy(d->audio);
     if (d->reader) {
         const cart_err_t err = mod_ibreader_destroy(d->reader);
@@ -515,25 +534,24 @@ bool desk_audio(desk_t *d, cart_audio_state_t *out)
 
 size_t desk_peak_bytes(const desk_t *d) { return atomic_load(&d->heap_peak); }
 
-/* Works in every application, and tells the one in front. */
-static void change_volume(desk_t *d, bool up)
+/* Work in every application, and tell the one in front. */
+static void change_volume(desk_t *d, int way)
 {
-    cart_audio_state_t a;
-    if (!desk_audio(d, &a)) return;
-    const uint32_t v = a.volume;
-    a.volume = (uint8_t)(up ? (v + VOLUME_STEP < 100u ? v + VOLUME_STEP : 100u) : v > VOLUME_STEP ? v - VOLUME_STEP : 0u);
-    uint8_t req[4];
-    cart_wr_t w = cart_wr_init(req, sizeof(req));
-    cart_audio_volume_encode(&w, a.volume);
-    const cart_service_t *s = &d->service[d->services - 1u];
-    cart_mem_account_t account = {0};
-    size_t len = 0u;
-    if (s->call_sync(s->ctx, d->host, account, CART_AUDIO_OP_SET_VOLUME, req, w.len, NULL, &len) != CART_OK ||
-        cart_bind_service(d->host, CART_AUDIO_SERVICE, CART_AUDIO_VERSION, &account.svc_id) != CART_OK) {
+    if (d->cfg.small) return;
+    const int v = mod_audio_volume(d->audio);
+    if (d->settings) {
+        mod_settings_note(d->settings, d->host, CART_SETTING_VOLUME, (uint32_t)v);
+        cart_ui_lvgl_level(d->ui, "音量", mod_settings_step(d->settings, d->host, CART_SETTING_VOLUME, way));
         return;
     }
-    const cart_event_t ev = cart_audio_event_encode(CART_AUDIO_EV_PROGRESS, &a, account.svc_id);
-    (void)cart_post_event(d->host, &ev);
+    const int to = v + way * VOLUME_STEP;
+    mod_audio_set_volume(d->audio, d->host, (uint8_t)(to < 0 ? 0 : to > 100 ? 100 : to));
+}
+
+static void change_light(desk_t *d, int way)
+{
+    if (!d->settings) return;
+    cart_ui_lvgl_level(d->ui, "亮度", mod_settings_step(d->settings, d->host, CART_SETTING_BRIGHTNESS, way));
 }
 
 void desk_key(desk_t *d, uint32_t key)
@@ -547,7 +565,15 @@ void desk_key(desk_t *d, uint32_t key)
         return;
     }
     if (key == DESK_KEY_VOLUME_UP || key == DESK_KEY_VOLUME_DOWN) {
-        change_volume(d, key == DESK_KEY_VOLUME_UP);
+        change_volume(d, key == DESK_KEY_VOLUME_UP ? 1 : -1);
+        return;
+    }
+    if (key == DESK_KEY_BRIGHTER || key == DESK_KEY_DIMMER) {
+        change_light(d, key == DESK_KEY_BRIGHTER ? 1 : -1);
+        return;
+    }
+    if (key >= DESK_KEY_SOFT && key < DESK_KEY_SOFT + DESK_SOFT_KEYS) {
+        (void)cart_ui_lvgl_soft_key(d->ui, key - DESK_KEY_SOFT);
         return;
     }
     if (cart_ui_lvgl_key(d->ui, key)) return;

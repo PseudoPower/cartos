@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#define SEEN 16384u /* frames kept for listening, a power of two */
+
 struct cart_sdl {
     SDL_Window   *window;
     SDL_Renderer *renderer;
@@ -23,6 +25,11 @@ struct cart_sdl {
     bool          sounding; /* something was written since open or clear */
     bool          drained;  /* the queue is empty, since empty_at */
     Uint64        empty_at;
+
+    SDL_mutex    *seen_lock;   /* what was written lately, one channel */
+    int16_t       seen[SEEN];
+    uint32_t      seen_at;     /* frames written since open or clear */
+    uint32_t      seen_rate;   /* 0 = nothing sounds */
 };
 
 static cart_sdl_t *give_up(cart_sdl_t *s, const char *what)
@@ -42,6 +49,8 @@ cart_sdl_t *cart_sdl_open(const char *title, uint16_t width, uint16_t height)
     atomic_init(&s->waking, false);
     (void)SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     if (SDL_Init(SDL_INIT_VIDEO) != 0) return give_up(s, "no display");
+    s->seen_lock = SDL_CreateMutex();
+    if (!s->seen_lock) return give_up(s, "no memory");
     (void)SDL_InitSubSystem(SDL_INIT_AUDIO); /* else opening a device will fail */
     s->wake_event = SDL_RegisterEvents(1);
     s->line = (uint32_t *)malloc((size_t)width * sizeof(*s->line));
@@ -76,6 +85,7 @@ void cart_sdl_close(cart_sdl_t *s)
     if (s->texture) SDL_DestroyTexture(s->texture);
     if (s->renderer) SDL_DestroyRenderer(s->renderer);
     if (s->window) SDL_DestroyWindow(s->window);
+    if (s->seen_lock) SDL_DestroyMutex(s->seen_lock);
     free(s->line);
     free(s);
     SDL_Quit();
@@ -157,6 +167,14 @@ void cart_sdl_wake(void *ctx)
 
 /* ---- Sound ---- */
 
+static void see(cart_sdl_t *s, uint32_t rate)
+{
+    (void)SDL_LockMutex(s->seen_lock);
+    s->seen_at = 0u;
+    s->seen_rate = rate;
+    (void)SDL_UnlockMutex(s->seen_lock);
+}
+
 static cart_err_t pcm_open(void *ctx, uint32_t rate, uint16_t channels)
 {
     cart_sdl_t *s = (cart_sdl_t *)ctx;
@@ -165,15 +183,19 @@ static cart_err_t pcm_open(void *ctx, uint32_t rate, uint16_t channels)
         .freq = (int)rate, .format = AUDIO_S16SYS, .channels = (Uint8)channels, .samples = 1024
     };
     SDL_AudioSpec got;
-    s->device = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0); /* SDL converts */
-    if (s->device == 0u) {
+    const SDL_AudioDeviceID device = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0); /* SDL converts */
+    if (device == 0u) {
         (void)fprintf(stderr, "cartos-host: no sound: %s\n", SDL_GetError());
         return CART_ERR_IO;
     }
+    (void)SDL_LockMutex(s->seen_lock);
+    s->device = device;
     s->rate = rate;
     s->frame_bytes = 2u * channels;
+    (void)SDL_UnlockMutex(s->seen_lock);
     s->latency = (uint32_t)got.samples * 2u;
     s->sounding = s->drained = false;
+    see(s, rate);
     SDL_PauseAudioDevice(s->device, 0);
     return CART_OK;
 }
@@ -181,8 +203,11 @@ static cart_err_t pcm_open(void *ctx, uint32_t rate, uint16_t channels)
 static void pcm_close(void *ctx)
 {
     cart_sdl_t *s = (cart_sdl_t *)ctx;
+    see(s, 0u);
+    (void)SDL_LockMutex(s->seen_lock);
     if (s->device != 0u) SDL_CloseAudioDevice(s->device);
     s->device = 0u;
+    (void)SDL_UnlockMutex(s->seen_lock);
 }
 
 static cart_err_t pcm_write(void *ctx, const int16_t *samples, size_t frames)
@@ -191,6 +216,12 @@ static cart_err_t pcm_write(void *ctx, const int16_t *samples, size_t frames)
     if (SDL_QueueAudio(s->device, samples, (Uint32)(frames * s->frame_bytes)) != 0) return CART_ERR_IO;
     s->sounding = true;
     s->drained = false;
+    const uint32_t channels = s->frame_bytes / 2u;
+    (void)SDL_LockMutex(s->seen_lock);
+    for (size_t i = 0u; i < frames; ++i) {
+        s->seen[s->seen_at++ % SEEN] = (int16_t)((samples[i * channels] + samples[i * channels + channels - 1u]) / 2);
+    }
+    (void)SDL_UnlockMutex(s->seen_lock);
     return CART_OK;
 }
 
@@ -211,14 +242,40 @@ static size_t pcm_queued(void *ctx)
     return since < s->latency ? (size_t)(s->latency - since) : 0u;
 }
 
-static void pcm_pause(void *ctx, bool on) { SDL_PauseAudioDevice(((cart_sdl_t *)ctx)->device, on ? 1 : 0); }
+static void pcm_pause(void *ctx, bool on)
+{
+    cart_sdl_t *s = (cart_sdl_t *)ctx;
+    SDL_PauseAudioDevice(s->device, on ? 1 : 0);
+    (void)SDL_LockMutex(s->seen_lock);
+    s->seen_rate = on ? 0u : s->rate;
+    (void)SDL_UnlockMutex(s->seen_lock);
+}
 
 static void pcm_clear(void *ctx)
 {
     cart_sdl_t *s = (cart_sdl_t *)ctx;
     SDL_ClearQueuedAudio(s->device);
     s->sounding = s->drained = false;
+    see(s, s->rate);
 }
+
+/* Any thread. What the device has fetched already is heard by now, more or less. */
+static bool listen_read(void *ctx, int16_t *mono, size_t n, uint32_t *rate)
+{
+    cart_sdl_t *s = (cart_sdl_t *)ctx;
+    (void)SDL_LockMutex(s->seen_lock);
+    size_t queue = s->device != 0u && s->seen_rate != 0u ? SDL_GetQueuedAudioSize(s->device) / s->frame_bytes : 0u;
+    if (queue > SEEN) queue = SEEN;
+    if (queue > s->seen_at) queue = s->seen_at;
+    for (size_t i = 0u; i < n && queue != 0u; ++i) {
+        mono[i] = i < queue ? s->seen[(s->seen_at - (uint32_t)(queue - i)) % SEEN] : 0;
+    }
+    *rate = s->rate;
+    (void)SDL_UnlockMutex(s->seen_lock);
+    return queue != 0u;
+}
+
+cart_listen_t cart_sdl_listen(cart_sdl_t *s) { return (cart_listen_t){.ctx = s, .read = listen_read}; }
 
 cart_pcm_api_t cart_sdl_pcm(cart_sdl_t *s)
 {

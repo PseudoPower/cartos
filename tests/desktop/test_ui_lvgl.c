@@ -32,6 +32,16 @@ static uint16_t          ui_id, reader_id;
 static uint8_t           buf[CART_UI_BATCH_MAX];
 static cart_wr_t         w;
 
+static bool sounding;
+
+static bool listen(void *ctx, int16_t *mono, size_t n, uint32_t *rate)
+{
+    (void)ctx;
+    for (size_t i = 0u; i < n && sounding; ++i) mono[i] = (int16_t)(i % 44u < 22u ? 8000 : -8000); /* 1 kHz */
+    *rate = 44100u;
+    return sounding;
+}
+
 static void boot_panel(uint16_t width, uint16_t height, cart_pixel_fmt_t fmt, uint32_t caps, const lv_font_t *font)
 {
     hl_init(&env, &reg, "home", "home");
@@ -42,7 +52,9 @@ static void boot_panel(uint16_t width, uint16_t height, cart_pixel_fmt_t fmt, ui
     const cart_ui_lvgl_cfg_t cfg = {
         .sys = env.cfg.sys,
         .panel = cart_soft_panel_interface(&panel, 220u, CART_UI_CAP_GRAY | caps),
-        .fallback = font
+        .fallback = font,
+        .listen = {.read = font ? listen : NULL},
+        .first_soft_key = font ? '3' : 0u
     };
     assert(cart_ui_lvgl_create(&cfg, &ui) == CART_OK);
     cart_ui_lvgl_t *second = NULL;
@@ -372,7 +384,7 @@ static void test_estimates(bool small)
 {
     static char lots[CART_UI_TEXT_MAX];
     memset(lots, 'm', sizeof(lots));
-    for (uint32_t kind = CART_UI_TOP_BAR; kind <= CART_UI_LIST_VIEW; ++kind) {
+    for (uint32_t kind = CART_UI_TOP_BAR; kind <= CART_UI_VISUAL; ++kind) {
         if (small) boot_small();
         else boot(CART_PIX_L8);
         begin();
@@ -402,6 +414,23 @@ static void test_estimates(bool small)
         (void)cart_ui_lvgl_tick(ui);
         finish();
     }
+}
+
+static void test_bar_estimates(void)
+{
+    boot_small();
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_KEY_BAR, 1u);
+    for (uint32_t id = 3u; id < 8u; ++id) {
+        cart_ui_put_create(&w, id, CART_UI_ROW_BTN, 2u);
+        text(id, CART_UI_PROP_TEXT, id == 3u ? "" : "上一首");
+        text(id, CART_UI_PROP_DETAIL, "not shown");
+        cart_ui_put_value(&w, id, CART_UI_PROP_KEY, CART_KEY_UP);
+    }
+    assert(send() == CART_OK); /* compares */
+    (void)cart_ui_lvgl_tick(ui);
+    finish();
 }
 
 /* ---- Touch ---- */
@@ -860,8 +889,211 @@ static void test_keys_elsewhere(void)
     finish();
 }
 
+static void expect_key(uint32_t k)
+{
+    static uint32_t keys;
+    if (k == 0u) { /* another host */
+        keys = 0u;
+        return;
+    }
+    (void)hl_settle(&env);
+    const hl_report_t *r = hl_probe_find(&probe, CART_EV_KEY, keys++);
+    uint32_t got = 0u;
+    assert(r);
+    memcpy(&got, r->data, 4u);
+    assert(got == k && hl_probe_count(&probe, CART_EV_KEY) == keys);
+}
+
+static uint64_t region(uint32_t y0, uint32_t y1)
+{
+    uint64_t h = 1469598103934665603u;
+    for (uint32_t y = y0; y < y1; ++y) {
+        for (uint32_t x = 0u; x < 240u; ++x) h = (h ^ cart_soft_panel_grey(&panel, x, y)) * 1099511628211u;
+    }
+    return h;
+}
+
+/* Screen 1 > List 2 of rows 20..; Bar 3 > 4 (empty), 5 is UP, 6 SELECT, 7 a click,
+ * 8 is BACK; Column 9 (hidden) > Steps 10 and 11 */
+static void test_soft_keys(void)
+{
+    boot_small();
+    seen = 0u;
+    expect_key(0u);
+    assert(!cart_ui_lvgl_soft_key(ui, 0u));
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_LIST_VIEW, 1u);
+    for (uint32_t i = 0u; i < 9u; ++i) {
+        const char name[] = {(char)('a' + i), '.', '\0'};
+        cart_ui_put_create(&w, 20u + i, CART_UI_ROW_BTN, 2u);
+        text(20u + i, CART_UI_PROP_TEXT, name);
+    }
+    cart_ui_put_create(&w, 9u, CART_UI_COLUMN, 1u);
+    cart_ui_put_value(&w, 9u, CART_UI_PROP_VISIBLE, 0u);
+    cart_ui_put_create(&w, 10u, CART_UI_STEP_ROW, 9u);
+    text(10u, CART_UI_PROP_TEXT, "light");
+    cart_ui_put_create(&w, 11u, CART_UI_STEP_ROW, 9u);
+    text(11u, CART_UI_PROP_TEXT, "sound");
+    cart_ui_put_create(&w, 3u, CART_UI_KEY_BAR, 1u);
+    static const char *const names[] = {"", "up", "go", "more", "back"};
+    static const uint32_t stands[] = {0u, CART_KEY_UP, CART_KEY_SELECT, 0u, CART_KEY_BACK};
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        cart_ui_put_create(&w, 4u + i, CART_UI_ROW_BTN, 3u);
+        text(4u + i, CART_UI_PROP_TEXT, names[i]);
+        cart_ui_put_value(&w, 4u + i, CART_UI_PROP_KEY, stands[i]);
+    }
+    assert(send() == CART_OK && on("a."));
+    int32_t x = 0, y = 0;
+    assert(!cart_ui_lvgl_find(ui, "3", NULL, NULL) && cart_ui_lvgl_find(ui, "7", &x, &y));
+    assert(x > 192 && y > 115); /* above its key */
+
+    key(CART_KEY_DOWN);
+    key(CART_KEY_DOWN);
+    assert(cart_ui_lvgl_soft_key(ui, 1u) && on("b."));
+    assert(cart_ui_lvgl_soft_key(ui, 2u));
+    expect(CART_UI_EV_CLICK, 21u, 0);
+    assert(cart_ui_lvgl_soft_key(ui, 3u));
+    expect(CART_UI_EV_CLICK, 7u, 0);
+    assert(cart_ui_lvgl_soft_key(ui, 4u));
+    expect_key(CART_KEY_BACK);
+    assert(cart_ui_lvgl_soft_key(ui, 0u)); /* nothing there */
+    none();
+    tap_text("up"); /* a finger does the same and leaves the focus alone */
+    assert(on("a."));
+    none();
+    for (uint32_t i = 0u; i < 20u; ++i) key(CART_KEY_DOWN);
+    assert(on("i.")); /* never onto the bar */
+
+    /* Another page, and back to the same item. */
+    begin();
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_VISIBLE, 0u);
+    cart_ui_put_value(&w, 9u, CART_UI_PROP_VISIBLE, 1u);
+    assert(send() == CART_OK && on("light"));
+    key(CART_KEY_RIGHT);
+    expect(CART_UI_EV_STEP, 10u, 1);
+    key(CART_KEY_DOWN);
+    key(CART_KEY_LEFT);
+    expect(CART_UI_EV_STEP, 11u, -1);
+    key(CART_KEY_SELECT);
+    expect(CART_UI_EV_CLICK, 11u, 0);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(cart_ui_lvgl_find(ui, "light", &x, &y));
+    tap(235, y);
+    expect(CART_UI_EV_STEP, 10u, 1);
+    tap(5, y);
+    expect(CART_UI_EV_STEP, 10u, -1);
+    tap(120, y);
+    expect(CART_UI_EV_CLICK, 10u, 0);
+    begin();
+    cart_ui_put_value(&w, 10u, CART_UI_PROP_ENABLED, 0u);
+    assert(send() == CART_OK);
+    key(CART_KEY_LEFT);
+    none();
+    begin();
+    cart_ui_put_value(&w, 9u, CART_UI_PROP_VISIBLE, 0u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_VISIBLE, 1u);
+    assert(send() == CART_OK && on("i."));
+
+    /* Not through a card, nor through the host's notice. */
+    begin();
+    cart_ui_put_create(&w, 40u, CART_UI_MODAL_CARD, 1u);
+    assert(send() == CART_OK && !cart_ui_lvgl_soft_key(ui, 3u));
+    begin();
+    cart_ui_put_remove(&w, 40u);
+    assert(send() == CART_OK);
+    cart_ui_lvgl_notice(ui, "T", "t");
+    assert(!cart_ui_lvgl_soft_key(ui, 3u));
+    cart_ui_lvgl_notice(ui, NULL, NULL);
+    none();
+    finish();
+}
+
+static void pass(uint32_t ms)
+{
+    for (uint32_t i = 0u; i < ms; i += 10u) {
+        env.now_us += 10000u;
+        (void)cart_ui_lvgl_tick(ui);
+    }
+}
+
+/* Title 2 above a picture 3 that takes the rest. */
+static void test_visual(void)
+{
+    boot_small();
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_TOP_BAR, 1u);
+    text(2u, CART_UI_PROP_TEXT, "title");
+    cart_ui_put_create(&w, 3u, CART_UI_VISUAL, 1u);
+    assert(send() == CART_OK);
+    sounding = false;
+    pass(500u);
+    const uint64_t rest = region(20u, 135u), title = region(0u, 15u);
+    pass(500u);
+    assert(region(20u, 135u) == rest);
+
+    /* A tone of 1 kHz: the tallest bar is in the middle, nothing at the left. */
+    sounding = true;
+    pass(1000u);
+    assert(cart_ui_lvgl_tick(ui) <= 40u);
+    uint32_t tallest = 0u, where = 0u;
+    for (uint32_t x = 0u; x < 240u; ++x) {
+        uint32_t lit = 0u;
+        for (uint32_t y = 20u; y < 110u; ++y) lit += cart_soft_panel_grey(&panel, x, y) > 100u;
+        if (lit > tallest) {
+            tallest = lit;
+            where = x;
+        }
+    }
+    assert(tallest > 60u && where > 110u && where < 145u);
+    assert(cart_soft_panel_grey(&panel, 10u, 60u) == 0u && region(0u, 15u) == title);
+
+    const uint64_t bars = region(20u, 135u);
+    begin();
+    cart_ui_put_value(&w, 3u, CART_UI_PROP_VALUE, 1u);
+    assert(send() == CART_OK);
+    pass(100u);
+    const uint64_t wave = region(20u, 135u);
+    assert(wave != bars && wave != rest);
+
+    /* In the dark nothing is drawn; then at once what there is. */
+    cart_ui_lvgl_sleep(ui, true);
+    begin();
+    text(2u, CART_UI_PROP_TEXT, "other");
+    assert(send() == CART_OK);
+    const uint32_t frames = panel.frames;
+    pass(1000u);
+    assert(panel.frames == frames && region(0u, 15u) == title);
+    cart_ui_lvgl_sleep(ui, false);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(region(0u, 15u) != title);
+
+    /* The host's level goes away by itself, and leaves the picture alone. */
+    const uint64_t other = region(0u, 15u);
+    cart_ui_lvgl_level(ui, "volume", 40u);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(cart_ui_lvgl_find(ui, "40%", NULL, NULL) && region(0u, 15u) != other);
+    cart_ui_lvgl_level(ui, "volume", 50u);
+    pass(1000u);
+    assert(cart_ui_lvgl_find(ui, "50%", NULL, NULL));
+    pass(300u);
+    assert(!cart_ui_lvgl_find(ui, "50%", NULL, NULL) && region(0u, 15u) == other);
+
+    /* Silence: it fades and comes to rest. */
+    sounding = false;
+    pass(4000u);
+    const uint64_t quiet = region(20u, 135u);
+    pass(1000u);
+    assert(region(20u, 135u) == quiet && cart_ui_lvgl_tick(ui) > 40u);
+    finish();
+}
+
 int main(void)
 {
+    test_bar_estimates();
+    test_soft_keys();
+    test_visual();
     test_pixels();
     test_upload();
     test_lifetime();

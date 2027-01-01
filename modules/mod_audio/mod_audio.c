@@ -362,6 +362,37 @@ static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t acc
     return CART_OK;
 }
 
+uint8_t mod_audio_volume(mod_audio_t *m)
+{
+    lock(m);
+    const uint8_t volume = m->state.volume;
+    unlock(m);
+    return volume;
+}
+
+void mod_audio_set_volume(mod_audio_t *m, cart_host_t *host, uint8_t volume)
+{
+    lock(m);
+    m->state.volume = volume < 100u ? volume : 100u;
+    const cart_audio_state_t s = m->state;
+    unlock(m);
+    cart_notify(&m->notify);
+    uint16_t svc_id = 0u;
+    if (!host || cart_bind_service(host, CART_AUDIO_SERVICE, CART_AUDIO_VERSION, &svc_id) != CART_OK) return;
+    const cart_event_t ev = cart_audio_event_encode(CART_AUDIO_EV_PROGRESS, &s, svc_id);
+    (void)cart_post_event(host, &ev);
+}
+
+void mod_audio_toggle(mod_audio_t *m)
+{
+    lock(m);
+    if (is_loaded(&m->state)) {
+        enter(m, m->state.status == CART_AUDIO_PLAYING ? CART_AUDIO_PAUSED : CART_AUDIO_PLAYING);
+    }
+    unlock(m);
+    cart_notify(&m->notify);
+}
+
 cart_service_t mod_audio_service(mod_audio_t *m)
 {
     return (cart_service_t){

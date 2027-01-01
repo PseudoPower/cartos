@@ -17,6 +17,7 @@
 #include "cart_ui_lvgl.h"
 #include "mod_audio.h"
 #include "mod_library.h"
+#include "mod_settings.h"
 #include "mod_timer.h"
 #include "mod_ibreader.h"
 #include "native_runner.h"
@@ -25,11 +26,13 @@
 #include <stdatomic.h>
 
 #define DESK_IDLE UINT32_MAX
-#define DESK_SERVICES 5u
+#define DESK_SERVICES 6u
 #define DESK_MAX_CARTS 64u
 
 /* CART_KEY_* and the keys that stay with the host. */
-enum { DESK_KEY_HOME = 100, DESK_KEY_VOLUME_UP = 101, DESK_KEY_VOLUME_DOWN = 102 };
+enum { DESK_KEY_HOME = 100, DESK_KEY_VOLUME_UP = 101, DESK_KEY_VOLUME_DOWN = 102, DESK_KEY_BRIGHTER = 103,
+       DESK_KEY_DIMMER = 104, DESK_KEY_SOFT = 110 /* to 114: below the buttons of a key bar */ };
+#define DESK_SOFT_KEYS 5u
 
 typedef struct {
     const cart_registry_t *apps;
@@ -42,6 +45,7 @@ typedef struct {
     uint16_t               width, height, dpi;
     cart_pixel_fmt_t       fmt;
     cart_pcm_api_t         pcm;
+    cart_listen_t           listen;    /* of pcm, for a player */
     bool                   threads;  /* workers of their own; otherwise desk_step() does their work */
     uint64_t             (*now_us)(void *ctx); /* NULL = the real clock */
     void                 (*wake)(void *ctx);   /* any thread: call desk_step() soon */
@@ -82,6 +86,7 @@ struct desk {
     mod_audio_t         *audio;
     mod_timer_t         *timer;
     mod_library_t       *library;
+    mod_settings_t      *settings; /* in a player; nothing outlives the process */
     cart_worker_t        worker[2];   /* reader, audio */
     cart_native_runner_t runner;
     cart_static_loader_t loader;

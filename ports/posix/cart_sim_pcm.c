@@ -95,6 +95,25 @@ void cart_sim_pcm_init(cart_sim_pcm_t *s, uint64_t (*now_us)(void *clock), void 
     atomic_init(&s->frames, 0u);
 }
 
+static bool listen_read(void *ctx, int16_t *mono, size_t n, uint32_t *rate)
+{
+    cart_sim_pcm_t *s = (cart_sim_pcm_t *)ctx;
+    advance(s);
+    if (s->rate == 0u || s->paused || s->queue == 0u) return false;
+    *rate = s->rate;
+    const uint64_t ms = s->now_us(s->clock) / 1000u;
+    const uint32_t hz = 200u + (uint32_t)(ms % 4000u);
+    uint32_t phase = 0u;
+    for (size_t i = 0u; i < n; ++i) { /* a triangle */
+        phase = (phase + hz * 65536u / s->rate) & 65535u;
+        const int32_t v = (int32_t)(phase < 32768u ? phase : 65535u - phase) - 16384;
+        mono[i] = (int16_t)(v / 2);
+    }
+    return true;
+}
+
+cart_listen_t cart_sim_pcm_listen(cart_sim_pcm_t *s) { return (cart_listen_t){.ctx = s, .read = listen_read}; }
+
 cart_pcm_api_t cart_sim_pcm_interface(cart_sim_pcm_t *s)
 {
     return (cart_pcm_api_t){

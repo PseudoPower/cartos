@@ -5,6 +5,6 @@
 #include "cart_registry.h"
 
 extern const cart_registry_t cart_ref_apps;
-extern const cart_registry_t cart_ref_player_apps; /* launcher and music */
+extern const cart_registry_t cart_ref_player_apps; /* launcher, music and settings */
 
 #endif /* CARTOS_REF_APPS_H */

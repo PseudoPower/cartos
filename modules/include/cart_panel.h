@@ -14,6 +14,10 @@ typedef struct {
      * last marks the end of a frame; hint then says how to refresh. */
     void   (*flush)(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                     const uint8_t *grey, size_t stride, bool last, cart_refresh_hint_t hint);
+    /* Optional, for moving pictures: pixels that are places in a palette of RGB565.
+     * Without it they come through flush, in grey. */
+    void   (*blit)(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                   const uint8_t *pixels, size_t stride, const uint16_t *palette, bool last);
 } cart_panel_t;
 
 #endif /* CARTOS_PANEL_H */

@@ -1,6 +1,6 @@
-idf_component_register(SRCS main.c adv_lcd.c adv_keyboard.c adv_audio.c adv_sd.c
-    PRIV_REQUIRES cartos esp32 esp_lcd esp_driver_spi esp_driver_gpio esp_driver_i2c esp_driver_i2s
-        esp_driver_sdspi esp_driver_usb_serial_jtag fatfs sdmmc esp_timer)
+idf_component_register(SRCS main.c adv_lcd.c adv_keyboard.c adv_audio.c adv_sd.c adv_store.c
+    PRIV_REQUIRES cartos esp32 esp_lcd esp_driver_spi esp_driver_gpio esp_driver_i2c esp_driver_i2s esp_driver_ledc
+        esp_driver_sdspi esp_driver_usb_serial_jtag fatfs sdmmc esp_timer nvs_flash)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror -Wshadow -Wconversion)
 # idf.py -DADV_MIRROR=1 build: keeps a copy of the picture that the serial key P
 # prints, for looking at the screen from afar.

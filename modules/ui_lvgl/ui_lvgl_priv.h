@@ -34,4 +34,14 @@ typedef struct {
 
 void uil_font_init(uil_font_t *f, cart_font_t *font, uint16_t px, const lv_font_t *fallback);
 
+/* ---- uil_visual.c: the picture of CART_UI_VISUAL ---- */
+typedef struct uil_visual uil_visual_t;
+
+uil_visual_t *uil_visual_create(const cart_sys_hal_t *sys, const cart_listen_t *listen, uint32_t width);
+void uil_visual_destroy(uil_visual_t *v);
+/* False if nothing moves any more; then it drew nothing, unless the last picture
+ * was stale. */
+bool uil_visual_draw(uil_visual_t *v, const cart_panel_t *p, const lv_area_t *at, uint32_t style, uint32_t ms,
+                     bool stale);
+
 #endif /* CARTOS_UI_LVGL_PRIV_H */
