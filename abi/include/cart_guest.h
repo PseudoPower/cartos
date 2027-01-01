@@ -1,8 +1,8 @@
 #ifndef CARTOS_GUEST_H
 #define CARTOS_GUEST_H
 
-/* The only platform header a cartridge needs. Phase 0 links these calls to the
- * native runtime, Phase 1 to RV32IM ecalls. Application code stays the same. */
+/* The only platform header a cartridge needs. Native builds link these calls to
+ * the native runtime, .cart builds to RV32IM ecalls. Application code stays the same. */
 #include "cart_abi_types.h"
 
 #ifdef __cplusplus
@@ -25,7 +25,7 @@ typedef enum {
 typedef struct {
     uint32_t state_bytes;
     cart_app_result_t (*on_event)(void *state, const cart_event_t *ev);
-} cart_native_app_entry_t;
+} cart_app_entry_t;
 
 /* The 7 core primitives. Valid only inside on_event, otherwise CART_ERR_STALE. */
 cart_err_t cart_svc_bind(const char *name, uint16_t major_ver, uint16_t *out_id);

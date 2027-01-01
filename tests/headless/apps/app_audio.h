@@ -9,6 +9,6 @@ enum { AUDIO_STATE = 300, AUDIO_EVENT = 310, AUDIO_RESULT = 320 };
 enum { AUDIO_KEY_EXIT = 0, AUDIO_KEY_PLAY = 1, AUDIO_KEY_PAUSE = 2, AUDIO_KEY_RESUME = 3,
        AUDIO_KEY_STOP = 4, AUDIO_KEY_SEEK_500 = 5, AUDIO_KEY_VOLUME_80 = 6 };
 
-extern const cart_native_app_entry_t app_audio;
+extern const cart_app_entry_t app_audio;
 
 #endif

@@ -85,7 +85,7 @@ typedef enum { CART_APP_WAIT, CART_APP_MORE, CART_APP_EXIT, CART_APP_FAIL } cart
 typedef struct {
     uint32_t state_bytes;                                      /* 可写状态大小 */
     cart_app_result_t (*on_event)(void *state, const cart_event_t *ev); /* NULL 表示续跑 */
-} cart_native_app_entry_t;
+} cart_app_entry_t;
 ```
 
 | 应用返回 | 执行器返回给内核 | 含义 |

@@ -6,13 +6,13 @@
 #include "cart_registry.h"
 
 /* Runs trusted in-process C cartridges cooperatively. The "image" is a
- * cart_native_app_entry_t lent by the static loader. One loaded app at a time.
+ * cart_app_entry_t lent by the static loader. One loaded app at a time.
  * load accepts only entries of `reg`, so bytes from any other loader can never
  * be taken for function pointers, whatever their manifest claims. */
 typedef struct {
     cart_sys_hal_t                 sys;   /* only alloc_fn and free_fn are used */
     const cart_registry_t         *reg;   /* borrowed, the trusted entries */
-    const cart_native_app_entry_t *entry; /* NULL when nothing is loaded */
+    const cart_app_entry_t *entry; /* NULL when nothing is loaded */
     void                          *state;
 } cart_native_runner_t;
 

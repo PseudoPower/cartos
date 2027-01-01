@@ -113,8 +113,7 @@ def parse(source, arch, image_bytes):
         "id": text(root.get("id"), "id", APP_ID_MAX, r"[A-Za-z0-9][A-Za-z0-9._-]*"),
         "name": text(root.get("name"), "name", APP_NAME_MAX),
     }
-    if "version" in root:
-        text(root["version"], "version", 64)
+    m["version"] = text(root["version"], "version", 64) if "version" in root else ""
 
     runtime = section(root, "runtime", ("abi", "ram_bytes"), True)
     m["abi"] = integer(runtime, "abi", "runtime.", 1, U16)

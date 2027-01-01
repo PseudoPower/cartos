@@ -67,4 +67,4 @@ static cart_app_result_t on_event(void *state, const cart_event_t *ev)
     }
 }
 
-const cart_native_app_entry_t app_launcher = {sizeof(state_t), on_event};
+const cart_app_entry_t app_launcher = {sizeof(state_t), on_event};

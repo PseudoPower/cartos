@@ -10,7 +10,7 @@ typedef struct {
     const char                    *id;       /* registration ID, checked against the manifest */
     const char                    *name;     /* UTF-8 display name */
     const cart_manifest_t         *manifest;
-    const cart_native_app_entry_t *entry;
+    const cart_app_entry_t *entry;
     bool                           listed;   /* visible through catalog.v1 */
 } cart_static_app_t;
 

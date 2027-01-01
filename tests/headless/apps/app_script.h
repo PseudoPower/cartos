@@ -9,9 +9,10 @@
 enum {
     SCRIPT_NOP = 0, SCRIPT_LAUNCH_B = 1, SCRIPT_EXIT = 2, SCRIPT_FAIL = 3,
     SCRIPT_MORE_TWICE = 4, SCRIPT_BAD_RESULT = 5, SCRIPT_LAUNCH_UNKNOWN = 6,
-    SCRIPT_LOG = 7 /* a short message, then one of 300 bytes of U+4E00 */
+    SCRIPT_LOG = 7, /* a short message, then one of 300 bytes of U+4E00 */
+    SCRIPT_LOG_BAD_POINTER = 8 /* five bytes from NULL */
 };
 
-extern const cart_native_app_entry_t app_script;
+extern const cart_app_entry_t app_script;
 
 #endif

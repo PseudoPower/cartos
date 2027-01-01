@@ -8,6 +8,6 @@
  * the 64-byte pattern 0,1,2... LAUNCH_FAILED is reported with its payload. */
 enum { LAUNCHER_ITEM = 100, LAUNCHER_LISTED = 101, LAUNCHER_FAILED = 102, LAUNCHER_PAUSED = 103 };
 
-extern const cart_native_app_entry_t app_launcher;
+extern const cart_app_entry_t app_launcher;
 
 #endif

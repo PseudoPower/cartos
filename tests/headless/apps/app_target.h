@@ -7,6 +7,6 @@
  * the launch arguments. KEY 0 exits, KEY n calls reader op n. */
 enum { TARGET_START = 200 };
 
-extern const cart_native_app_entry_t app_target;
+extern const cart_app_entry_t app_target;
 
 #endif

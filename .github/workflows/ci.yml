@@ -46,11 +46,21 @@ jobs:
           - { name: release-gcc, cc: gcc, flags: "-DCMAKE_BUILD_TYPE=Release -DCARTOS_CHECK_FRAMES=ON" }
           - { name: asan-ubsan, cc: clang, flags: "-DCARTOS_SANITIZER=address-undefined" }
           - { name: tsan, cc: clang, flags: "-DCARTOS_SANITIZER=thread" }
+          # Applications also as .cart, each with the same tests as its native build.
+          - { name: vm-release-gcc, cc: gcc, vm: true, flags: "-DCMAKE_BUILD_TYPE=Release -DCARTOS_CHECK_FRAMES=ON" }
+          - { name: vm-asan-ubsan, cc: clang, vm: true, flags: "-DCARTOS_SANITIZER=address-undefined" }
+          - { name: vm-tsan, cc: clang, vm: true, flags: "-DCARTOS_SANITIZER=thread" }
     name: headless (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v5
       - run: sudo sysctl vm.mmap_rnd_bits=28
-      - run: cmake -S . -B build-headless -DCARTOS_BUILD_HEADLESS=ON -DCMAKE_C_COMPILER=${{ matrix.cc }} ${{ matrix.flags }}
+      - name: RISC-V compiler
+        if: matrix.vm
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gcc-riscv64-unknown-elf
+          echo "VM_FLAGS=-DCARTOS_WITH_VM=ON -DCARTOS_RISCV_CC=riscv64-unknown-elf-gcc" >> "$GITHUB_ENV"
+      - run: cmake -S . -B build-headless -DCARTOS_BUILD_HEADLESS=ON -DCMAKE_C_COMPILER=${{ matrix.cc }} ${{ matrix.flags }} $VM_FLAGS
       - run: cmake --build build-headless -j 2>&1 | tee ci.log
       - run: ctest --test-dir build-headless --no-tests=error --output-on-failure 2>&1 | tee ci.log
       - name: Annotate failures

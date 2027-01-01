@@ -225,6 +225,7 @@ static void test_worker_thread(void)
 {
     pthread_t t;
     atomic_store(&stop_worker, false);
+    hl_trace_enabled = false; /* order depends on the scheduler */
     boot();
     assert(pthread_create(&t, NULL, worker, NULL) == 0);
     for (uint32_t i = 0u; i < 200u; ++i) {
