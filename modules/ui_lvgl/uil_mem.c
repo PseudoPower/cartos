@@ -5,14 +5,14 @@
 #include <stddef.h>
 #include <string.h>
 
-/* LVGL has one global heap interface, hence one global here. */
-typedef union {
-    struct {
-        size_t size;
-        bool   app;
-    } h;
-    max_align_t align;
+/* Aligned like max_align_t, but not as large: that takes 32 bytes on x86-64. */
+typedef struct {
+    _Alignas(max_align_t) size_t size;
+    bool app;
 } block_t;
+_Static_assert(sizeof(block_t) <= 16u, "node_cost() counts on small headers");
+
+/* LVGL has one global heap interface, hence one global here. */
 
 static struct {
     cart_sys_hal_t sys;
@@ -49,8 +49,8 @@ static void *allocate(size_t size, bool app)
     if (size > SIZE_MAX - sizeof(block_t)) return NULL;
     block_t *b = (block_t *)mem.sys.alloc_fn(mem.sys.ctx, sizeof(*b) + size);
     if (!b) return NULL;
-    b->h.size = size;
-    b->h.app = app;
+    b->size = size;
+    b->app = app;
     mem.used[app ? 1 : 0] += sizeof(*b) + size;
     return b + 1;
 }
@@ -60,7 +60,7 @@ void *lv_malloc_core(size_t size) { return allocate(size, mem.app); }
 void lv_free_core(void *p)
 {
     block_t *b = (block_t *)p - 1;
-    mem.used[b->h.app ? 1 : 0] -= sizeof(*b) + b->h.size;
+    mem.used[b->app ? 1 : 0] -= sizeof(*b) + b->size;
     mem.sys.free_fn(mem.sys.ctx, b);
 }
 
@@ -68,9 +68,9 @@ void *lv_realloc_core(void *p, size_t new_size)
 {
     if (!p) return lv_malloc_core(new_size);
     const block_t *old = (const block_t *)p - 1;
-    void *q = allocate(new_size, old->h.app); /* stays with its first owner */
+    void *q = allocate(new_size, old->app); /* stays with its first owner */
     if (!q) return NULL;
-    memcpy(q, p, old->h.size < new_size ? old->h.size : new_size);
+    memcpy(q, p, old->size < new_size ? old->size : new_size);
     lv_free_core(p);
     return q;
 }

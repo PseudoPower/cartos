@@ -4,9 +4,8 @@
 
 /* ---- Budget ---- */
 
-typedef union {
-    size_t      size;
-    max_align_t align;
+typedef struct {
+    _Alignas(max_align_t) size_t size;
 } head_t;
 
 void *rdr_budget_alloc(void *budget, size_t n)

@@ -35,6 +35,9 @@ set_target_properties(lvgl PROPERTIES C_EXTENSIONS ON) # strnlen() on Linux
 target_include_directories(lvgl SYSTEM PUBLIC ${lvgl_src} ${CMAKE_CURRENT_SOURCE_DIR}/modules/ui_lvgl/conf)
 target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
 target_compile_options(lvgl PRIVATE -w ${CARTOS_SAN_FLAGS})
+if(CARTOS_SAN_FLAGS MATCHES "undefined" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+    target_compile_options(lvgl PRIVATE -fno-sanitize=function) # its lists call destructors that way
+endif()
 
 # ---- ibreader, with inkbook as its submodule ----
 # Their own frame limit does not hold in instrumented code; this switches it off.
