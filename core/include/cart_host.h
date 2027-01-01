@@ -643,7 +643,7 @@ typedef struct {
     uint32_t              event_wall_timeout_ms;/* dispatch through last return (0 disables, e.g. 300) */
     uint32_t              event_exec_timeout_ms;/* optional cumulative exec cap (0 = disabled, e.g. 100) */
     uint32_t              pause_budget_insns;   /* total PAUSE gas (0 skips PAUSE, e.g. 20000) */
-    uint32_t              pause_wall_timeout_ms;/* PAUSE wall cap (0 disables, e.g. 30) */
+    uint32_t              pause_wall_timeout_ms;/* PAUSE wall from its first step (0 disables, e.g. 30) */
     uint32_t              event_queue_cap;      /* 0 = default (64) */
     uint32_t              async_table_cap;      /* 0 = default (16); pre-reserved async slots */
     uint32_t              handle_table_cap;     /* 0 = default (256) */
@@ -657,7 +657,10 @@ cart_host_t *cart_host_create(const cart_host_cfg_t *cfg);
  * Product then stops and joins ALL producers (including loader, UI/display
  * and L2 workers), drains outstanding reads and only then calls destroy to
  * reap SYSTEM handles. Flush module pools and release backing tickets
- * before freeing the ledger. Keep module contexts alive throughout. */
+ * before freeing the ledger. Keep module contexts alive throughout.
+ * After SYSTEM dtors, destroy frees host memory only if all three pools hold
+ * zero reserved and committed bytes. Otherwise it frees nothing and host stays
+ * valid for settling the remaining tickets and calling destroy again. */
 void         cart_host_shutdown(cart_host_t *host);
 void         cart_host_destroy(cart_host_t *host);
 
@@ -693,8 +696,12 @@ typedef struct {
  * and after EVERY return (including WAITING/EXITED). At >= cap, fault or
  * finish PAUSE. Pass the earliest nonzero absolute deadline among pump,
  * event and remaining execution time. PAUSE replaces both event limits
- * with its own wall cap and total instruction budget.
- * max_time_us == 0 disables only the pump clock. On PAUSE BUDGET_HIT
+ * with its own wall cap and total instruction budget. The PAUSE wall
+ * starts at its first step, not when the switch is accepted. Resumed
+ * slices keep that deadline.
+ * max_time_us == 0 disables only the pump clock. An event leaves its queue
+ * or slot only once the pump deadline allows its first step. Otherwise it
+ * stays pending with needs_more set. On PAUSE BUDGET_HIT
  * charge the entire instruction grant against remaining PAUSE gas.
  * Finish a sliced event first. Lifecycle beats regular dispatch. Alternate
  * FIFO and READY when both have work, rotating the READY search cursor. */
