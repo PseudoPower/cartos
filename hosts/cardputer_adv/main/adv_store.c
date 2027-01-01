@@ -30,10 +30,23 @@ static const char *name_of(uint32_t id)
 
 bool adv_store_load(uint32_t id, uint32_t *out) { return ready && nvs_get_u32(store, name_of(id), out) == ESP_OK; }
 
-void adv_store_save(uint32_t id, uint32_t value)
+static void commit(esp_err_t err)
 {
-    if (!ready) return;
-    esp_err_t err = nvs_set_u32(store, name_of(id), value);
     if (err == ESP_OK) err = nvs_commit(store);
     if (err != ESP_OK) ESP_LOGE("store", "not kept: %s", esp_err_to_name(err));
+}
+
+void adv_store_save(uint32_t id, uint32_t value)
+{
+    if (ready) commit(nvs_set_u32(store, name_of(id), value));
+}
+
+bool adv_store_load_bytes(const char *name, void *out, size_t *len)
+{
+    return ready && nvs_get_blob(store, name, out, len) == ESP_OK;
+}
+
+void adv_store_save_bytes(const char *name, const void *data, size_t len)
+{
+    if (ready) commit(nvs_set_blob(store, name, data, len));
 }

@@ -749,7 +749,15 @@ static cart_err_t set_prop(cart_ui_lvgl_t *ui, tree_t *t, const cart_ui_cmd_t *c
     case CART_UI_PROP_VALUE:      n->value = (uint8_t)c->value; break;
     case CART_UI_PROP_ITEM_COUNT: n->item_count = c->value; break;
     case CART_UI_PROP_PAGE_SIZE:  n->page_size = (uint8_t)c->value; break;
-    case CART_UI_PROP_ITEM_INDEX: n->item_index = c->value; n->has_index = true; break;
+    case CART_UI_PROP_ITEM_INDEX:
+        if (n->kind == CART_UI_LIST_VIEW) {
+            n->first = n->last_item = c->value;
+            n->rows = 0u; /* settle() finds its page */
+        } else {
+            n->item_index = c->value;
+            n->has_index = true;
+        }
+        break;
     case CART_UI_PROP_VISIBLE:    n->visible = c->value != 0u; break;
     case CART_UI_PROP_ENABLED:    n->enabled = c->value != 0u; break;
     case CART_UI_PROP_WEIGHT:     n->weight = (uint8_t)c->value; break;

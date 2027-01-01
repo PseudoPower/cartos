@@ -10,6 +10,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define RATE 8000u
@@ -25,6 +26,21 @@ static char               dir[] = "/tmp/cartos-audio-XXXXXX";
 static int16_t            tape[48000u * 10u];
 static bool               failing, small;
 static uint8_t            image[2u << 20u];
+static mod_audio_place_t  place; /* what a device would keep */
+static uint32_t           saves;
+static bool               keeping;
+
+static bool load_place(void *ctx, mod_audio_place_t *out) { (void)ctx; *out = place; return place.uri_len != 0u; }
+static void save_place(void *ctx, const mod_audio_place_t *p, bool new_uri)
+{
+    (void)ctx;
+    assert(new_uri || (p->uri_len == place.uri_len && memcmp(p->uri, place.uri, p->uri_len) == 0));
+    place.position_ms = p->position_ms;
+    place.duration_ms = p->duration_ms;
+    place.uri_len = p->uri_len;
+    memcpy(place.uri, p->uri, p->uri_len);
+    ++saves;
+}
 
 static uint64_t virtual_now(void *ctx) { (void)ctx; return env.now_us; }
 static void *alloc(void *ctx, size_t n) { (void)ctx; return failing ? NULL : hl_alloc(&env, n); }
@@ -46,6 +62,8 @@ static void boot(uint64_t (*clock)(void *), void *clock_ctx, cart_notify_t notif
     assert(cart_posix_files_init(&files, dir) == CART_OK);
     const mod_audio_cfg_t cfg = {
         .sys = &sys, .files = cart_posix_files_interface(&files), .pcm = cart_sim_pcm_interface(&pcm),
+        .dirs = cart_posix_dirs_interface(&files),
+        .keep = {.load = keeping ? load_place : NULL, .save = keeping ? save_place : NULL},
         .notify = notify, .volume = 100u,
         .bytes = small ? MOD_AUDIO_MIN_BYTES : 0u, .queue_ms = small ? 100u : 0u
     };
@@ -86,18 +104,38 @@ static cart_err_t op(uint16_t code, const uint8_t *req, size_t len)
     return err;
 }
 
-static cart_err_t play(const char *uri, uint32_t *track)
+static cart_err_t play_as(uint16_t code, const char *uri, uint32_t *track)
 {
     uint8_t req[64], resp[4];
     cart_wr_t w = cart_wr_init(req, sizeof(req));
     cart_audio_play_encode(&w, uri, strlen(uri));
     size_t len = sizeof(resp);
-    const cart_err_t err = drv_call(CART_AUDIO_OP_PLAY, req, w.len, resp, &len);
+    const cart_err_t err = drv_call(code, req, w.len, resp, &len);
     if (err == CART_OK) {
         cart_rd_t r = cart_rd_init(resp, len);
         *track = cart_rd_u32(&r);
     }
     return err;
+}
+
+static cart_err_t play(const char *uri, uint32_t *track) { return play_as(CART_AUDIO_OP_PLAY, uri, track); }
+
+static cart_err_t step(int32_t way)
+{
+    uint8_t req[4];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_wr_i32(&w, way);
+    return op(CART_AUDIO_OP_STEP, req, 4u);
+}
+
+static bool named(const char *name)
+{
+    static uint8_t resp[CART_AUDIO_PLAY_MAX];
+    size_t len = sizeof(resp);
+    const uint8_t *uri;
+    uint16_t n;
+    return drv_call(CART_AUDIO_OP_GET_URI, NULL, 0u, resp, &len) == CART_OK &&
+           cart_audio_play_decode(resp, len, &uri, &n) && n == strlen(name) && memcmp(uri, name, n) == 0;
 }
 
 static cart_err_t seek(uint32_t ms)
@@ -488,6 +526,120 @@ static void test_switching(void)
     finish();
 }
 
+/* album: 2 a, 3 broken, 4 broken, 10 b, not music, a folder. All of it with the
+ * host standing still: nobody in front has a part in it. */
+static void test_folder(void)
+{
+    static const char *const songs[] = {"album/2 a.wav", "album/10 b.WAV"};
+    static const char *const other[] = {"album/3 x.wav", "album/4 x.mp3", "album/1 notes.txt", "album/.5.wav"};
+    char path[160];
+    (void)snprintf(path, sizeof(path), "%s/album", dir);
+    assert(mkdir(path, 0700) == 0);
+    (void)snprintf(path, sizeof(path), "%s/album/5 folder.wav", dir);
+    assert(mkdir(path, 0700) == 0);
+    wav(songs[0], RATE, 16u, 1u, 2u * RATE);
+    wav(songs[1], RATE, 16u, 1u, 2u * RATE);
+    memset(image, 'x', 100u);
+    for (uint32_t i = 0u; i < 4u; ++i) save(other[i], 100u);
+
+    uint32_t track = 0u;
+    boot_virtual();
+    assert(step(1) == CART_ERR_NOT_FOUND);
+    assert(play_as(CART_AUDIO_OP_PLAY_FOLDER, songs[0], &track) == CART_OK && track == 1u);
+    pass(500u, false);
+    assert(state().status == CART_AUDIO_PLAYING && state().skipped == 0u);
+    pass(700u, false);
+    cart_audio_state_t s = state();
+    assert(s.status == CART_AUDIO_PLAYING && s.track == 4u && s.skipped == 2u && named(songs[1]));
+    assert(background() == MOD_AUDIO_BYTES);
+    pass(1200u, false);
+    s = state();
+    assert(s.status == CART_AUDIO_ENDED && s.track == 4u && background() == 0u);
+    expect_tape(0u, 0u, RATE);
+    expect_tape(RATE, 0u, RATE);
+    /* Nothing after the last one, and that costs nothing. Back over the damage. */
+    assert(step(1) == CART_OK && state().status == CART_AUDIO_ENDED && state().track == 4u && background() == 0u);
+    assert(step(-1) == CART_OK);
+    pass(50u, false);
+    assert(named(songs[0]) && state().status == CART_AUDIO_PLAYING && state().skipped == 2u);
+    assert(step(-1) == CART_OK && state().status == CART_AUDIO_PLAYING && named(songs[0]));
+    assert(op(CART_AUDIO_OP_STOP, NULL, 0u) == CART_OK && background() == 0u);
+    /* Two at once, also from silence. */
+    mod_audio_step(mod, env.host, 1);
+    mod_audio_step(mod, env.host, 1);
+    while (mod_audio_work(mod) == CART_WORK_NOW) {}
+    assert(named("album/4 x.mp3") || named(songs[1]));
+    pass(50u, false);
+    assert(named(songs[1]) && state().status == CART_AUDIO_PLAYING);
+    /* What was picked itself is not passed over, and plain PLAY stays alone. */
+    assert(play_as(CART_AUDIO_OP_PLAY_FOLDER, other[0], &track) == CART_OK);
+    pass(50u, false);
+    assert(state().status == CART_AUDIO_ERROR && named(other[0]));
+    assert(play(songs[0], &track) == CART_OK);
+    pass(1300u, false);
+    assert(state().status == CART_AUDIO_ENDED && named(songs[0]));
+    finish();
+
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        (void)snprintf(path, sizeof(path), "%s/%s", dir, i < 4u ? other[i] : songs[i - 4u]);
+        assert(unlink(path) == 0);
+    }
+    (void)snprintf(path, sizeof(path), "%s/album/5 folder.wav", dir);
+    assert(rmdir(path) == 0);
+    (void)snprintf(path, sizeof(path), "%s/album", dir);
+    assert(rmdir(path) == 0);
+}
+
+/* The place survives the device being switched off. */
+static void test_place(void)
+{
+    uint32_t track = 0u;
+    keeping = true;
+    boot_virtual();
+    assert(state().track == 0u && mod_audio_tick(mod) == UINT32_MAX && saves == 0u);
+    assert(play("five.wav", &track) == CART_OK && mod_audio_tick(mod) == UINT32_MAX);
+    pass(20u, true);
+    assert(mod_audio_tick(mod) == MOD_AUDIO_KEEP_MS && saves == 1u && place.duration_ms == 5000u);
+    pass(2000u, true);
+    assert(mod_audio_tick(mod) < MOD_AUDIO_KEEP_MS - 1800u && saves == 1u); /* not all the time */
+    assert(op(CART_AUDIO_OP_PAUSE, NULL, 0u) == CART_OK);
+    const uint32_t at = state().position_ms;
+    assert(mod_audio_tick(mod) == UINT32_MAX && saves == 2u && place.position_ms == at && at > 1900u);
+    assert(play("none.wav", &track) == CART_OK);
+    pass(20u, true);
+    assert(state().status == CART_AUDIO_ERROR && mod_audio_tick(mod) == UINT32_MAX && saves == 2u);
+    finish();
+
+    boot_virtual();
+    cart_audio_state_t s = state();
+    assert(s.status == CART_AUDIO_IDLE && s.position_ms == at && s.duration_ms == 5000u && background() == 0u);
+    assert(named("five.wav") && mod_audio_tick(mod) == UINT32_MAX && saves == 2u);
+    assert(op(CART_AUDIO_OP_RESUME, NULL, 0u) == CART_OK);
+    pass(500u, true);
+    s = state();
+    assert(s.status == CART_AUDIO_PLAYING && s.position_ms >= at + 400u && s.position_ms <= at + 520u);
+    expect_tape(0u, at * (RATE / 1000u), RATE / 2u);
+    finish(); /* switched off while it plays */
+    assert(place.position_ms >= at + 400u);
+
+    boot_virtual();
+    assert(op(CART_AUDIO_OP_STOP, NULL, 0u) == CART_OK && op(CART_AUDIO_OP_RESUME, NULL, 0u) == CART_OK);
+    pass(5300u, true);
+    assert(named("late.wav") && state().skipped == 2u); /* a place is one in a folder */
+    assert(play("five.wav", &track) == CART_OK);
+    pass(5300u, true);
+    assert(state().status == CART_AUDIO_ENDED && mod_audio_tick(mod) == UINT32_MAX && place.position_ms == 0u);
+    assert(op(CART_AUDIO_OP_RESUME, NULL, 0u) == CART_OK); /* from the start */
+    pass(300u, true);
+    assert(state().status == CART_AUDIO_PLAYING && state().position_ms < 400u);
+    finish();
+    place.uri[0] = 0xffu; /* no text */
+    boot_virtual();
+    assert(state().track == 0u && op(CART_AUDIO_OP_RESUME, NULL, 0u) == CART_ERR_NOT_FOUND);
+    finish();
+    keeping = false;
+}
+
 int main(void)
 {
     static const char *const names[] = {"five.wav", "late.wav", "junk.wav", "float.wav", "empty.wav", "b8.wav",
@@ -511,6 +663,8 @@ int main(void)
     test_mp3();
     test_broken_mp3();
     test_small_budget();
+    test_folder();
+    test_place();
     test_full_queue();
     test_switching();
 

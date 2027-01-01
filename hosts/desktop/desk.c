@@ -226,7 +226,7 @@ static bool create_modules(desk_t *d)
         .doc_bytes = c->small ? SMALL_BOOK_BYTES : BOOK_BYTES
     };
     mod_audio_cfg_t audio = {
-        .sys = &audio_sys, .files = reader.files, .pcm = c->pcm, .volume = 70u,
+        .sys = &audio_sys, .files = reader.files, .dirs = cart_posix_dirs_interface(&d->files), .pcm = c->pcm, .volume = 70u,
         .notify = {poke_audio, d},
         .bytes = c->player ? KIB(40) : 0u, .queue_ms = c->player ? PLAYER_QUEUE_MS : 0u
     };

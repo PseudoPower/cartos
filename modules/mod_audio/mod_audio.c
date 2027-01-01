@@ -1,6 +1,7 @@
 #include "mod_audio.h"
 
 #include "cart_audio_v1.h"
+#include "cart_music_name.h"
 #include "decoder.h"
 
 #include <string.h>
@@ -9,14 +10,25 @@
 #define RETRY_US    20000u
 #define PROGRESS_US 1000000u
 #define NEWS        8u
+#define STEPS       20 /* asked for and not yet made */
 
 _Static_assert(sizeof(decoder_buf_t) <= MOD_AUDIO_MIN_BYTES, "what a track is charged");
+_Static_assert(sizeof(((mod_audio_place_t *)0)->uri) == CART_AUDIO_URI_MAX, "any URI can be kept");
+
+/* The nearest name on one side of another, without a list of them all. */
+typedef struct {
+    int    way;
+    char   from[CART_MUSIC_NAME_MAX + 1u];
+    char   best[CART_MUSIC_NAME_MAX + 1u]; /* "" = none yet */
+} nearest_t;
 
 struct mod_audio {
     cart_sys_hal_t  sys;
     cart_file_api_t files;
+    cart_dir_api_t  dirs;
     cart_pcm_api_t  pcm;
     cart_notify_t   notify;
+    mod_audio_keep_t keep;
     uint32_t        bytes;
     uint32_t        queue_ms;
 
@@ -26,6 +38,9 @@ struct mod_audio {
     uint16_t           svc_id;
     cart_audio_state_t state;
     bool               seeking; /* the worker has yet to follow state.position_ms */
+    bool               folder;  /* goes on with the next one */
+    int8_t             way;     /* -1, 1: how it came to this track, 0 = picked */
+    int8_t             steps;   /* the worker has yet to make */
     decoder_buf_t         *buf;     /* set by PLAY, taken back by the worker when nothing plays */
     cart_mem_ticket_t  ticket;
     cart_audio_state_t news[NEWS]; /* state events the worker still has to post */
@@ -43,6 +58,11 @@ struct mod_audio {
     bool     paused;
     uint64_t progress_at;
     uint8_t  open_uri[CART_AUDIO_URI_MAX];
+    nearest_t nearest;
+
+    /* Main thread only. */
+    uint32_t kept_track, kept_ms;
+    mod_audio_place_t place;
 };
 
 static void lock(mod_audio_t *m) { m->sys.lock_fn(m->sys.ctx); }
@@ -54,6 +74,11 @@ static uint32_t to_ms(const mod_audio_t *m, uint64_t frames) { return (uint32_t)
 static bool is_loaded(const cart_audio_state_t *s)
 {
     return s->status == CART_AUDIO_PLAYING || s->status == CART_AUDIO_PAUSED;
+}
+
+static bool can_start(const cart_audio_state_t *s)
+{
+    return s->status == CART_AUDIO_IDLE || s->status == CART_AUDIO_ENDED;
 }
 
 /* Locked. Every change is told in order. Only when the application has not
@@ -68,7 +93,78 @@ static void enter(mod_audio_t *m, cart_audio_status_t status)
     m->news[m->news_count++] = m->state;
 }
 
+/* Locked, with buf and uri in place. */
+static void begin(mod_audio_t *m, int way, uint32_t position_ms, uint16_t skipped)
+{
+    uint32_t track = m->state.track + 1u;
+    if (track == 0u) track = 1u;
+    m->state = (cart_audio_state_t){
+        .track = track, .position_ms = position_ms, .volume = m->state.volume, .skipped = skipped
+    };
+    m->way = (int8_t)way;
+    m->steps = 0;
+    m->seeking = false;
+    enter(m, CART_AUDIO_LOADING);
+}
+
 /* ---- Worker ---- */
+
+static bool look_at(void *to, const char *name, bool is_dir)
+{
+    nearest_t *n = (nearest_t *)to;
+    const size_t len = strlen(name);
+    if (is_dir || !cart_music_name_ok(name, len) || !cart_is_music(name, len)) return true;
+    const uint8_t *u = (const uint8_t *)name;
+    if (cart_music_compare(u, (const uint8_t *)n->from) * n->way <= 0) return true;
+    if (n->best[0] != '\0' && cart_music_compare(u, (const uint8_t *)n->best) * n->way >= 0) return true;
+    memcpy(n->best, name, len + 1u);
+    return true;
+}
+
+/* Goes from a track to its neighbour. False if there is none, or if somebody
+ * asked for something else meanwhile. */
+static bool go_on(mod_audio_t *m, uint32_t track, int way, bool by_hand, bool broken)
+{
+    if (!m->dirs.scan) return false;
+    nearest_t *n = &m->nearest;
+    memset(n, 0, sizeof(*n));
+    n->way = way;
+    lock(m);
+    size_t len = m->uri_len;
+    memcpy(m->open_uri, m->uri, len);
+    unlock(m);
+    size_t dir = len;
+    while (dir != 0u && m->open_uri[dir - 1u] != '/') --dir; /* with its slash */
+    if (len - dir > CART_MUSIC_NAME_MAX) return false;
+    memcpy(n->from, m->open_uri + dir, len - dir);
+    const cart_err_t err = m->dirs.scan(m->dirs.ctx, dir != 0u ? (const char *)m->open_uri : "",
+                                        dir != 0u ? dir - 1u : 0u, look_at, n);
+    len = strlen(n->best);
+    lock(m);
+    const bool go = err == CART_OK && len != 0u && dir + len <= CART_AUDIO_URI_MAX && m->state.track == track &&
+                    (by_hand ? m->steps != 0 : m->steps == 0 && !m->seeking && !can_start(&m->state));
+    if (go) {
+        memcpy(m->uri + dir, n->best, len);
+        m->uri_len = (uint16_t)(dir + len);
+        const int left = by_hand ? m->steps - way : 0;
+        begin(m, way, 0u, broken ? (uint16_t)(m->state.skipped + 1u) : 0u);
+        m->steps = (int8_t)left;
+    } else if (by_hand && m->state.track == track) {
+        m->steps = 0;
+    }
+    unlock(m);
+    return go;
+}
+
+/* Past damage a folder goes on, unless just this file was picked. */
+static bool pass_over(mod_audio_t *m, uint32_t track, cart_err_t err)
+{
+    if (err != CART_ERR_FAULT && err != CART_ERR_VERSION && err != CART_ERR_NOT_FOUND) return false;
+    lock(m);
+    const int way = m->folder ? m->way : 0;
+    unlock(m);
+    return way != 0 && go_on(m, track, way, false, true);
+}
 
 /* False when the queue of the host is full and some news is left. */
 static bool tell(mod_audio_t *m)
@@ -111,12 +207,16 @@ static void open_track(mod_audio_t *m, uint32_t track, size_t uri_len, decoder_b
         m->at_end = false;
         m->paused = false;
         m->progress_at = now(m) + PROGRESS_US;
+    } else if (pass_over(m, track, err)) {
+        return;
     }
     lock(m);
     if (m->state.track == track && m->state.status == CART_AUDIO_LOADING) { /* still wanted */
         m->state.error = (int32_t)err;
         if (err == CART_OK) {
             m->state.duration_ms = to_ms(m, m->dec.frames);
+            m->seeking = m->state.position_ms != 0u; /* where it was left */
+            if (m->state.position_ms > m->state.duration_ms) m->state.position_ms = m->state.duration_ms;
         }
         enter(m, err == CART_OK ? CART_AUDIO_PLAYING : CART_AUDIO_ERROR);
     }
@@ -152,7 +252,7 @@ static void settle(mod_audio_t *m)
 {
     void *buf = NULL;
     lock(m);
-    if (m->state.status != CART_AUDIO_LOADING && !is_loaded(&m->state)) {
+    if (m->state.status != CART_AUDIO_LOADING && !is_loaded(&m->state) && m->steps == 0) {
         buf = m->buf;
         m->buf = NULL;
     }
@@ -170,7 +270,15 @@ static void settle(mod_audio_t *m)
 static uint32_t play(mod_audio_t *m)
 {
     lock(m);
+    if (m->steps != 0) {
+        const uint32_t from = m->state.track;
+        const int way = m->steps > 0 ? 1 : -1;
+        unlock(m);
+        (void)go_on(m, from, way, true, false);
+        return CART_WORK_NOW;
+    }
     const cart_audio_state_t want = m->state;
+    const bool folder = m->folder;
     const bool seeking = m->seeking;
     m->seeking = false;
     decoder_buf_t *buf = m->buf; /* ours while the track is loaded: only this thread frees it */
@@ -206,6 +314,9 @@ static uint32_t play(mod_audio_t *m)
     const bool ended = m->at_end && m->pending == 0u && queued == 0u;
     const uint32_t position = to_ms(m, m->next - (queued < m->next ? queued : m->next));
     uint32_t wait = CHECK_US;
+    if (err != CART_OK ? pass_over(m, want.track, err) : ended && folder && go_on(m, want.track, 1, false, false)) {
+        return CART_WORK_NOW;
+    }
     lock(m);
     if (m->state.track == want.track && is_loaded(&m->state) && !m->seeking) {
         if (err != CART_OK) {
@@ -249,8 +360,8 @@ uint32_t mod_audio_work(void *ctx)
 
 /* ---- Service ---- */
 
-static cart_err_t start_track(mod_audio_t *m, cart_host_t *host, uint16_t svc_id, const uint8_t *uri,
-                              uint16_t len, uint32_t *out_track)
+/* Comes back locked, with a buffer, if it is CART_OK. */
+static cart_err_t lock_with_buf(mod_audio_t *m, cart_host_t *host, uint16_t svc_id)
 {
     decoder_buf_t *buf = NULL;
     cart_mem_ticket_t ticket = 0u;
@@ -263,15 +374,6 @@ static cart_err_t start_track(mod_audio_t *m, cart_host_t *host, uint16_t svc_id
             }
             m->host = host;
             m->svc_id = svc_id;
-            memcpy(m->uri, uri, len);
-            m->uri_len = len;
-            uint32_t track = m->state.track + 1u;
-            if (track == 0u) track = 1u;
-            m->state = (cart_audio_state_t){.track = track, .volume = m->state.volume};
-            m->seeking = false;
-            enter(m, CART_AUDIO_LOADING);
-            *out_track = track;
-            unlock(m);
             return CART_OK;
         }
         unlock(m);
@@ -290,24 +392,82 @@ static cart_err_t start_track(mod_audio_t *m, cart_host_t *host, uint16_t svc_id
     }
 }
 
+static cart_err_t play_uri(mod_audio_t *m, cart_host_t *host, uint16_t svc_id, const uint8_t *uri, uint16_t len,
+                           bool folder, uint32_t *out_track)
+{
+    const cart_err_t err = lock_with_buf(m, host, svc_id);
+    if (err != CART_OK) return err;
+    memcpy(m->uri, uri, len);
+    m->uri_len = len;
+    m->folder = folder;
+    begin(m, 0, 0u, 0u);
+    *out_track = m->state.track;
+    unlock(m);
+    cart_notify(&m->notify);
+    return CART_OK;
+}
+
+static cart_err_t pause_or_resume(mod_audio_t *m, cart_host_t *host, uint16_t svc_id, cart_audio_status_t to)
+{
+    cart_err_t err = CART_OK;
+    lock(m);
+    const bool again = to == CART_AUDIO_PLAYING && m->uri_len != 0u && can_start(&m->state);
+    if (!again) {
+        if (!is_loaded(&m->state)) err = CART_ERR_NOT_FOUND;
+        else if (m->state.status != to) enter(m, to);
+    }
+    unlock(m);
+    if (again) {
+        err = lock_with_buf(m, host, svc_id);
+        if (err != CART_OK) return err;
+        /* By now the worker may have found the next one. */
+        if (can_start(&m->state)) begin(m, 0, m->state.status == CART_AUDIO_ENDED ? 0u : m->state.position_ms, 0u);
+        unlock(m);
+    }
+    cart_notify(&m->notify);
+    return err;
+}
+
+static cart_err_t step(mod_audio_t *m, cart_host_t *host, uint16_t svc_id, int way)
+{
+    lock(m);
+    const bool known = m->uri_len != 0u && m->dirs.scan;
+    unlock(m);
+    if (!known) return CART_ERR_NOT_FOUND;
+    const cart_err_t err = lock_with_buf(m, host, svc_id);
+    if (err != CART_OK) return err;
+    const int steps = m->steps + way;
+    m->steps = (int8_t)(steps > STEPS ? STEPS : steps < -STEPS ? -STEPS : steps);
+    m->folder = true;
+    unlock(m);
+    cart_notify(&m->notify);
+    return CART_OK;
+}
+
 static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t account, uint16_t op,
                             const uint8_t *req, size_t len, uint8_t *resp, size_t *resp_len)
 {
     mod_audio_t *m = (mod_audio_t *)ctx;
     cart_wr_t w = cart_wr_init(resp, resp && resp_len ? *resp_len : 0u);
     cart_err_t err = CART_OK;
-    if (op == CART_AUDIO_OP_PLAY) {
+    if (op == CART_AUDIO_OP_PLAY || op == CART_AUDIO_OP_PLAY_FOLDER) {
         const uint8_t *uri = NULL;
         uint16_t uri_len = 0u;
         uint32_t track = 0u;
         if (!cart_audio_play_decode(req, len, &uri, &uri_len)) return CART_ERR_INVALID;
         if (w.cap < 4u) return CART_ERR_OVERFLOW; /* before anything starts */
-        err = start_track(m, host, account.svc_id, uri, uri_len, &track);
+        err = play_uri(m, host, account.svc_id, uri, uri_len, op == CART_AUDIO_OP_PLAY_FOLDER, &track);
         if (err != CART_OK) return err;
         cart_wr_u32(&w, track);
         *resp_len = w.len;
-        cart_notify(&m->notify);
         return CART_OK;
+    }
+    if (op == CART_AUDIO_OP_STEP) {
+        int32_t way = 0;
+        if (!cart_audio_step_decode(req, len, &way)) return CART_ERR_INVALID;
+        err = step(m, host, account.svc_id, (int)way);
+        if (err == CART_OK && resp_len) *resp_len = 0u;
+        return err;
     }
 
     cart_rd_t r = cart_rd_init(req, len);
@@ -317,19 +477,18 @@ static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t acc
     if (op == CART_AUDIO_OP_SET_VOLUME ? !cart_audio_volume_decode(req, len, &volume) : !cart_rd_done(&r)) {
         return CART_ERR_INVALID;
     }
+    if (op == CART_AUDIO_OP_PAUSE || op == CART_AUDIO_OP_RESUME) {
+        err = pause_or_resume(m, host, account.svc_id, op == CART_AUDIO_OP_PAUSE ? CART_AUDIO_PAUSED : CART_AUDIO_PLAYING);
+        if (err == CART_OK && resp_len) *resp_len = 0u;
+        return err;
+    }
     lock(m);
     cart_audio_state_t *s = &m->state;
     switch (op) {
-    case CART_AUDIO_OP_PAUSE:
-    case CART_AUDIO_OP_RESUME: {
-        const cart_audio_status_t next = op == CART_AUDIO_OP_PAUSE ? CART_AUDIO_PAUSED : CART_AUDIO_PLAYING;
-        if (!is_loaded(s)) err = CART_ERR_NOT_FOUND;
-        else if (s->status != next) enter(m, next);
-        break;
-    }
     case CART_AUDIO_OP_STOP:
         s->position_ms = s->duration_ms = 0u;
         s->error = 0;
+        m->steps = 0;
         if (s->status != CART_AUDIO_IDLE) enter(m, CART_AUDIO_IDLE);
         break;
     case CART_AUDIO_OP_SEEK:
@@ -383,14 +542,64 @@ void mod_audio_set_volume(mod_audio_t *m, cart_host_t *host, uint8_t volume)
     (void)cart_post_event(host, &ev);
 }
 
-void mod_audio_toggle(mod_audio_t *m)
+void mod_audio_toggle(mod_audio_t *m, cart_host_t *host)
 {
+    uint16_t svc_id = 0u;
+    if (cart_bind_service(host, CART_AUDIO_SERVICE, CART_AUDIO_VERSION, &svc_id) != CART_OK) return;
     lock(m);
-    if (is_loaded(&m->state)) {
-        enter(m, m->state.status == CART_AUDIO_PLAYING ? CART_AUDIO_PAUSED : CART_AUDIO_PLAYING);
+    const bool playing = m->state.status == CART_AUDIO_PLAYING;
+    unlock(m);
+    (void)pause_or_resume(m, host, svc_id, playing ? CART_AUDIO_PAUSED : CART_AUDIO_PLAYING);
+}
+
+void mod_audio_step(mod_audio_t *m, cart_host_t *host, int way)
+{
+    uint16_t svc_id = 0u;
+    if (cart_bind_service(host, CART_AUDIO_SERVICE, CART_AUDIO_VERSION, &svc_id) != CART_OK) return;
+    (void)step(m, host, svc_id, way);
+}
+
+/* What fails to play does not take the place of what did. */
+uint32_t mod_audio_tick(mod_audio_t *m)
+{
+    if (!m->keep.save) return UINT32_MAX;
+    mod_audio_place_t *const p = &m->place;
+    lock(m);
+    const cart_audio_state_t s = m->state;
+    const bool placed = m->uri_len != 0u && (is_loaded(&s) || can_start(&s));
+    const uint32_t at = s.status == CART_AUDIO_ENDED ? 0u : s.position_ms;
+    const uint32_t moved = at > m->kept_ms ? at - m->kept_ms : m->kept_ms - at;
+    const bool new_uri = s.track != m->kept_track;
+    const bool due = placed && (new_uri || moved >= (s.status == CART_AUDIO_PLAYING ? MOD_AUDIO_KEEP_MS : 1u));
+    if (due) {
+        p->position_ms = at;
+        p->duration_ms = s.duration_ms;
+        p->uri_len = m->uri_len;
+        memcpy(p->uri, m->uri, m->uri_len);
     }
     unlock(m);
-    cart_notify(&m->notify);
+    if (due) {
+        m->kept_track = s.track;
+        m->kept_ms = at;
+        m->keep.save(m->keep.ctx, p, new_uri);
+    }
+    if (!placed || s.status != CART_AUDIO_PLAYING) return UINT32_MAX;
+    return due ? MOD_AUDIO_KEEP_MS : MOD_AUDIO_KEEP_MS - moved;
+}
+
+static void recall(mod_audio_t *m)
+{
+    mod_audio_place_t *const p = &m->place;
+    if (!m->keep.load || !m->keep.load(m->keep.ctx, p) || p->uri_len == 0u || p->uri_len > sizeof(p->uri) ||
+        !cart_utf8_valid(p->uri, p->uri_len)) {
+        return;
+    }
+    memcpy(m->uri, p->uri, p->uri_len);
+    m->uri_len = p->uri_len;
+    m->folder = true;
+    m->state.track = m->kept_track = 1u;
+    m->state.position_ms = m->kept_ms = p->position_ms;
+    m->state.duration_ms = p->duration_ms;
 }
 
 cart_service_t mod_audio_service(mod_audio_t *m)
@@ -412,11 +621,14 @@ cart_err_t mod_audio_create(const mod_audio_cfg_t *cfg, mod_audio_t **out)
     memset(m, 0, sizeof(*m));
     m->sys = *cfg->sys;
     m->files = cfg->files;
+    m->dirs = cfg->dirs;
     m->pcm = cfg->pcm;
     m->notify = cfg->notify;
+    m->keep = cfg->keep;
     m->bytes = cfg->bytes != 0u ? cfg->bytes : MOD_AUDIO_BYTES;
     m->queue_ms = cfg->queue_ms != 0u ? cfg->queue_ms : MOD_AUDIO_QUEUE_MS;
     m->state.volume = cfg->volume;
+    recall(m);
     *out = m;
     return CART_OK;
 }
@@ -425,7 +637,10 @@ void mod_audio_destroy(mod_audio_t *m)
 {
     if (!m) return;
     close_track(m);
+    if (is_loaded(&m->state)) m->state.status = CART_AUDIO_PAUSED; /* kept to the millisecond */
+    (void)mod_audio_tick(m);
     m->state.status = CART_AUDIO_IDLE;
+    m->steps = 0;
     settle(m);
     m->sys.free_fn(m->sys.ctx, m);
 }

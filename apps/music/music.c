@@ -1,7 +1,6 @@
-/* Music from the library: folders and tracks in a list, and the next one when a
- * track ends. The player runs on without this application, which picks it up
- * again at the next start, but only this application knows what comes next. A
- * path may come with the start. Without a library service, for instance alone on
+/* Music from the library: folders and tracks in a list. The player goes through
+ * a folder on its own, also without this application, which picks it up again at
+ * the next start. A path may come with the start. Without a library service, for instance alone on
  * a host that has none, it plays that path or "music.wav". */
 #include "cart_audio_v1.h"
 #include "cart_library_v1.h"
@@ -41,9 +40,10 @@ typedef struct {
     cart_err_t         dir_err;
     uint32_t           screen, title, status, time, volume, list; /* nodes, 0 = not on this screen */
     uint32_t           before, play, stop, after, back, forth, softer, louder;
-    int                way;     /* 1, -1: what plays was stepped to, not picked. Past damage it goes on. */
-    uint32_t           skipped;
-    uint32_t           handled; /* track whose end has been dealt with */
+    bool               named;   /* path is what the player has */
+    bool               listed;  /* the list was made for the track that is current */
+    uint32_t           track;   /* path belongs to */
+    uint32_t           at;      /* entry of dir the list opens at */
     cart_audio_state_t now;
     cart_ui_t          ui;
     row_t              row[ROWS];
@@ -106,11 +106,16 @@ static void start_track(state_t *s)
     uint8_t track[4];
     size_t len = sizeof(track);
     s->refused = w.bad ? CART_ERR_INVALID
-                       : cart_svc_call(s->audio, CART_AUDIO_OP_PLAY, w.buf, w.len, track, &len);
+                       : cart_svc_call(s->audio, CART_AUDIO_OP_PLAY_FOLDER, w.buf, w.len, track, &len);
+    if (s->refused == CART_OK) {
+        cart_rd_t r = cart_rd_init(track, len);
+        s->track = cart_rd_u32(&r);
+        s->named = true;
+    }
     s->renamed = true;
 }
 
-/* What was started before this application was left. */
+/* What the player has: from before this application was left, or the next one. */
 static bool recall(state_t *s)
 {
     size_t len = sizeof(s->io);
@@ -122,6 +127,9 @@ static bool recall(state_t *s)
     }
     memcpy(s->path, uri, n);
     s->path[n] = '\0';
+    s->track = s->now.track;
+    s->named = s->renamed = true;
+    s->listed = false;
     return true;
 }
 
@@ -151,51 +159,48 @@ static cart_err_t fetch(state_t *s, uint32_t offset, uint16_t limit, cart_rd_t *
     return CART_OK;
 }
 
-static void browse(state_t *s)
+/* Where a name stands in the folder opened last, 0 if it does not. */
+static uint32_t index_of(state_t *s, const char *name)
+{
+    const size_t len = strlen(name);
+    cart_library_head_t h = {0u, 0u, 0u};
+    while (len != 0u) {
+        const uint32_t first = h.next_offset;
+        cart_rd_t r;
+        cart_library_item_t it;
+        if (fetch(s, first, UINT16_MAX, &r, &h) != CART_OK) break;
+        for (uint16_t i = 0u; i < h.count && cart_library_item_decode(&r, &it); ++i) {
+            if (it.len == len && memcmp(it.name, name, len) == 0) return first + i;
+        }
+        if ((uint32_t)h.flags == CART_LIBRARY_PAGE_END) break;
+    }
+    return 0u;
+}
+
+/* name: what the list opens at, "" = the top */
+static void browse(state_t *s, const char *name)
 {
     cart_library_info_t info = {0u, 0u};
     s->dir_err = open_dir(s, s->dir, strlen(s->dir), &info);
     s->count = s->dir_err == CART_OK ? info.count : 0u;
     s->truncated = (info.flags & (uint32_t)CART_LIBRARY_TRUNCATED) != 0u;
+    s->at = s->count != 0u ? index_of(s, name) : 0u;
 }
 
-/* The track before or after path in its folder, or the first of the folder shown
- * if there is no path yet. Goes to path. False at the end. */
-static bool find_track(state_t *s, int way)
+/* The first of the folder shown, to path. */
+static bool first_track(state_t *s)
 {
-    if (s->library == 0u) return false;
-    const bool any = s->path[0] == '\0';
-    const size_t dir_len = any ? strlen(s->dir) : parent_len(s->path);
-    const char *dir = any ? s->dir : s->path;
-    const char *name = base_name(s->path);
-    const bool elsewhere = dir_len != strlen(s->dir) || memcmp(dir, s->dir, dir_len) != 0;
-    cart_library_info_t info;
-    bool found = false, passed = any, done = elsewhere && open_dir(s, dir, dir_len, &info) != CART_OK;
     cart_library_head_t h = {0u, 0u, 0u};
-    while (!done) {
+    while (s->count != 0u) {
         cart_rd_t r;
+        cart_library_item_t it;
         if (fetch(s, h.next_offset, UINT16_MAX, &r, &h) != CART_OK) break;
-        for (uint16_t i = 0u; i < h.count && !done; ++i) {
-            cart_library_item_t it;
-            if (!cart_library_item_decode(&r, &it)) {
-                done = true;
-                break;
-            }
-            if (it.kind != CART_LIBRARY_FILE) continue;
-            if (strlen(name) == it.len && memcmp(name, it.name, it.len) == 0) {
-                passed = true;
-                done = way < 0;
-            } else if (way < 0 || passed) {
-                found = join(s->other, dir, dir_len, it.name, it.len);
-                done = passed;
-            }
+        for (uint16_t i = 0u; i < h.count && cart_library_item_decode(&r, &it); ++i) {
+            if (it.kind == CART_LIBRARY_FILE) return join(s->path, s->dir, strlen(s->dir), it.name, it.len);
         }
         if ((uint32_t)h.flags == CART_LIBRARY_PAGE_END) break;
     }
-    if (elsewhere) browse(s); /* the service keeps one folder */
-    if (!found || !passed) return false;
-    memcpy(s->path, s->other, sizeof(s->path));
-    return true;
+    return false;
 }
 
 /* ---- What is on the screen ---- */
@@ -217,6 +222,7 @@ static const char *status_text(const state_t *s)
         default:                 return "播放失败";
         }
     default:
+        if (s->named && a->position_ms != 0u) return "上次听到这里";
         if (s->library == 0u || s->compact) return "未播放"; /* the list has a line of its own */
         return s->dir_err != CART_OK ? "读取目录失败" : s->count == 0u ? "这里没有音乐"
                : s->truncated ? "未播放，曲目太多，没有列全" : "未播放";
@@ -276,14 +282,15 @@ static cart_err_t show(state_t *s)
     s->renamed = false;
     cart_text_t t = cart_text(s->line, sizeof(s->line));
     cart_text_add(&t, status_text(s));
-    if (s->skipped != 0u) {
+    if (a->skipped != 0u) {
         cart_text_add(&t, "，跳过 ");
-        cart_text_u32(&t, s->skipped);
+        cart_text_u32(&t, a->skipped);
         cart_text_add(&t, s->compact ? " 个" : " 个损坏的文件");
     }
     cart_ui_text(ui, s->status, CART_UI_PROP_TEXT, s->line);
     /* On one line an explanation needs the room of the numbers. */
-    const bool explains = s->compact && (a->status == CART_AUDIO_IDLE || a->status == CART_AUDIO_ERROR);
+    const bool explains = s->compact && ((a->status == CART_AUDIO_IDLE && a->position_ms == 0u) ||
+                                        a->status == CART_AUDIO_ERROR);
     t = cart_text(s->line, sizeof(s->line));
     if (!explains) {
         cart_text_time(&t, a->position_ms);
@@ -292,7 +299,7 @@ static cart_err_t show(state_t *s)
     }
     cart_ui_text(ui, s->time, CART_UI_PROP_TEXT, s->line);
     t = cart_text(s->line, sizeof(s->line));
-    if (!explains && !(s->compact && s->skipped != 0u)) {
+    if (!explains && !(s->compact && a->skipped != 0u)) {
         cart_text_add(&t, "音量 ");
         cart_text_u32(&t, a->volume);
     }
@@ -359,13 +366,15 @@ static uint32_t centred(cart_ui_t *ui, uint32_t parent, uint32_t style)
     return id;
 }
 
-/* A new list, so that it starts at the top again. */
+/* A new one for every folder. */
 static void add_list(state_t *s)
 {
     cart_ui_t *ui = &s->ui;
     s->list = cart_ui_add(ui, CART_UI_LIST_VIEW, s->compact ? s->lists : s->screen);
     cart_ui_set(ui, s->list, CART_UI_PROP_ITEM_COUNT, s->count);
     cart_ui_set(ui, s->list, CART_UI_PROP_PAGE_SIZE, s->rows);
+    if (s->at != 0u) cart_ui_set(ui, s->list, CART_UI_PROP_ITEM_INDEX, s->at);
+    s->listed = true;
     for (uint32_t i = 0u; i < s->rows; ++i) {
         s->row[i].node = cart_ui_add(ui, CART_UI_ROW_BTN, s->list);
         s->row[i].name[0] = '\0';
@@ -459,16 +468,16 @@ static cart_err_t start(state_t *s, const cart_event_t *ev)
     if (cart_svc_bind(CART_LIBRARY_SERVICE, CART_LIBRARY_VERSION, &s->library) != CART_OK) s->library = 0u;
     if (cart_svc_bind(CART_SETTINGS_SERVICE, CART_SETTINGS_VERSION, &s->settings) != CART_OK) s->settings = 0u;
 
+    s->track = s->now.track;
     if (ev->payload_len != 0u) memcpy(s->path, ev->payload, ev->payload_len); /* zeroed behind it */
     else if (!recall(s) && s->library == 0u) memcpy(s->path, "music.wav", sizeof("music.wav"));
     s->renamed = true;
-    s->handled = s->now.track; /* what ended while nobody was here stays ended */
     if (s->library != 0u) {
         memcpy(s->dir, s->path, parent_len(s->path)); /* zeroed behind it */
-        browse(s);
+        browse(s, base_name(s->path));
         if (s->dir_err != CART_OK && s->dir[0] != '\0') {
             s->dir[0] = '\0';
-            browse(s);
+            browse(s, "");
         }
     }
 
@@ -480,7 +489,8 @@ static cart_err_t start(state_t *s, const cart_event_t *ev)
     s->compact = m.height <= CART_UI_COMPACT_HEIGHT;
     s->rows = s->compact ? SMALL_ROWS : ROWS;
     s->moves = (m.caps & (uint32_t)CART_UI_CAP_VISUAL) != 0u;
-    s->browsing = s->compact && s->library != 0u && s->now.status == CART_AUDIO_IDLE && ev->payload_len == 0u;
+    s->browsing = s->compact && s->library != 0u && s->now.status == CART_AUDIO_IDLE && s->now.position_ms == 0u &&
+                  ev->payload_len == 0u;
     (void)kept_style(s, 0);
     s->screen = cart_ui_add(ui, CART_UI_SCREEN, 0u);
     if (s->compact) build_compact(s);
@@ -492,33 +502,34 @@ static cart_err_t start(state_t *s, const cart_event_t *ev)
 
 /* ---- What the person does ---- */
 
-static void show_dir(state_t *s)
+static void show_dir(state_t *s, const char *name)
 {
-    browse(s);
+    browse(s, name);
     cart_ui_remove(&s->ui, s->list);
     add_list(s);
 }
 
-static void step(state_t *s, int way)
-{
-    if (!find_track(s, way)) return;
-    s->way = way;
-    start_track(s);
-}
-
-static void step_by_hand(state_t *s, int way)
-{
-    s->skipped = 0u;
-    step(s, way);
-}
-
-/* Picked by hand: whatever is wrong with it is said, not passed over. */
+/* The player itself goes past damage, but says what is wrong with one picked here. */
 static void play_it(state_t *s)
 {
-    s->way = 0;
-    s->skipped = 0u;
     s->browsing = false;
     start_track(s);
+    s->listed = true; /* it was picked from there */
+}
+
+static void play_any(state_t *s)
+{
+    if (s->path[0] == '\0' && !first_track(s)) memcpy(s->path, "music.wav", sizeof("music.wav"));
+    play_it(s);
+}
+
+static void step(state_t *s, int32_t way)
+{
+    uint8_t req[4];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_wr_i32(&w, way);
+    if (!s->named) play_any(s);
+    else s->refused = cart_svc_call(s->audio, CART_AUDIO_OP_STEP, req, w.len, NULL, NULL);
 }
 
 /* The player may have moved on since the last event, so what it answers to a
@@ -535,9 +546,10 @@ static void toggle(state_t *s)
         command(s, CART_AUDIO_OP_PAUSE, NULL);
     } else if (s->now.status == CART_AUDIO_PAUSED) {
         command(s, CART_AUDIO_OP_RESUME, NULL);
+    } else if (s->named && s->now.status != CART_AUDIO_ERROR) { /* from where it was left */
+        s->refused = cart_svc_call(s->audio, CART_AUDIO_OP_RESUME, NULL, 0u, NULL, NULL);
     } else {
-        if (s->path[0] == '\0' && !find_track(s, 1)) memcpy(s->path, "music.wav", sizeof("music.wav"));
-        play_it(s);
+        play_any(s);
     }
 }
 
@@ -568,7 +580,7 @@ static void picked(state_t *s, const row_t *r)
         s->refused = CART_ERR_OVERFLOW;
     } else if (r->is_dir) {
         memcpy(s->dir, s->other, sizeof(s->dir));
-        show_dir(s);
+        show_dir(s, "");
     } else {
         memcpy(s->path, s->other, sizeof(s->path));
         play_it(s);
@@ -590,17 +602,23 @@ static void go_back(state_t *s)
 {
     if (s->compact && !s->browsing) {
         s->browsing = true;
+        /* To what plays now, if that has changed since the list was made. */
+        if (s->listed || s->library == 0u) return;
+        memset(s->dir, 0, sizeof(s->dir));
+        memcpy(s->dir, s->path, parent_len(s->path));
+        show_dir(s, base_name(s->path));
         return;
     }
+    memcpy(s->other, base_name(s->dir), strlen(base_name(s->dir)) + 1u);
     s->dir[parent_len(s->dir)] = '\0';
-    show_dir(s);
+    show_dir(s, s->other); /* at the folder just left */
 }
 
 static void pressed(state_t *s, uint32_t node)
 {
     if (node == s->play) toggle(s);
     else if (node == s->stop) command(s, CART_AUDIO_OP_STOP, NULL);
-    else if (node == s->before || node == s->after) step_by_hand(s, node == s->before ? -1 : 1);
+    else if (node == s->before || node == s->after) step(s, node == s->before ? -1 : 1);
     else if (node == s->back || node == s->forth) seek(s, node == s->forth);
     else if (node == s->softer || node == s->louder) set_volume(s, node == s->louder);
     else if (s->compact && node == s->key[KEYS - 1u]) last_key(s);
@@ -612,18 +630,6 @@ static void pressed(state_t *s, uint32_t node)
     }
 }
 
-/* A track ended, or could not be played. */
-static void follow(state_t *s)
-{
-    const cart_audio_state_t *a = &s->now;
-    const bool broken = a->status == CART_AUDIO_ERROR && s->way != 0 &&
-                        (a->error == CART_ERR_FAULT || a->error == CART_ERR_VERSION || a->error == CART_ERR_NOT_FOUND);
-    if (a->track == s->handled || (a->status != CART_AUDIO_ENDED && !broken)) return;
-    s->handled = a->track;
-    s->skipped = broken ? s->skipped + 1u : 0u;
-    step(s, broken ? s->way : 1);
-}
-
 /* False if nothing can have changed. */
 static bool handled(state_t *s, const cart_event_t *ev)
 {
@@ -631,7 +637,7 @@ static bool handled(state_t *s, const cart_event_t *ev)
     cart_audio_event_kind_t kind;
     cart_audio_state_t told;
     if (cart_audio_event_decode(ev, s->audio, &kind, &told)) { /* now may be newer than the event */
-        follow(s);
+        if (s->now.track != s->track) (void)recall(s);
     } else if (ev->type == CART_EV_KEY && ev->arg0 == CART_KEY_BACK) {
         go_back(s);
     } else if (ev->type == CART_EV_KEY && ev->arg0 == CART_KEY_MENU) {
@@ -642,7 +648,7 @@ static bool handled(state_t *s, const cart_event_t *ev)
                (ev->arg0 == CART_KEY_LEFT || ev->arg0 == CART_KEY_RIGHT)) {
         seek(s, ev->arg0 == CART_KEY_RIGHT);
     } else if (ev->type == CART_EV_KEY && (ev->arg0 == CART_KEY_PREV || ev->arg0 == CART_KEY_NEXT)) {
-        step_by_hand(s, ev->arg0 == CART_KEY_PREV ? -1 : 1);
+        step(s, ev->arg0 == CART_KEY_PREV ? -1 : 1);
     } else if (cart_ui_event_decode(ev, s->ui.svc_id, &e) && e.kind == CART_UI_EV_CLICK) {
         pressed(s, e.node_id);
     } else {

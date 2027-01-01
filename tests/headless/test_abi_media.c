@@ -52,9 +52,9 @@ static void test_audio(void)
     golden_poke(volume, sizeof(volume), 3u, 1u, volume_ok);
 
     static const uint8_t state[] = {
-        2, 0, 0, 0, 0xE8, 3, 0, 0, 0, 0, 1, 0, 0xF9, 0xFF, 0xFF, 0xFF, 5, 30, 0, 0
+        2, 0, 0, 0, 0xE8, 3, 0, 0, 0, 0, 1, 0, 0xF9, 0xFF, 0xFF, 0xFF, 5, 30, 1, 2
     };
-    const cart_audio_state_t s = {2u, 1000u, 65536u, CART_ERR_IO, CART_AUDIO_ERROR, 30u};
+    const cart_audio_state_t s = {2u, 1000u, 65536u, CART_ERR_IO, CART_AUDIO_ERROR, 30u, 0x0201u};
     w = fresh();
     cart_audio_state_encode(&w, &s);
     GOLDEN_ENCODED(w, state);
@@ -63,7 +63,6 @@ static void test_audio(void)
     golden_poke(state, sizeof(state), 12u, 1u, state_ok);  /* positive error in ERROR */
     golden_poke(state, sizeof(state), 16u, 6u, state_ok);  /* unknown status */
     golden_poke(state, sizeof(state), 17u, 101u, state_ok);
-    golden_poke(state, sizeof(state), 18u, 1u, state_ok);
 
     cart_event_t ev = cart_audio_event_encode(CART_AUDIO_EV_PROGRESS, &s, 4u);
     cart_audio_event_kind_t kind;

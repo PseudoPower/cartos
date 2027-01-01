@@ -83,13 +83,27 @@ see 0:06
 key 4
 wait 1000
 see 0:30
-key 6
+# The next one comes by itself also while another application is in front.
+key right
+key right
+key home
+wait 10500
+app launcher
+audio playing
+key 5
+app music
+see 11 归途
+see 正在播放
 # The last one: nothing follows.
 wait 8000
 audio ended
 see 播放结束
-# By hand a broken file says so.
+# The list opens where the music is, also on its second page.
 key 3
+focus 11 归途
+see 当前
+# By hand a broken file says so.
+key up
 key up
 key up
 key up
@@ -119,7 +133,8 @@ audio playing
 wait 7000
 audio playing
 key back
-focus 灯火
+focus 雨
+see 当前
 key 3
 focus 夜曲
 app music

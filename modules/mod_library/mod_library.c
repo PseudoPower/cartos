@@ -1,5 +1,7 @@
 #include "mod_library.h"
 
+#include "cart_music_name.h"
+
 #include <string.h>
 
 struct mod_library {
@@ -21,55 +23,16 @@ static uint16_t *slot(const mod_library_t *l, uint32_t i)
     return (uint16_t *)(void *)l->block + l->bytes / 2u - 1u - i;
 }
 
-static uint8_t lower(uint8_t c) { return c >= 'A' && c <= 'Z' ? (uint8_t)(c + ('a' - 'A')) : c; }
-static bool digit(uint8_t c) { return c >= '0' && c <= '9'; }
-
-/* "2 b" before "10 a", without regard to case. */
-static int compare(const uint8_t *a, const uint8_t *b)
-{
-    const uint8_t *const a0 = a, *const b0 = b;
-    for (;;) {
-        if (digit(*a) && digit(*b)) {
-            while (*a == '0') ++a;
-            while (*b == '0') ++b;
-            size_t n = 0u, m = 0u;
-            while (digit(a[n])) ++n;
-            while (digit(b[m])) ++m;
-            const int d = n != m ? (n < m ? -1 : 1) : memcmp(a, b, n);
-            if (d != 0) return d;
-            a += n;
-            b += m;
-            continue;
-        }
-        const uint8_t x = lower(*a), y = lower(*b);
-        if (x != y) return x < y ? -1 : 1;
-        if (x == 0u) return strcmp((const char *)a0, (const char *)b0);
-        ++a;
-        ++b;
-    }
-}
-
 static bool before(const uint8_t *a, const uint8_t *b)
 {
-    return a[0] != b[0] ? a[0] < b[0] : compare(a + 2, b + 2) < 0;
-}
-
-static bool is_music(const char *name, size_t len)
-{
-    if (len <= 4u) return false;
-    char end[5] = {0};
-    for (size_t i = 0u; i < 4u; ++i) end[i] = (char)lower((uint8_t)name[len - 4u + i]);
-    return strcmp(end, ".mp3") == 0 || strcmp(end, ".wav") == 0;
+    return a[0] != b[0] ? a[0] < b[0] : cart_music_compare(a + 2, b + 2) < 0;
 }
 
 static bool add(void *to, const char *name, bool is_dir)
 {
     mod_library_t *l = (mod_library_t *)to;
     const size_t len = strlen(name);
-    if (len == 0u || len > CART_LIBRARY_NAME_MAX || name[0] == '.' || (!is_dir && !is_music(name, len)) ||
-        !cart_utf8_valid((const uint8_t *)name, len)) {
-        return true;
-    }
+    if (!cart_music_name_ok(name, len) || (!is_dir && !cart_is_music(name, len))) return true;
     if (l->used + len + 3u + (l->count + 1u) * 2u > l->bytes) {
         l->truncated = true;
         return false;

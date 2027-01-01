@@ -117,7 +117,7 @@ typedef enum {
     CART_UI_PROP_BLOB       = 6,  /* CART_TYPE_BLOB handle of an encoded image, 0 clears */
     CART_UI_PROP_ITEM_COUNT = 7,  /* list: logical number of items */
     CART_UI_PROP_PAGE_SIZE  = 8,  /* list: items asked for at a time, 1..64 */
-    CART_UI_PROP_ITEM_INDEX = 9,  /* child of a list: the item it shows */
+    CART_UI_PROP_ITEM_INDEX = 9,  /* child of a list: the item it shows; list: the one it opens at */
     CART_UI_PROP_VISIBLE    = 10, /* 0/1, default 1 */
     CART_UI_PROP_ENABLED    = 11, /* 0/1, default 1 */
     CART_UI_PROP_GAP        = 12, /* logical pixels between children, up to 255 */
@@ -214,7 +214,7 @@ static inline bool cart_ui_node_value_ok(uint32_t kind, uint32_t parent_kind,
     if (prop == CART_UI_PROP_VALUE && (kind == CART_UI_SWITCH_ROW || kind == CART_UI_VISUAL)) return value <= 1u;
     if (prop == CART_UI_PROP_STYLE && kind == CART_UI_LIST_VIEW) return value <= 1u;
     if (prop == CART_UI_PROP_KEY) return parent_kind == CART_UI_KEY_BAR;
-    if (prop == CART_UI_PROP_ITEM_INDEX) return parent_kind == CART_UI_LIST_VIEW;
+    if (prop == CART_UI_PROP_ITEM_INDEX) return kind == CART_UI_LIST_VIEW || parent_kind == CART_UI_LIST_VIEW;
     return true;
 }
 

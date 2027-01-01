@@ -42,10 +42,12 @@ cart_pcm_api_t adv_audio_pcm(void);
 cart_listen_t  adv_audio_listen(void); /* to what adv_audio_pcm() plays */
 uint32_t       adv_audio_gaps(void); /* times the queue ran dry while something played */
 
-/* ---- A few numbers that survive without power. Main task only. ---- */
+/* ---- What survives without power. Main task only. ---- */
 void adv_store_init(void);
 bool adv_store_load(uint32_t id, uint32_t *out); /* false if it was never saved */
 void adv_store_save(uint32_t id, uint32_t value);
+bool adv_store_load_bytes(const char *name, void *out, size_t *len); /* in: room, out: what it takes */
+void adv_store_save_bytes(const char *name, const void *data, size_t len);
 
 /* ---- microSD on SPI2. NOT_FAT: the card answers, but cannot be mounted. ---- */
 typedef enum { ADV_SD_READY, ADV_SD_NO_CARD, ADV_SD_NOT_FAT } adv_sd_t;

@@ -40,6 +40,9 @@
 #define CARD_EVERY    1000
 #define ICON_SIDE     (CART_ICON_SIDE / 2u)
 #define CARTS         16u /* from the card, at most; each takes 2.5 KiB */
+/* In the store, next to CART_SETTING_*. */
+#define STORE_POSITION 100u
+#define STORE_DURATION 101u
 #define CART_NAME     96u /* of a file, with its NUL */
 /* For one application from the card. Some 150 KiB are free while music plays. */
 #define CART_RAM      KIB(48)
@@ -117,6 +120,30 @@ static void save_setting(void *ctx, uint32_t id, uint32_t value)
     adv_store_save(id, value);
 }
 
+static bool load_place(void *ctx, mod_audio_place_t *out)
+{
+    (void)ctx;
+    size_t len = sizeof(out->uri);
+    if (!adv_store_load_bytes("uri", out->uri, &len)) return false;
+    out->uri_len = (uint16_t)len;
+    out->position_ms = out->duration_ms = 0u;
+    (void)adv_store_load(STORE_POSITION, &out->position_ms);
+    (void)adv_store_load(STORE_DURATION, &out->duration_ms);
+    return true;
+}
+
+static void save_place(void *ctx, const mod_audio_place_t *p, bool new_uri)
+{
+    (void)ctx;
+    if (new_uri) {
+        /* Whenever the power goes, a position never belongs to another file. */
+        adv_store_save(STORE_POSITION, 0u);
+        adv_store_save_bytes("uri", p->uri, p->uri_len);
+        adv_store_save(STORE_DURATION, p->duration_ms);
+    }
+    if (!new_uri || p->position_ms != 0u) adv_store_save(STORE_POSITION, p->position_ms);
+}
+
 /* The others are looked up when they matter. */
 static void apply_setting(void *ctx, uint32_t id, uint32_t value)
 {
@@ -134,7 +161,9 @@ static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audi
     };
     must(cart_ui_lvgl_create(&ui, &d.ui), "interface");
     const mod_audio_cfg_t audio = {
-        .sys = audio_sys, .files = cart_esp32_files_interface(&d.files), .pcm = adv_audio_pcm(),
+        .sys = audio_sys, .files = cart_esp32_files_interface(&d.files),
+        .dirs = cart_esp32_dirs_interface(&d.files), .pcm = adv_audio_pcm(),
+        .keep = {.load = load_place, .save = save_place},
         .notify = {cart_esp32_worker_notify, &d.worker}, .volume = 50u, .bytes = AUDIO_BYTES, .queue_ms = 100u
     };
     must(mod_audio_create(&audio, &d.audio), "audio");
@@ -291,10 +320,8 @@ static bool act_in_the_dark(uint32_t key)
     if (key == KEY_SOFT + 2u) means = CART_KEY_MENU;
     if (key == KEY_SOFT + 3u) means = CART_KEY_NEXT;
     if (means != CART_KEY_PREV && means != CART_KEY_MENU && means != CART_KEY_NEXT) return false;
-    /* Only Music knows what comes next. */
-    if (strcmp(in_front(), PLAYER) == 0) post_key(means);
-    else if (means == CART_KEY_MENU) mod_audio_toggle(d.audio);
-    else return false;
+    if (means == CART_KEY_MENU) mod_audio_toggle(d.audio, d.host);
+    else mod_audio_step(d.audio, d.host, means == CART_KEY_NEXT ? 1 : -1);
     return true;
 }
 
@@ -472,6 +499,8 @@ static uint32_t step(void)
     if (timer < wait) wait = timer;
     const uint32_t settings = mod_settings_tick(d.settings);
     if (settings < wait) wait = settings;
+    const uint32_t place = mod_audio_tick(d.audio);
+    if (place < wait) wait = place;
     return more ? 0u : wait;
 }
 
