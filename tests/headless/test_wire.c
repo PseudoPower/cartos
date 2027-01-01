@@ -63,11 +63,27 @@ int main(void)
     cart_wr_t w = cart_wr_init(buf, sizeof(buf));
     cart_wr_str(&w, "abcd", 4u); /* no room for NUL */
     assert(w.bad && w.len == 0u);
+    w = cart_wr_init(buf, sizeof(buf));
+    cart_wr_str(&w, "\xFF", 4u); /* invalid UTF-8 */
+    assert(w.bad && w.len == 0u);
     w = cart_wr_init(NULL, 0u);
     assert(!w.bad);
     cart_rd_t r = cart_rd_init(NULL, 0u);
     assert(cart_rd_done(&r));
     r = cart_rd_init(NULL, 4u);
     assert(cart_rd_u32(&r) == 0u && !cart_rd_done(&r));
+
+    static const uint8_t bad_utf8_field[4] = {0xFFu, 0u, 0u, 0u};
+    r = cart_rd_init(bad_utf8_field, sizeof(bad_utf8_field));
+    char tmp_s[4] = {0};
+    cart_rd_str(&r, tmp_s, sizeof(tmp_s));
+    assert(r.bad && !cart_rd_done(&r));
+
+    r = cart_rd_init(golden, sizeof(golden));
+    cart_rd_bytes(&r, NULL, 2u);
+    assert(r.bad);
+    r = cart_rd_init(golden, sizeof(golden));
+    cart_rd_str(&r, NULL, 4u);
+    assert(r.bad);
     return 0;
 }

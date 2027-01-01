@@ -52,6 +52,26 @@ const cart_profile_t cart_profile_desktop = {
     LIST(desktop_services)
 };
 
+static bool profile_ok(const cart_profile_t *p)
+{
+    if (!p || !p->name || p->name[0] == '\0' || p->count > CART_PROFILE_MAX_SERVICES ||
+        (p->count != 0u && !p->services)) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < p->count; ++i) {
+        const cart_profile_service_t *s = &p->services[i];
+        const char *end = s->name ? (const char *)memchr(s->name, 0, CART_SVC_NAME_MAX) : NULL;
+        if (!end || end == s->name || s->version == 0u) return false;
+        for (uint32_t j = 0u; j < i; ++j) {
+            if (p->services[j].version == s->version &&
+                strcmp(p->services[j].name, s->name) == 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 /* Returns profile->count when the profile does not list it. */
 static uint32_t find_service(const cart_profile_t *p, const cart_service_t *impl)
 {
@@ -69,8 +89,7 @@ cart_err_t cart_profile_assemble(cart_host_t *host, const cart_profile_t *profil
                                  uint32_t *out_missing)
 {
     if (out_missing) *out_missing = 0u;
-    if (!host || !profile || profile->count > CART_PROFILE_MAX_SERVICES ||
-        (impl_count != 0u && (!impls || !storage))) {
+    if (!host || !profile_ok(profile) || (impl_count != 0u && (!impls || !storage))) {
         return CART_ERR_INVALID;
     }
     if (impl_count > storage_cap) return CART_ERR_OVERFLOW;

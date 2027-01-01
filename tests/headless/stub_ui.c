@@ -57,16 +57,23 @@ static cart_err_t set_prop(cart_host_t *host, stub_ui_tree_t *t, const cart_ui_c
     if (i == t->count) return CART_ERR_NOT_FOUND;
     stub_ui_node_t *n = &t->node[i];
     if (!cart_ui_prop_allowed(n->kind, c->prop)) return CART_ERR_INVALID;
-    if (c->text) {
+    if (cart_ui_prop_is_text(c->prop)) {
         if (c->prop != CART_UI_PROP_TEXT) return CART_OK;
         const size_t len = c->text_len < STUB_UI_TEXT ? c->text_len : STUB_UI_TEXT - 1u;
         memcpy(n->text, c->text, len);
         n->text[len] = '\0';
         return CART_OK;
     }
-    if (c->prop == CART_UI_PROP_BLOB && c->value != CART_HANDLE_INVALID &&
-        !cart_handle_get(host, c->value, CART_TYPE_BLOB)) {
-        return CART_ERR_NOT_FOUND;
+    uint32_t parent_kind = 0u;
+    if (n->parent != 0u) {
+        const uint32_t p = find(t, n->parent);
+        if (p < t->count) parent_kind = t->node[p].kind;
+    }
+    if (!cart_ui_node_value_ok(n->kind, parent_kind, c->prop, c->value)) return CART_ERR_INVALID;
+    if (c->prop == CART_UI_PROP_BLOB && c->value != CART_HANDLE_INVALID) {
+        if (!cart_handle_get(host, c->value, CART_TYPE_BLOB)) return CART_ERR_NOT_FOUND;
+        n->surface = NULL;
+        n->value[CART_UI_PROP_SURFACE] = CART_HANDLE_INVALID;
     }
     if (c->prop == CART_UI_PROP_SURFACE) {
         const cart_surface_desc_t *s = NULL;
@@ -74,6 +81,7 @@ static cart_err_t set_prop(cart_host_t *host, stub_ui_tree_t *t, const cart_ui_c
             s = (const cart_surface_desc_t *)cart_handle_get(host, c->value, CART_TYPE_SURFACE);
             if (!s) return CART_ERR_NOT_FOUND;
             if (!cart_surface_valid(s)) return CART_ERR_INVALID;
+            n->value[CART_UI_PROP_BLOB] = CART_HANDLE_INVALID;
         }
         n->surface = s;
     }
@@ -159,6 +167,32 @@ static cart_err_t apply(stub_ui_t *ui, cart_host_t *host, const uint8_t *req, si
     return CART_OK;
 }
 
+static cart_err_t node_size(const stub_ui_t *ui, uint32_t node_id,
+                            uint16_t *out_w, uint16_t *out_h)
+{
+    const uint32_t i = find(&ui->tree, node_id);
+    if (i == ui->tree.count) return CART_ERR_NOT_FOUND;
+    const stub_ui_node_t *n = &ui->tree.node[i];
+    *out_w = ui->metrics.width;
+    if (n->kind == CART_UI_TOP_BAR) {
+        *out_h = STUB_UI_TOP_BAR_HEIGHT < ui->metrics.height
+                     ? (uint16_t)STUB_UI_TOP_BAR_HEIGHT : ui->metrics.height;
+        return CART_OK;
+    }
+    *out_h = ui->metrics.height;
+    if (n->kind != CART_UI_SCREEN) {
+        for (uint32_t j = 0u; j < ui->tree.count; ++j) {
+            if (ui->tree.node[j].kind == CART_UI_TOP_BAR &&
+                ui->tree.node[j].value[CART_UI_PROP_VISIBLE] != 0u &&
+                ui->metrics.height > STUB_UI_TOP_BAR_HEIGHT) {
+                *out_h = (uint16_t)(ui->metrics.height - STUB_UI_TOP_BAR_HEIGHT);
+                break;
+            }
+        }
+    }
+    return CART_OK;
+}
+
 static cart_err_t ui_call(void *ctx, cart_host_t *host, cart_mem_account_t account, uint16_t op,
                           const uint8_t *req, size_t req_len, uint8_t *resp, size_t *resp_io_len)
 {
@@ -167,6 +201,20 @@ static cart_err_t ui_call(void *ctx, cart_host_t *host, cart_mem_account_t accou
     if (op == CART_UI_OP_APPLY_BATCH) {
         if (resp_io_len) *resp_io_len = 0u;
         return apply(ui, host, req, req_len);
+    }
+    if (op == CART_UI_OP_GET_SIZE) {
+        uint32_t node_id = 0u;
+        if (!resp || !resp_io_len || !cart_ui_size_req_decode(req, req_len, &node_id)) {
+            return CART_ERR_INVALID;
+        }
+        uint16_t sw = 0u, sh = 0u;
+        const cart_err_t serr = node_size(ui, node_id, &sw, &sh);
+        if (serr != CART_OK) return serr;
+        cart_wr_t w = cart_wr_init(resp, *resp_io_len);
+        cart_ui_size_encode(&w, sw, sh);
+        if (w.bad) return CART_ERR_OVERFLOW;
+        *resp_io_len = w.len;
+        return CART_OK;
     }
     if (op != CART_UI_OP_GET_METRICS || req_len != 0u || !resp || !resp_io_len) return CART_ERR_INVALID;
     cart_wr_t w = cart_wr_init(resp, *resp_io_len);

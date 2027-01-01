@@ -107,7 +107,7 @@ static inline bool cart_audio_state_decode(const uint8_t *buf, size_t len, cart_
     out->volume = cart_rd_u8(&r);
     cart_rd_zero(&r, 2u);
     return cart_rd_done(&r) && out->status <= CART_AUDIO_ERROR && out->volume <= 100u &&
-           (out->error != 0) == (out->status == CART_AUDIO_ERROR);
+           (out->status == CART_AUDIO_ERROR ? out->error < 0 : out->error == 0);
 }
 
 static inline cart_event_t cart_audio_event_encode(cart_audio_event_kind_t kind,

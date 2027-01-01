@@ -79,7 +79,10 @@ def text(value, where, limit, pattern=None):
     if any(b < 0x20 or b == 0x7F for b in raw):
         raise ManifestError(f"{where}: control characters are not allowed")
     if pattern and not re.fullmatch(pattern, value):
-        raise ManifestError(f"{where}: {value!r} may use only letters, digits, '.', '_' and '-'")
+        raise ManifestError(
+            f"{where}: {value!r} may use only letters, digits, '.', '_' and '-', "
+            "starting with a letter or digit"
+        )
     return value
 
 
@@ -89,7 +92,7 @@ def dependencies(root, key):
         raise ManifestError(f"{key}: {len(deps)} services, at most {MAX_DEPS}")
     out = []
     for name in deps:
-        text(name, f"{key}: service name", SVC_NAME_MAX, r"[A-Za-z0-9._-]+")
+        text(name, f"{key}: service name", SVC_NAME_MAX, r"[A-Za-z0-9][A-Za-z0-9._-]*")
         out.append((name, integer(deps, name, f"{key}.", 1, U16)))
     return out
 
@@ -107,7 +110,7 @@ def parse(source, arch, image_bytes):
         raise ManifestError(f"unknown field {unknown[0]!r}")
 
     m = {
-        "id": text(root.get("id"), "id", APP_ID_MAX, r"[A-Za-z0-9._-]+"),
+        "id": text(root.get("id"), "id", APP_ID_MAX, r"[A-Za-z0-9][A-Za-z0-9._-]*"),
         "name": text(root.get("name"), "name", APP_NAME_MAX),
     }
     if "version" in root:
@@ -186,8 +189,8 @@ def main(argv=None):
     ap.add_argument("--image-bytes", type=int, default=0,
                     help="RAM taken by copied code and constants, 0 when run in place")
     args = ap.parse_args(argv)
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.symbol):
-        ap.error("--symbol must be a C identifier")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", args.symbol):
+        ap.error("--symbol must be a C identifier starting with a letter")
     if not 0 <= args.image_bytes <= U32:
         ap.error(f"--image-bytes must be within 0..{U32}")
     if args.arch == "native" and args.image_bytes != 0:

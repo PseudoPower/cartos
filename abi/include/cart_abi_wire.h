@@ -79,7 +79,32 @@ static inline void cart_wr_zero(cart_wr_t *w, size_t n)
     if (p) memset(p, 0, n);
 }
 
-/* Fixed field: text, NUL, zero tail. Text that leaves no room for NUL fails. */
+/* Strict UTF-8 without NUL: no overlong forms, surrogates or cut sequences, so
+ * a consumer that steps by lead byte cannot run past the end. */
+static inline bool cart_utf8_valid(const uint8_t *s, size_t n)
+{
+    size_t i = 0u;
+    while (i < n) {
+        const uint32_t c = s[i++];
+        if (c == 0u) return false;
+        if (c < 0x80u) continue;
+        const uint32_t more = c >= 0xF0u ? 3u : c >= 0xE0u ? 2u : 1u;
+        if (c < 0xC2u || c > 0xF4u || more > n - i) return false;
+        uint32_t cp = c & (0x3Fu >> more);
+        for (uint32_t k = 0u; k < more; ++k) {
+            const uint32_t t = s[i++];
+            if ((t & 0xC0u) != 0x80u) return false;
+            cp = (cp << 6u) | (t & 0x3Fu);
+        }
+        if ((more == 2u && cp < 0x800u) || (more == 3u && (cp < 0x10000u || cp > 0x10FFFFu)) ||
+            (cp >= 0xD800u && cp <= 0xDFFFu)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Fixed field: UTF-8 text, NUL, zero tail. Invalid UTF-8 or no room for NUL fails. */
 static inline void cart_wr_str(cart_wr_t *w, const char *s, size_t field)
 {
     const char *end = s ? (const char *)memchr(s, 0, field) : NULL;
@@ -88,6 +113,10 @@ static inline void cart_wr_str(cart_wr_t *w, const char *s, size_t field)
         return;
     }
     const size_t n = (size_t)(end - s);
+    if (!cart_utf8_valid((const uint8_t *)s, n)) {
+        w->bad = true;
+        return;
+    }
     cart_wr_bytes(w, s, n);
     cart_wr_zero(w, field - n);
 }
@@ -140,6 +169,10 @@ static inline int32_t cart_rd_i32(cart_rd_t *r)
 static inline void cart_rd_bytes(cart_rd_t *r, void *dst, size_t n)
 {
     if (n == 0u) return;
+    if (!dst) {
+        r->bad = true;
+        return;
+    }
     const uint8_t *p = cart_rd_take(r, n);
     if (p) memcpy(dst, p, n);
 }
@@ -154,13 +187,17 @@ static inline void cart_rd_zero(cart_rd_t *r, size_t n)
     }
 }
 
-/* Counterpart of cart_wr_str: requires a NUL and a zero tail. */
+/* Counterpart of cart_wr_str: requires valid UTF-8, a NUL, and a zero tail. */
 static inline void cart_rd_str(cart_rd_t *r, char *dst, size_t field)
 {
+    if (!dst) {
+        r->bad = true;
+        return;
+    }
     const uint8_t *p = cart_rd_take(r, field);
     if (!p) return;
     const uint8_t *end = (const uint8_t *)memchr(p, 0, field);
-    if (!end) {
+    if (!end || !cart_utf8_valid(p, (size_t)(end - p))) {
         r->bad = true;
         return;
     }
@@ -171,31 +208,6 @@ static inline void cart_rd_str(cart_rd_t *r, char *dst, size_t field)
         }
     }
     memcpy(dst, p, field);
-}
-
-/* Strict UTF-8 without NUL: no overlong forms, surrogates or cut sequences, so
- * a consumer that steps by lead byte cannot run past the end. */
-static inline bool cart_utf8_valid(const uint8_t *s, size_t n)
-{
-    size_t i = 0u;
-    while (i < n) {
-        const uint32_t c = s[i++];
-        if (c == 0u) return false;
-        if (c < 0x80u) continue;
-        const uint32_t more = c >= 0xF0u ? 3u : c >= 0xE0u ? 2u : 1u;
-        if (c < 0xC2u || c > 0xF4u || more > n - i) return false;
-        uint32_t cp = c & (0x3Fu >> more);
-        for (uint32_t k = 0u; k < more; ++k) {
-            const uint32_t t = s[i++];
-            if ((t & 0xC0u) != 0x80u) return false;
-            cp = (cp << 6u) | (t & 0x3Fu);
-        }
-        if ((more == 2u && cp < 0x800u) || (more == 3u && (cp < 0x10000u || cp > 0x10FFFFu)) ||
-            (cp >= 0xD800u && cp <= 0xDFFFu)) {
-            return false;
-        }
-    }
-    return true;
 }
 
 static inline bool cart_rd_done(const cart_rd_t *r) { return !r->bad && r->pos == r->len; }

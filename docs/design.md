@@ -585,6 +585,7 @@ Phase 0 的账户先限制字节数。句柄、异步槽和页面数量仍有独
 - **同步操作（`call_sync`）**：
   - `UI_OP_APPLY_BATCH`：单次调用提交一串紧凑指令：`CREATE(node_id, kind, parent_id)`、`SET_PROP(node_id, prop_id, val)`、`REMOVE(node_id)`、`MOVE(...)`、`COMMIT(refresh_hint)`。
   - `UI_OP_GET_METRICS`：查询逻辑画布宽高、DPI、显示能力标志（单色/灰阶/彩色、触控/实体键、前光、震动马达）。
+  - `UI_OP_GET_SIZE`：查询已提交节点的布局后逻辑像素宽高（供 `Canvas` 等按实际可用绘制区向渲染引擎请求页面）。
 - **首批最小原语集（12 个基础控件与虚拟化列表）**：
   - 容器与结构：`Screen`、`TopBar`、`Column`、`Row`、`BottomSheet`、`ModalCard`
   - 交互与展示：`Text`、`RowBtn`、`SwitchRow`、`PillGroup`、`Image(blob_or_surface_handle)`、`Canvas(surface_handle)`

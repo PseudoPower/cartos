@@ -1,10 +1,12 @@
 #include "cart_registry.h"
+#include "cart_abi_wire.h"
 
 #include <string.h>
 
 static bool text_fits(const char *s, size_t field)
 {
-    return s && s[0] != '\0' && memchr(s, 0, field) != NULL;
+    const char *end = s ? (const char *)memchr(s, 0, field) : NULL;
+    return end && end != s && cart_utf8_valid((const uint8_t *)s, (size_t)(end - s));
 }
 
 const cart_static_app_t *cart_registry_find(const cart_registry_t *reg, const char *id)

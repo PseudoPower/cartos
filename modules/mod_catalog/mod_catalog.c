@@ -66,12 +66,13 @@ static cart_err_t catalog_call(void *ctx, cart_host_t *host, cart_mem_account_t 
                                uint8_t *resp, size_t *resp_io_len)
 {
     (void)account;
+    const cart_registry_t *reg = (const cart_registry_t *)ctx;
     cart_catalog_req_t q;
-    if (op != CART_CATALOG_OP_LIST || !resp || !resp_io_len ||
-        !cart_catalog_req_decode(req, req_len, &q)) {
+    if (!reg || (reg->count != 0u && !reg->apps) || op != CART_CATALOG_OP_LIST || !resp ||
+        !resp_io_len || !cart_catalog_req_decode(req, req_len, &q)) {
         return CART_ERR_INVALID;
     }
-    return list(host, (const cart_registry_t *)ctx, &q, resp, resp_io_len);
+    return list(host, reg, &q, resp, resp_io_len);
 }
 
 cart_service_t cart_mod_catalog_service(const cart_registry_t *reg)

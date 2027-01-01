@@ -20,7 +20,7 @@ libc='memcpy|memset|memmove|memcmp|memchr|strlen|strcmp|strncmp|bzero'
 # includes_ok FILE ALLOWED_SYSTEM ALLOWED_QUOTED
 includes_ok() {
     bad=$(sed -n 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*//p' "$1" |
-        grep -vE "^<($2)>|^\"($3)\"" || true)
+        grep -vE "^<($2)>([[:space:]]|$|/\*)|^\"($3)\"([[:space:]]|$|/\*)" || true)
     [ -z "$bad" ] || { echo "$1: include not allowed: $bad"; return 1; }
 }
 
@@ -29,17 +29,22 @@ names() { # names FILE nm-type-class
 }
 
 abi_headers=$(cd abi/include && ls | tr '\n' '|' | sed 's/|$//; s/\./\\./g')
-sdk_headers=$(find sdk -name '*.h' -exec basename {} \; 2>/dev/null | tr '\n' '|' | sed 's/|$//; s/\./\\./g')
-sdk_incs=$(find sdk -type d -name include 2>/dev/null | sed 's/^/-I/' | tr '\n' ' ')
+sdk_headers=$(find sdk -name '*.h' -exec basename {} \; 2>/dev/null | sort -u | tr '\n' '|' | sed 's/|$//; s/\./\\./g')
+sdk_incs=$(find sdk -type d -name include 2>/dev/null | sort -u | sed 's/^/-I/' | tr '\n' ' ')
 core_headers=$(ls core/include core/src | grep '\.h$' | tr '\n' '|' | sed 's/|$//; s/\./\\./g')
 std='stdbool\.h|stddef\.h|stdint\.h|string\.h'
 
 core_source_ok() { includes_ok "$1" "$std" "$abi_headers|$core_headers"; }
 
+app_header_ok() {
+    local_headers=$(find "$(dirname "$1")" -maxdepth 1 -name '*.h' -exec basename {} \; 2>/dev/null |
+        sort -u | tr '\n' '|' | sed 's/|$//; s/\./\\./g')
+    includes_ok "$1" "$std" "$abi_headers${sdk_headers:+|$sdk_headers}${local_headers:+|$local_headers}${2:+|$2}"
+}
+
 # app_source_ok FILE EXTRA_DEFINED_SYMBOLS
 app_source_ok() {
-    local_headers=$(cd "$(dirname "$1")" && ls | grep '\.h$' | tr '\n' '|' | sed 's/|$//; s/\./\\./g')
-    includes_ok "$1" "$std" "$abi_headers${sdk_headers:+|$sdk_headers}${local_headers:+|$local_headers}" || return 1
+    app_header_ok "$1" || return 1
     obj="$tmp/$(echo "$1" | tr '/' '_').o"
     # shellcheck disable=SC2086
     "$cc" $flags -Iabi/include $sdk_incs -c "$1" -o "$obj" || return 1
@@ -47,6 +52,47 @@ app_source_ok() {
     [ -z "$bad" ] || { echo "$1: symbol not allowed: $bad"; return 1; }
     bad=$(names "$obj" '^[BbCDdGg]$')
     [ -z "$bad" ] || { echo "$1: writable global or static: $bad"; return 1; }
+}
+
+# app_unit_ok DIR EXTRA_DEFINED_SYMBOLS
+# Checks every header and C source in DIR as one unit: intra-unit cross-file
+# calls and private headers stay allowed while Core/libc leaks are caught.
+app_unit_ok() {
+    u_dir=$1
+    u_extra=${2:-}
+    u_hdrs=$(find "$u_dir" -name '*.h' -exec basename {} \; 2>/dev/null |
+        sort -u | tr '\n' '|' | sed 's/|$//; s/\./\\./g')
+    u_incs=$(find "$u_dir" -name '*.h' -exec dirname {} \; 2>/dev/null |
+        sort -u | sed 's/^/-I/' | tr '\n' ' ')
+    u_allowed="$abi_headers${sdk_headers:+|$sdk_headers}${u_hdrs:+|$u_hdrs}"
+
+    for u_f in $(find "$u_dir" -name '*.h' 2>/dev/null | sort); do
+        includes_ok "$u_f" "$std" "$u_allowed" || return 1
+    done
+
+    u_objs=""
+    u_def="$tmp/unit_def_$(echo "$u_dir" | tr '/.' '__').sym"
+    : > "$u_def"
+    u_count=0
+    for u_f in $(find "$u_dir" -name '*.c' 2>/dev/null | sort); do
+        includes_ok "$u_f" "$std" "$u_allowed" || return 1
+        u_obj="$tmp/$(echo "$u_f" | tr '/' '_').o"
+        # shellcheck disable=SC2086
+        "$cc" $flags -Iabi/include $sdk_incs $u_incs -c "$u_f" -o "$u_obj" || return 1
+        u_bad=$(names "$u_obj" '^[BbCDdGg]$')
+        [ -z "$u_bad" ] || { echo "$u_f: writable global or static: $u_bad"; return 1; }
+        names "$u_obj" '^[TRS]$' >> "$u_def"
+        u_objs="$u_objs $u_obj"
+        u_count=$((u_count + 1))
+    done
+
+    u_syms=$(sort -u "$u_def" | tr '\n' '|' | sed 's/|$//')
+    for u_obj in $u_objs; do
+        u_bad=$(names "$u_obj" '^U$' | grep -vxE "$guest|$libc${u_extra:+|$u_extra}${u_syms:+|$u_syms}" || true)
+        [ -z "$u_bad" ] || { echo "$u_dir: symbol not allowed: $u_bad"; return 1; }
+    done
+    LAST_UNIT_SYMS=$u_syms
+    LAST_UNIT_COUNT=$u_count
 }
 
 expect_reject() { # expect_reject REASON CHECK FILE
@@ -57,7 +103,11 @@ expect_reject() { # expect_reject REASON CHECK FILE
 }
 
 app_source_ok tests/boundaries/app_good.c
+app_header_ok tests/boundaries/multi_good/part.h
+app_unit_ok tests/boundaries/multi_good ""
 expect_reject 'include not allowed' app_source_ok tests/boundaries/app_bad_include.c
+expect_reject 'include not allowed' app_header_ok tests/boundaries/multi_bad_hdr/bad.h
+expect_reject 'include not allowed' app_unit_ok tests/boundaries/multi_bad_hdr
 expect_reject 'symbol not allowed' app_source_ok tests/boundaries/app_bad_symbol.c
 expect_reject 'writable global' app_source_ok tests/boundaries/app_bad_global.c
 expect_reject 'include not allowed' core_source_ok tests/boundaries/core_bad_include.c
@@ -67,17 +117,22 @@ for f in core/src/*.[ch] core/include/*.h; do core_source_ok "$f"; done
 for f in abi/include/*.h; do includes_ok "$f" "$std" "$abi_headers"; done
 
 # SDK sources may call each other; applications may call the SDK.
-: > "$tmp/sdk.sym"
-for f in $(find sdk -name '*.c' 2>/dev/null); do
-    # shellcheck disable=SC2086
-    "$cc" $flags -Iabi/include $sdk_incs -c "$f" -o "$tmp/sdk.o"
-    names "$tmp/sdk.o" '^[TRS]$' >> "$tmp/sdk.sym"
-done
-sdk_syms=$(tr '\n' '|' < "$tmp/sdk.sym" | sed 's/|$//')
-count=0
-for f in $(find sdk apps tests/headless/apps -name '*.c' 2>/dev/null); do
-    app_source_ok "$f" "$sdk_syms"
-    count=$((count + 1))
+app_unit_ok sdk ""
+sdk_syms=$LAST_UNIT_SYMS
+count=$LAST_UNIT_COUNT
+for d in apps tests/headless/apps; do
+    [ -d "$d" ] || continue
+    for f in $(find "$d" -maxdepth 1 -name '*.h' 2>/dev/null | sort); do
+        app_header_ok "$f"
+    done
+    for f in $(find "$d" -maxdepth 1 -name '*.c' 2>/dev/null | sort); do
+        app_source_ok "$f" "$sdk_syms"
+        count=$((count + 1))
+    done
+    for sub in $(find "$d" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort); do
+        app_unit_ok "$sub" "$sdk_syms"
+        count=$((count + LAST_UNIT_COUNT))
+    done
 done
 
 cmake -S . -B "$tmp/core" -DCARTOS_BUILD_CORE_ONLY=ON -DBUILD_TESTING=OFF \

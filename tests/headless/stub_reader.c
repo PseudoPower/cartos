@@ -172,6 +172,8 @@ static cart_err_t produce(stub_reader_t *s, stub_reader_job_t *j, cart_wr_t *pay
         assert(pthread_mutex_lock(&s->mu) == 0);
         j->doc->last = q;
         j->doc->last.at = meta.start;
+        s->last_width = q.width;
+        s->last_height = q.height;
         assert(pthread_mutex_unlock(&s->mu) == 0);
     } else if (j->op == CART_READER_OP_GET_TOC) {
         cart_reader_toc_req_t q;

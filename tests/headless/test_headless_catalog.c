@@ -2,6 +2,7 @@
 #include "apps/app_launcher.h"
 #include "apps/app_target.h"
 #include "book_manifest.h"
+#include "cart_catalog.h"
 #include "cart_catalog_v1.h"
 #include "hl_env.h"
 #include "launcher_manifest.h"
@@ -261,11 +262,90 @@ static void test_golden(void)
     golden[sizeof(golden) - 1u] = 2u; /* unknown flag */
     cart_rd_t r = cart_rd_init(golden, sizeof(golden));
     assert(!cart_catalog_item_decode(&r, &back));
+
+    static uint8_t bad_item[CART_CATALOG_ITEM_SIZE];
+    memcpy(bad_item, golden, sizeof(bad_item));
+    bad_item[sizeof(bad_item) - 1u] = 0u; /* valid flags */
+    bad_item[0] = 0u; bad_item[1] = 0u;    /* empty id */
+    r = cart_rd_init(bad_item, sizeof(bad_item));
+    assert(!cart_catalog_item_decode(&r, &back));
+
+    memcpy(bad_item, golden, sizeof(bad_item));
+    bad_item[sizeof(bad_item) - 1u] = 0u;
+    bad_item[32] = 0u; bad_item[33] = 0u; bad_item[34] = 0u; /* empty name */
+    r = cart_rd_init(bad_item, sizeof(bad_item));
+    assert(!cart_catalog_item_decode(&r, &back));
+
+    memcpy(bad_item, golden, sizeof(bad_item));
+    bad_item[sizeof(bad_item) - 1u] = 0u;
+    bad_item[32] = 0xFFu; bad_item[33] = 0u; bad_item[34] = 0u; /* invalid UTF-8 name */
+    r = cart_rd_init(bad_item, sizeof(bad_item));
+    assert(!cart_catalog_item_decode(&r, &back));
+
+    memcpy(bad_item, golden, sizeof(bad_item));
+    bad_item[sizeof(bad_item) - 1u] = 0u;
+    bad_item[120] = (uint8_t)(CART_PF_HOST_MEMORY_EXCEEDED + 1u); /* out-of-range reason */
+    r = cart_rd_init(bad_item, sizeof(bad_item));
+    assert(!cart_catalog_item_decode(&r, &back));
+}
+
+static uint32_t fake_next_offset;
+static uint16_t fake_count;
+static uint16_t fake_flags;
+
+static cart_err_t fake_svc_call(cart_host_t *host, uint16_t svc_id, uint16_t op,
+                                const uint8_t *req, size_t req_len,
+                                uint8_t *resp, size_t *resp_io_len)
+{
+    (void)host; (void)svc_id; (void)op; (void)req; (void)req_len;
+    cart_wr_t w = cart_wr_init(resp, *resp_io_len);
+    cart_catalog_head_encode(&w, &(cart_catalog_head_t){fake_next_offset, fake_count, fake_flags});
+    if (fake_count != 0u) {
+        static const cart_catalog_item_t one = {.id = "x", .name = "X"};
+        cart_catalog_item_encode(&w, &one);
+    }
+    assert(!w.bad);
+    *resp_io_len = w.len;
+    return CART_OK;
+}
+
+static void test_client_wraparound_and_guards(void)
+{
+    static uint8_t buf[CART_CATALOG_BUF(2u)];
+    static cart_catalog_page_t page;
+    const cart_service_t bad_svc = cart_mod_catalog_service(NULL);
+    uint8_t req[CART_CATALOG_REQ_SIZE];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_catalog_req_encode(&w, &(cart_catalog_req_t){0u, 1u});
+    size_t len = sizeof(buf);
+    assert(bad_svc.call_sync(bad_svc.ctx, NULL, (cart_mem_account_t){0}, CART_CATALOG_OP_LIST,
+                             req, sizeof(req), buf, &len) == CART_ERR_INVALID);
+
+    const cart_guest_ops_t ops = {.svc_call = fake_svc_call};
+    const cart_guest_ctx_t prev = cart_guest_native_bind((cart_guest_ctx_t){NULL, &ops});
+
+    assert(cart_catalog_fetch(1u, 0u, 1u, buf, sizeof(buf), NULL) == CART_ERR_INVALID);
+    assert(cart_catalog_fetch(1u, 0u, 0u, buf, sizeof(buf), &page) == CART_ERR_INVALID);
+
+    /* uint32_t wraparound: 0 - UINT32_MAX == 1 must still be rejected as CART_ERR_FAULT. */
+    fake_next_offset = 0u;
+    fake_count = 1u;
+    fake_flags = 0u;
+    assert(cart_catalog_fetch(1u, UINT32_MAX, 1u, buf, sizeof(buf), &page) == CART_ERR_FAULT);
+
+    fake_next_offset = UINT32_MAX;
+    fake_count = 0u;
+    fake_flags = CART_CATALOG_PAGE_END;
+    assert(cart_catalog_fetch(1u, UINT32_MAX, 1u, buf, sizeof(buf), &page) == CART_OK);
+    assert(cart_catalog_last(&page));
+
+    (void)cart_guest_native_bind(prev);
 }
 
 int main(void)
 {
     test_golden();
+    test_client_wraparound_and_guards();
     test_paging_bounds();
     test_list_and_switch();
     test_unavailable_reader();

@@ -19,8 +19,8 @@ typedef enum {
 } cart_reader_ui_status_t;
 
 typedef struct {
-    cart_ui_t              *ui;
     uint32_t                canvas;
+    uint16_t                ui_svc_id;
     uint16_t                svc_id;
     uint16_t                width;
     uint16_t                height;
@@ -38,19 +38,24 @@ typedef struct {
 } cart_reader_ui_t;
 
 /* Starts opening. r must be zeroed state or a closed or failed view, and the
- * canvas already committed. Status is OPENING on CART_OK. start may be NULL for
- * the beginning. CART_ERR_BUSY while a document is open, or after a close until
- * the request it left behind is answered. URIs are limited to 256 bytes here. */
-cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, cart_ui_t *ui, uint32_t canvas,
+ * canvas already committed. Sends its own 28-byte surface batch without touching
+ * ui's pending buffer. Status is OPENING on CART_OK, or FAILED with no held
+ * document on failure. start may be NULL for the beginning. CART_ERR_BUSY while
+ * a document is open, or after a close until the request it left behind is
+ * answered. URIs are limited to 256 bytes here. */
+cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, const cart_ui_t *ui, uint32_t canvas,
                                uint16_t reader_svc_id, const cart_reader_source_t *source,
                                const cart_reader_loc_t *start);
 
-/* True if the event was for this view. Look at status and err afterwards. */
+/* True if the event was for this view (NULL resumes return false). Check status
+ * and err afterwards. */
 bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev);
 
 cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where);
 /* Applies the style and lays the current page out again. */
 cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *style);
+/* Re-queries Canvas size and renders again if the laid-out box changed. */
+cart_err_t cart_reader_ui_relayout(cart_reader_ui_t *r);
 
 /* Clears the canvas and drops page and document. Leaving the app does this too.
  * Keep passing events: a late answer carries a handle that must be dropped. */

@@ -77,6 +77,7 @@ static void test_turning_pages(void)
     assert(work() == 2u && title_is("ready")); /* OPEN, RENDER */
     const cart_surface_desc_t *first = shown();
     assert(first && first->fmt == CART_PIX_I4 && fixture_matches(first));
+    assert(reader.last_width == 480u && reader.last_height == 800u - STUB_UI_TOP_BAR_HEIGHT);
     assert(made() == 1u && live() == 1u);
 
     swipe(-1); /* already at the front */
@@ -114,6 +115,50 @@ static void test_turning_pages(void)
     assert(work() == 1u); /* there is a page before this one ... */
     swipe(-1);
     assert(work() == 0u && live() == 1u); /* ... and it is the first */
+
+    /* Hiding TopBar triggers relayout and expands Canvas to the full display height. */
+    key(READER_KEY_TOGGLE_BAR);
+    assert(work() == 1u && reader.last_height == 800u && live() == 1u);
+    key(READER_KEY_TOGGLE_BAR);
+    assert(work() == 1u && reader.last_height == 800u - STUB_UI_TOP_BAR_HEIGHT && live() == 1u);
+    finish();
+}
+
+static void test_first_render_failure_drops_doc(void)
+{
+    boot();
+    assert(stub_reader_run_one(&reader)); /* OPEN finishes and queues initial RENDER */
+    (void)hl_settle(&env);
+    assert(atomic_load(&reader.docs_live) == 1u && title_is("opening"));
+    env.fail_allocs = 1u; /* fail page allocation */
+    assert(work() == 1u && title_is("failed") && !shown());
+    assert(atomic_load(&reader.docs_live) == 0u);
+    key(READER_KEY_OPEN);
+    assert(work() == 2u && title_is("ready") && atomic_load(&reader.docs_live) == 1u);
+    finish();
+}
+
+static void test_isolation_resume_and_turn_clamp(void)
+{
+    boot();
+    assert(work() == 2u && title_is("ready"));
+
+    /* CART_APP_MORE passes ev == NULL to cart_reader_ui_event without faulting. */
+    key(READER_KEY_YIELD_ONCE);
+    assert(title_is("resumed") && live() == 1u && shown() != NULL);
+
+    /* At +16 queued turns, +1 is ignored while -1 cancels a queued forward turn. */
+    swipe(1);
+    for (uint32_t i = 0u; i < 17u; ++i) swipe(1);
+    for (uint32_t i = 0u; i < 16u; ++i) swipe(-1);
+    assert(work() == 1u && live() == 1u);
+
+    /* reader_ui_close sends its own batch and leaves staged commands untouched. */
+    key(READER_KEY_STAGE_CLOSE);
+    assert(!shown() && live() == 0u && atomic_load(&reader.docs_live) == 0u);
+    assert(title_is("ready"));
+    key(READER_KEY_FLUSH_UI);
+    assert(title_is("staged"));
     finish();
 }
 
@@ -199,7 +244,9 @@ int main(void)
 {
     test_turning_pages();
     test_failures_keep_the_page();
+    test_first_render_failure_drops_doc();
     test_close_and_reopen();
+    test_isolation_resume_and_turn_clamp();
     test_leaving();
     test_worker_thread();
     return 0;

@@ -262,6 +262,90 @@ static void test_order_and_subtrees(void)
     finish();
 }
 
+static cart_err_t get_size(uint32_t node_id, uint16_t *out_w, uint16_t *out_h)
+{
+    uint8_t req[CART_UI_SIZE_REQ_SIZE];
+    uint8_t resp[CART_UI_SIZE_RESP_SIZE];
+    cart_wr_t cw = cart_wr_init(req, sizeof(req));
+    cart_wr_u32(&cw, node_id);
+    size_t len = sizeof(resp);
+    const cart_mem_account_t account = {cart_host_app_gen(env.host), ui_id, CART_MEM_APP};
+    const cart_err_t err = ui.svc.call_sync(ui.svc.ctx, env.host, account, CART_UI_OP_GET_SIZE,
+                                            req, sizeof(req), resp, &len);
+    if (err != CART_OK) return err;
+    return cart_ui_size_decode(resp, len, out_w, out_h) ? CART_OK : CART_ERR_FAULT;
+}
+
+static void test_node_rules_and_size(void)
+{
+    static cart_blob_desc_t blob = {fixture_rows, 6u};
+    const cart_surface_desc_t *p1, *p2;
+    uint16_t sw = 0u, sh = 0u;
+    boot();
+
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_TOP_BAR, 1u);
+    cart_ui_put_create(&w, 3u, CART_UI_CANVAS, 1u);
+    cart_ui_put_create(&w, 4u, CART_UI_COLUMN, 1u);
+    cart_ui_put_create(&w, 5u, CART_UI_SWITCH_ROW, 4u);
+    cart_ui_put_create(&w, 6u, CART_UI_ROW_BTN, 4u);
+    cart_ui_put_create(&w, 7u, CART_UI_LIST_VIEW, 1u);
+    cart_ui_put_create(&w, 8u, CART_UI_ROW_BTN, 7u);
+    cart_ui_put_create(&w, 9u, CART_UI_IMAGE, 4u);
+    assert(send() == CART_OK);
+
+    assert(get_size(1u, &sw, &sh) == CART_OK && sw == 480u && sh == 800u);
+    assert(get_size(2u, &sw, &sh) == CART_OK && sw == 480u && sh == STUB_UI_TOP_BAR_HEIGHT);
+    assert(get_size(3u, &sw, &sh) == CART_OK && sw == 480u && sh == 800u - STUB_UI_TOP_BAR_HEIGHT);
+    assert(get_size(0u, &sw, &sh) == CART_ERR_INVALID);
+    assert(get_size(99u, &sw, &sh) == CART_ERR_NOT_FOUND);
+
+    begin();
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_VISIBLE, 0u);
+    assert(send() == CART_OK);
+    assert(get_size(3u, &sw, &sh) == CART_OK && sw == 480u && sh == 800u);
+
+    /* Per-kind VALUE and parent-kind ITEM_INDEX rules. */
+    begin();
+    cart_ui_put_value(&w, 5u, CART_UI_PROP_VALUE, 2u);
+    assert(send() == CART_ERR_INVALID);
+    begin();
+    cart_ui_put_value(&w, 5u, CART_UI_PROP_VALUE, 1u);
+    assert(send() == CART_OK);
+    begin();
+    cart_ui_put_value(&w, 6u, CART_UI_PROP_ITEM_INDEX, 0u);
+    assert(send() == CART_ERR_INVALID);
+    begin();
+    cart_ui_put_value(&w, 8u, CART_UI_PROP_ITEM_INDEX, 0u);
+    assert(send() == CART_OK);
+
+    /* Image switches cleanly between SURFACE and BLOB without leaking the old surface. */
+    const cart_handle_t hs1 = new_page(CART_PIX_I1, &p1);
+    const cart_handle_t hs2 = new_page(CART_PIX_I4, &p2);
+    const cart_handle_t hb = cart_handle_create(env.host, CART_TYPE_BLOB, CART_SCOPE_APP,
+                                              &blob, NULL, NULL);
+    assert(hb != CART_HANDLE_INVALID);
+    begin();
+    cart_ui_put_value(&w, 9u, CART_UI_PROP_SURFACE, hs1);
+    assert(send() == CART_OK && stub_ui_find(&ui, 9u)->surface == p1);
+    assert(cart_handle_release(env.host, hs1) == CART_OK && freed() == 0u);
+
+    begin();
+    cart_ui_put_value(&w, 9u, CART_UI_PROP_BLOB, hb);
+    assert(send() == CART_OK);
+    assert(freed() == 1u && !stub_ui_find(&ui, 9u)->surface);
+    assert(stub_ui_find(&ui, 9u)->value[CART_UI_PROP_SURFACE] == CART_HANDLE_INVALID);
+    assert(stub_ui_find(&ui, 9u)->value[CART_UI_PROP_BLOB] == hb);
+
+    begin();
+    cart_ui_put_value(&w, 9u, CART_UI_PROP_SURFACE, hs2);
+    assert(send() == CART_OK && stub_ui_find(&ui, 9u)->surface == p2);
+    assert(stub_ui_find(&ui, 9u)->value[CART_UI_PROP_BLOB] == CART_HANDLE_INVALID);
+    finish();
+    assert(freed() == 2u);
+}
+
 int main(void)
 {
     test_raw_rows();
@@ -269,5 +353,6 @@ int main(void)
     test_lifetime();
     test_batches_are_atomic();
     test_order_and_subtrees();
+    test_node_rules_and_size();
     return 0;
 }

@@ -60,6 +60,7 @@ static void test_audio(void)
     GOLDEN_ENCODED(w, state);
     golden_cuts(state, sizeof(state), state_ok);
     golden_poke(state, sizeof(state), 16u, 2u, state_ok);  /* error outside ERROR */
+    golden_poke(state, sizeof(state), 12u, 1u, state_ok);  /* positive error in ERROR */
     golden_poke(state, sizeof(state), 16u, 6u, state_ok);  /* unknown status */
     golden_poke(state, sizeof(state), 17u, 101u, state_ok);
     golden_poke(state, sizeof(state), 18u, 1u, state_ok);
@@ -209,6 +210,7 @@ static void test_reader(void)
     GOLDEN_ENCODED(w, toc);
     golden_cuts(toc, sizeof(toc), toc_ok);
     golden_poke(toc, sizeof(toc), 10u, 1u, toc_ok);
+    golden_poke(toc, sizeof(toc), 12u, 0xFFu, toc_ok);
     golden_poke(toc, sizeof(toc), sizeof(toc) - 1u, 1u, toc_ok);
 
     static const uint8_t style[] = {1, 0, 0, 0, 24, 0, 150, 0, 16, 0, 20, 0, 1, 0, 0, 0};

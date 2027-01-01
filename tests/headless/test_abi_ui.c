@@ -111,6 +111,18 @@ static bool metrics_ok(const uint8_t *buf, size_t len)
            m.dpi == 220u && m.caps == (CART_UI_CAP_GRAY | CART_UI_CAP_TOUCH);
 }
 
+static bool size_req_ok(const uint8_t *buf, size_t len)
+{
+    uint32_t node = 0u;
+    return cart_ui_size_req_decode(buf, len, &node) && node == 7u;
+}
+
+static bool size_resp_ok(const uint8_t *buf, size_t len)
+{
+    uint16_t width = 0u, height = 0u;
+    return cart_ui_size_decode(buf, len, &width, &height) && width == 480u && height == 752u;
+}
+
 static void test_metrics(void)
 {
     static const uint8_t golden[] = {0xE0, 1, 0x20, 3, 220, 0, 0, 0, 5, 0, 0, 0};
@@ -120,6 +132,37 @@ static void test_metrics(void)
     GOLDEN_ENCODED(w, golden);
     golden_cuts(golden, sizeof(golden), metrics_ok);
     golden_poke(golden, sizeof(golden), 6u, 1u, metrics_ok);
+
+    static const uint8_t sreq_golden[] = {7, 0, 0, 0};
+    w = cart_wr_init(buf, CART_UI_SIZE_REQ_SIZE);
+    cart_ui_size_req_encode(&w, 7u);
+    GOLDEN_ENCODED(w, sreq_golden);
+    golden_cuts(sreq_golden, sizeof(sreq_golden), size_req_ok);
+    golden_poke(sreq_golden, sizeof(sreq_golden), 0u, 0u, size_req_ok);
+    w = cart_wr_init(buf, CART_UI_SIZE_REQ_SIZE);
+    cart_ui_size_req_encode(&w, 0u);
+    assert(w.bad);
+    assert(!cart_ui_size_req_decode(sreq_golden, sizeof(sreq_golden), NULL));
+
+    static const uint8_t sresp_golden[] = {0xE0, 1, 0xF0, 2};
+    w = cart_wr_init(buf, CART_UI_SIZE_RESP_SIZE);
+    cart_ui_size_encode(&w, 480u, 752u);
+    GOLDEN_ENCODED(w, sresp_golden);
+    golden_cuts(sresp_golden, sizeof(sresp_golden), size_resp_ok);
+    golden_poke(sresp_golden, sizeof(sresp_golden), 0u, 0u, size_resp_ok);
+    w = cart_wr_init(buf, CART_UI_SIZE_RESP_SIZE);
+    cart_ui_size_encode(&w, 0u, 10u);
+    assert(w.bad);
+    w = cart_wr_init(buf, CART_UI_SIZE_RESP_SIZE);
+    cart_ui_size_encode(&w, 10u, 0u);
+    assert(w.bad);
+    assert(!cart_ui_size_decode(sresp_golden, sizeof(sresp_golden), NULL, NULL));
+
+    assert(cart_ui_node_value_ok(CART_UI_SWITCH_ROW, CART_UI_COLUMN, CART_UI_PROP_VALUE, 1u));
+    assert(!cart_ui_node_value_ok(CART_UI_SWITCH_ROW, CART_UI_COLUMN, CART_UI_PROP_VALUE, 2u));
+    assert(cart_ui_node_value_ok(CART_UI_PILL_GROUP, CART_UI_COLUMN, CART_UI_PROP_VALUE, 2u));
+    assert(!cart_ui_node_value_ok(CART_UI_ROW_BTN, CART_UI_COLUMN, CART_UI_PROP_ITEM_INDEX, 0u));
+    assert(cart_ui_node_value_ok(CART_UI_ROW_BTN, CART_UI_LIST_VIEW, CART_UI_PROP_ITEM_INDEX, 0u));
 }
 
 static bool range_ok(const uint8_t *buf, size_t len)
@@ -148,6 +191,13 @@ static void test_events(void)
 
     cart_ui_event_t out;
     assert(!cart_ui_event_decode(&ev, 2u, &out)); /* another service */
+    const cart_ui_event_t pill = {.kind = CART_UI_EV_PILL_SELECTED, .node_id = 5u, .value = 256};
+    ev = cart_ui_event_encode(&pill, 3u, 4u);
+    assert(!cart_ui_event_decode(&ev, 3u, &out));
+    const cart_ui_event_t pill_ok = {.kind = CART_UI_EV_PILL_SELECTED, .node_id = 5u, .value = 255};
+    ev = cart_ui_event_encode(&pill_ok, 3u, 4u);
+    assert(cart_ui_event_decode(&ev, 3u, &out) && out.value == 255);
+
     const cart_ui_event_t swipe = {.kind = CART_UI_EV_SWIPE_PAGE, .node_id = 5u, .value = -1};
     ev = cart_ui_event_encode(&swipe, 3u, 4u);
     assert(ev.coalesce_key == 0u && ev.payload_len == 4u && ev.arg1 == -1);

@@ -8,13 +8,26 @@ static void drop(cart_handle_t *h)
     *h = CART_HANDLE_INVALID;
 }
 
-/* A failure leaves the current page up, if there is one. */
+/* A failure without a visible page drops the document and enters FAILED. */
 static void fail(cart_reader_ui_t *r, cart_err_t err)
 {
     r->err = err;
     r->turns = 0;
     r->has_goal = false;
-    if (r->page == CART_HANDLE_INVALID) r->status = CART_READER_UI_FAILED;
+    if (r->page == CART_HANDLE_INVALID) {
+        drop(&r->doc);
+        r->status = CART_READER_UI_FAILED;
+    }
+}
+
+static cart_err_t set_surface(const cart_reader_ui_t *r, cart_handle_t surface)
+{
+    uint8_t batch[28]; /* SET_PROP (16) + COMMIT (12) */
+    cart_wr_t w = cart_wr_init(batch, sizeof(batch));
+    cart_ui_put_value(&w, r->canvas, CART_UI_PROP_SURFACE, surface);
+    cart_ui_put_commit(&w, CART_REFRESH_AUTO);
+    if (w.bad) return CART_ERR_OVERFLOW;
+    return cart_svc_call(r->ui_svc_id, CART_UI_OP_APPLY_BATCH, batch, w.len, NULL, NULL);
 }
 
 static cart_err_t render(cart_reader_ui_t *r, cart_reader_loc_t where)
@@ -73,8 +86,7 @@ static void rendered(cart_reader_ui_t *r, const cart_event_t *ev)
         fail(r, CART_ERR_FAULT);
         return;
     }
-    cart_ui_set(r->ui, r->canvas, CART_UI_PROP_SURFACE, fresh);
-    const cart_err_t err = cart_ui_commit(r->ui, CART_REFRESH_AUTO);
+    const cart_err_t err = set_surface(r, fresh);
     if (err != CART_OK) {
         drop(&fresh);
         fail(r, err);
@@ -87,23 +99,25 @@ static void rendered(cart_reader_ui_t *r, const cart_event_t *ev)
     (void)proceed(r);
 }
 
-cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, cart_ui_t *ui, uint32_t canvas,
+cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, const cart_ui_t *ui, uint32_t canvas,
                                uint16_t reader_svc_id, const cart_reader_source_t *source,
                                const cart_reader_loc_t *start)
 {
+    if (!r || !ui || !source || canvas == 0u) return CART_ERR_INVALID;
     if (r->request != 0u || r->status == CART_READER_UI_OPENING ||
         r->status == CART_READER_UI_READY) {
         return CART_ERR_BUSY;
     }
-    cart_reader_ui_close(r); /* a failed one may still hold its document */
-    *r = (cart_reader_ui_t){.ui = ui, .canvas = canvas, .svc_id = reader_svc_id, .has_goal = true};
+    cart_reader_ui_close(r);
+    *r = (cart_reader_ui_t){
+        .ui_svc_id = ui->svc_id, .canvas = canvas, .svc_id = reader_svc_id, .has_goal = true
+    };
     if (start) r->goal = *start;
 
     cart_ui_metrics_t m;
     cart_err_t err = cart_ui_metrics(ui, &m);
+    if (err == CART_OK) err = cart_ui_size(ui, canvas, &r->width, &r->height);
     if (err == CART_OK) {
-        r->width = m.width;
-        r->height = m.height;
         r->format = (m.caps & (CART_UI_CAP_GRAY | CART_UI_CAP_COLOR)) != 0u ? CART_PIX_I4 : CART_PIX_I1;
         uint8_t req[8u + CART_READER_URI_MAX / 2u]; /* keeps the guest stack small */
         cart_wr_t w = cart_wr_init(req, sizeof(req));
@@ -118,6 +132,7 @@ cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, cart_ui_t *ui, uint32_t canv
 
 bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev)
 {
+    if (!r || !ev) return false;
     if (ev->type == CART_EV_ASYNC_DONE) {
         if (r->request == 0u || ev->arg0 != r->request) return false;
         r->request = 0u;
@@ -134,20 +149,25 @@ bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev)
         return true;
     }
     cart_ui_event_t e;
-    if (r->status == CART_READER_UI_CLOSED || !cart_ui_event_decode(ev, r->ui->svc_id, &e) || e.node_id != r->canvas ||
-        e.kind != CART_UI_EV_SWIPE_PAGE) {
+    if (r->status == CART_READER_UI_CLOSED || !cart_ui_event_decode(ev, r->ui_svc_id, &e) ||
+        e.node_id != r->canvas || e.kind != CART_UI_EV_SWIPE_PAGE) {
         return false;
     }
-    if (r->status == CART_READER_UI_READY && r->turns < MAX_TURNS && r->turns > -MAX_TURNS) {
-        r->turns = (int8_t)(r->turns + e.value);
-        (void)proceed(r);
+    if (r->status == CART_READER_UI_READY) {
+        const int next = (int)r->turns + e.value;
+        if (next >= -MAX_TURNS && next <= MAX_TURNS) {
+            r->turns = (int8_t)next;
+            (void)proceed(r);
+        }
     }
     return true;
 }
 
 cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where)
 {
-    if (r->status == CART_READER_UI_CLOSED || r->status == CART_READER_UI_FAILED) return CART_ERR_INVALID;
+    if (!r || r->status == CART_READER_UI_CLOSED || r->status == CART_READER_UI_FAILED) {
+        return CART_ERR_INVALID;
+    }
     r->goal = where;
     r->has_goal = true;
     r->turns = 0;
@@ -156,7 +176,7 @@ cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where)
 
 cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *style)
 {
-    if (r->status != CART_READER_UI_READY) return CART_ERR_INVALID;
+    if (!r || !style || r->status != CART_READER_UI_READY) return CART_ERR_INVALID;
     uint8_t req[CART_READER_STYLE_SIZE];
     cart_wr_t w = cart_wr_init(req, sizeof(req));
     cart_reader_style_encode(&w, r->doc, style);
@@ -168,13 +188,28 @@ cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *
     return proceed(r);
 }
 
+cart_err_t cart_reader_ui_relayout(cart_reader_ui_t *r)
+{
+    if (!r || r->status == CART_READER_UI_CLOSED || r->status == CART_READER_UI_FAILED) {
+        return CART_ERR_INVALID;
+    }
+    const cart_ui_t ui = {.svc_id = r->ui_svc_id};
+    uint16_t w = 0u, h = 0u;
+    const cart_err_t err = cart_ui_size(&ui, r->canvas, &w, &h);
+    if (err != CART_OK) return err;
+    if (w == r->width && h == r->height) return CART_OK;
+    r->width = w;
+    r->height = h;
+    if (r->doc == CART_HANDLE_INVALID) return CART_OK;
+    if (!r->has_goal) r->goal = r->request != 0u ? r->asked : r->at.start;
+    r->has_goal = true;
+    return proceed(r);
+}
+
 void cart_reader_ui_close(cart_reader_ui_t *r)
 {
-    if (r->status == CART_READER_UI_CLOSED) return;
-    if (r->page != CART_HANDLE_INVALID) {
-        cart_ui_set(r->ui, r->canvas, CART_UI_PROP_SURFACE, CART_HANDLE_INVALID);
-        (void)cart_ui_commit(r->ui, CART_REFRESH_AUTO);
-    }
+    if (!r || r->status == CART_READER_UI_CLOSED) return;
+    if (r->page != CART_HANDLE_INVALID) (void)set_surface(r, CART_HANDLE_INVALID);
     drop(&r->page);
     drop(&r->doc);
     *r = (cart_reader_ui_t){.status = CART_READER_UI_CLOSED, .request = r->request};

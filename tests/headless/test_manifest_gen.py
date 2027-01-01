@@ -111,11 +111,22 @@ class ManifestGen(unittest.TestCase):
     def test_limits(self):
         self.rejects(changed(["id"], "a" * 32), "at most 31")
         self.rejects(changed(["id"], "a b"), "may use only")
+        for bad_id in (".", "..", ".hidden", "-dash", "_under"):
+            self.rejects(changed(["id"], bad_id), "may use only")
+            self.rejects(changed(["requires"], {bad_id: 1}), "may use only")
         self.rejects(changed(["name"], "字" * 16), "at most 47")
         self.rejects(changed(["name"], "a\nb"), "control characters")
         self.rejects(json.dumps(BASE).replace('"Demo"', '"\\ud800"'), "not valid Unicode")
         self.rejects(changed(["requires"], {"s" * 24: 1}), "at most 23")
         self.rejects(changed(["requires"], {f"s{i}": 1 for i in range(17)}), "at most 16")
+        source = json.dumps(BASE)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "m.json"
+            path.write_text(source, encoding="utf-8")
+            for sym in ("_bad", "1bad", "bad-sym"):
+                with self.subTest(symbol=sym), self.assertRaises(SystemExit):
+                    gen.main([str(path), "--arch", "native", "--symbol", sym,
+                              "--out-dir", str(pathlib.Path(tmp) / "out")])
 
 
 if __name__ == "__main__":

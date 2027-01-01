@@ -161,7 +161,9 @@ static void test_registry_rules(void)
     BAD(id, "");
     BAD(id, NULL);
     BAD(id, id33);
+    BAD(id, "bad\xFF");
     BAD(name, name49);
+    BAD(name, "bad\xFF");
     BAD(name, NULL);
     BAD(manifest, NULL);
     BAD(manifest, &tiny); /* state larger than declared RAM */

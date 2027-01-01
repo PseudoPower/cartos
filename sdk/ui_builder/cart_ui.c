@@ -41,9 +41,25 @@ cart_err_t cart_ui_commit(cart_ui_t *ui, cart_refresh_hint_t hint)
 
 cart_err_t cart_ui_metrics(const cart_ui_t *ui, cart_ui_metrics_t *out)
 {
+    if (!ui || !out) return CART_ERR_INVALID;
     uint8_t resp[CART_UI_METRICS_SIZE];
     size_t len = sizeof(resp);
     const cart_err_t err = cart_svc_call(ui->svc_id, CART_UI_OP_GET_METRICS, NULL, 0u, resp, &len);
     if (err != CART_OK) return err;
     return len <= sizeof(resp) && cart_ui_metrics_decode(resp, len, out) ? CART_OK : CART_ERR_FAULT;
+}
+
+cart_err_t cart_ui_size(const cart_ui_t *ui, uint32_t node,
+                        uint16_t *out_width, uint16_t *out_height)
+{
+    if (!ui || !out_width || !out_height || node == 0u) return CART_ERR_INVALID;
+    uint8_t req[CART_UI_SIZE_REQ_SIZE];
+    uint8_t resp[CART_UI_SIZE_RESP_SIZE];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_ui_size_req_encode(&w, node);
+    size_t len = sizeof(resp);
+    const cart_err_t err = cart_svc_call(ui->svc_id, CART_UI_OP_GET_SIZE, req, w.len, resp, &len);
+    if (err != CART_OK) return err;
+    return len <= sizeof(resp) && cart_ui_size_decode(resp, len, out_width, out_height)
+               ? CART_OK : CART_ERR_FAULT;
 }

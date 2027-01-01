@@ -17,18 +17,24 @@
  * GET_METRICS: empty request, response
  *   width:u16 height:u16 dpi:u16 reserved:u16 caps:u32                   12 B
  *
+ * GET_SIZE: request node_id:u32 (non-zero, 4 B), response
+ *   width:u16 height:u16 (both non-zero)                                  4 B
+ *   Laid-out logical pixel size of a committed node.
+ *
  * Exactly one Screen may exist. It is the only node with parent 0. To replace
  * it, REMOVE the old one and CREATE the new one in a single batch.
  *
  * Handles in SURFACE / BLOB stay owned by the app. The backend takes its own
  * reference to a surface before the call returns, and copies or decodes a blob,
- * so the app may drop either one right after a successful batch. */
+ * so the app may drop either one right after a successful batch. On Image,
+ * setting a non-zero SURFACE clears BLOB, and setting a non-zero BLOB clears
+ * SURFACE (releasing any bound surface on commit). */
 #include "cart_abi_wire.h"
 
 #define CART_UI_SERVICE "ui.tree"
 #define CART_UI_VERSION 1u
 
-enum { CART_UI_OP_APPLY_BATCH = 1, CART_UI_OP_GET_METRICS = 2 };
+enum { CART_UI_OP_APPLY_BATCH = 1, CART_UI_OP_GET_METRICS = 2, CART_UI_OP_GET_SIZE = 3 };
 
 #define CART_UI_BATCH_MAX 4096u
 #define CART_UI_TEXT_MAX  1024u /* bytes of UTF-8, no NUL on the wire */
@@ -134,6 +140,16 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     case CART_UI_PROP_WEIGHT:     return kind != CART_UI_SCREEN;
     default:                      return false;
     }
+}
+
+/* Tree-pass check: enforces rules needing the node or parent kind. */
+static inline bool cart_ui_node_value_ok(uint32_t kind, uint32_t parent_kind,
+                                         uint32_t prop, uint32_t value)
+{
+    if (!cart_ui_prop_allowed(kind, prop) || !cart_ui_value_ok(prop, value)) return false;
+    if (prop == CART_UI_PROP_VALUE && kind == CART_UI_SWITCH_ROW) return value <= 1u;
+    if (prop == CART_UI_PROP_ITEM_INDEX) return parent_kind == CART_UI_LIST_VIEW;
+    return true;
 }
 
 /* ---- Writing ---------------------------------------------------------- */
@@ -280,9 +296,11 @@ static inline cart_err_t cart_ui_batch_check(const uint8_t *buf, size_t len)
     return !r.bad && c.op == CART_UI_COMMIT ? CART_OK : CART_ERR_INVALID;
 }
 
-/* ---- Metrics ---------------------------------------------------------- */
+/* ---- Metrics & Layout Sizes ------------------------------------------- */
 
-#define CART_UI_METRICS_SIZE 12u
+#define CART_UI_METRICS_SIZE   12u
+#define CART_UI_SIZE_REQ_SIZE  4u
+#define CART_UI_SIZE_RESP_SIZE 4u
 
 enum { /* neither GRAY nor COLOR: monochrome */
     CART_UI_CAP_GRAY = 1u << 0, CART_UI_CAP_COLOR = 1u << 1, CART_UI_CAP_TOUCH = 1u << 2,
@@ -317,6 +335,43 @@ static inline bool cart_ui_metrics_decode(const uint8_t *buf, size_t len, cart_u
     return cart_rd_done(&r) && out->width != 0u && out->height != 0u;
 }
 
+static inline void cart_ui_size_req_encode(cart_wr_t *w, uint32_t node_id)
+{
+    if (node_id == 0u) {
+        w->bad = true;
+        return;
+    }
+    cart_wr_u32(w, node_id);
+}
+
+static inline bool cart_ui_size_req_decode(const uint8_t *buf, size_t len, uint32_t *out_node_id)
+{
+    if (!out_node_id) return false;
+    cart_rd_t r = cart_rd_init(buf, len);
+    *out_node_id = cart_rd_u32(&r);
+    return cart_rd_done(&r) && *out_node_id != 0u;
+}
+
+static inline void cart_ui_size_encode(cart_wr_t *w, uint16_t width, uint16_t height)
+{
+    if (width == 0u || height == 0u) {
+        w->bad = true;
+        return;
+    }
+    cart_wr_u16(w, width);
+    cart_wr_u16(w, height);
+}
+
+static inline bool cart_ui_size_decode(const uint8_t *buf, size_t len,
+                                       uint16_t *out_width, uint16_t *out_height)
+{
+    if (!out_width || !out_height) return false;
+    cart_rd_t r = cart_rd_init(buf, len);
+    *out_width = cart_rd_u16(&r);
+    *out_height = cart_rd_u16(&r);
+    return cart_rd_done(&r) && *out_width != 0u && *out_height != 0u;
+}
+
 /* ---- Events ----------------------------------------------------------- */
 
 /* CART_EV_UI: arg0 = node_id, arg1 = value, payload = kind:u16 reserved:u16,
@@ -343,7 +398,7 @@ static inline bool cart_ui_event_value_ok(uint32_t kind, int32_t value)
 {
     switch (kind) {
     case CART_UI_EV_TOGGLE_CHANGED: return value == 0 || value == 1;
-    case CART_UI_EV_PILL_SELECTED:  return value >= 0;
+    case CART_UI_EV_PILL_SELECTED:  return value >= 0 && value <= 255;
     case CART_UI_EV_SWIPE_PAGE:     return value == -1 || value == 1;
     case CART_UI_EV_CLICK:
     case CART_UI_EV_LONG_PRESS:

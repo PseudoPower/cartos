@@ -5,8 +5,9 @@
 #include "cart_ui_v1.h"
 #include "hl_env.h"
 
-#define STUB_UI_NODES 48u
-#define STUB_UI_TEXT  64u
+#define STUB_UI_NODES          48u
+#define STUB_UI_TEXT           64u
+#define STUB_UI_TOP_BAR_HEIGHT 48u
 
 typedef struct {
     uint32_t                   id;

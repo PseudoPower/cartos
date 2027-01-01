@@ -213,10 +213,57 @@ static void test_assembly_errors(void)
     hl_finish(&env);
 }
 
+static void test_malformed_profiles(void)
+{
+    static cart_profile_service_t svcs[2];
+    static cart_profile_t bad_p;
+    static const cart_service_t ui_impl = {.name = "ui.tree", .version = 1u, .call_sync = stub_call};
+    uint32_t missing = 7u;
+    uint16_t id = 0u;
+
+    hl_init(&env, &reg, "launcher", "launcher");
+    hl_create(&env);
+
+    assert(cart_profile_assemble(env.host, NULL, &ui_impl, 1u, storage, 2u, &missing) ==
+           CART_ERR_INVALID);
+    bad_p = (cart_profile_t){.name = NULL, .count = 0u, .services = NULL};
+    assert(cart_profile_assemble(env.host, &bad_p, NULL, 0u, storage, 2u, &missing) ==
+           CART_ERR_INVALID);
+    bad_p = (cart_profile_t){.name = "", .count = 0u, .services = NULL};
+    assert(cart_profile_assemble(env.host, &bad_p, NULL, 0u, storage, 2u, &missing) ==
+           CART_ERR_INVALID);
+    bad_p = (cart_profile_t){.name = "bad", .count = 1u, .services = NULL};
+    assert(cart_profile_assemble(env.host, &bad_p, &ui_impl, 1u, storage, 2u, &missing) ==
+           CART_ERR_INVALID);
+
+    bad_p.services = svcs;
+    svcs[0] = (cart_profile_service_t){.name = NULL, .version = 1u, .required = true};
+    assert(cart_profile_assemble(env.host, &bad_p, &ui_impl, 1u, storage, 2u, &missing) ==
+           CART_ERR_INVALID);
+    svcs[0].name = "";
+    assert(cart_profile_assemble(env.host, &bad_p, &ui_impl, 1u, storage, 2u, &missing) ==
+           CART_ERR_INVALID);
+    svcs[0].name = "012345678901234567890123"; /* 24 bytes: no room for NUL */
+    assert(cart_profile_assemble(env.host, &bad_p, &ui_impl, 1u, storage, 2u, &missing) ==
+           CART_ERR_INVALID);
+    svcs[0] = (cart_profile_service_t){.name = "ui.tree", .version = 0u, .required = true};
+    assert(cart_profile_assemble(env.host, &bad_p, &ui_impl, 1u, storage, 2u, &missing) ==
+           CART_ERR_INVALID);
+
+    bad_p.count = 2u;
+    svcs[0] = (cart_profile_service_t){.name = "ui.tree", .version = 1u, .required = true};
+    svcs[1] = svcs[0]; /* duplicate (name, version) */
+    assert(cart_profile_assemble(env.host, &bad_p, &ui_impl, 1u, storage, 2u, &missing) ==
+           CART_ERR_INVALID);
+    assert(cart_bind_service(env.host, "ui.tree", 1u, &id) == CART_ERR_NOT_FOUND);
+    hl_finish(&env);
+}
+
 int main(void)
 {
     test_presets();
     test_assembly_errors();
+    test_malformed_profiles();
     test_same_verdict_everywhere();
     test_draining_quota();
     return 0;

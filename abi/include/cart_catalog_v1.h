@@ -109,6 +109,10 @@ static inline bool cart_catalog_item_decode(cart_rd_t *r, cart_catalog_item_t *o
     out->reason = cart_rd_u16(r);
     out->optional_issues = cart_rd_u8(r);
     out->flags = cart_rd_u8(r);
+    if (!r->bad && (out->id[0] == '\0' || out->name[0] == '\0' ||
+                    out->reason > CART_PF_HOST_MEMORY_EXCEEDED)) {
+        r->bad = true;
+    }
     if (((uint32_t)out->flags & ~(uint32_t)CART_CATALOG_ITEM_DEGRADED) != 0u) r->bad = true;
     return !r->bad;
 }

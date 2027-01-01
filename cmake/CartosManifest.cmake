@@ -8,9 +8,21 @@ set(CARTOS_MANIFEST_GEN ${CMAKE_CURRENT_LIST_DIR}/../tools/cart_manifest_gen.py)
 function(cartos_add_manifests target)
     set(out ${CMAKE_CURRENT_BINARY_DIR}/${target})
     set(sources "")
+    set(seen_stems "")
     foreach(json IN LISTS ARGN)
         get_filename_component(json ${json} ABSOLUTE)
-        get_filename_component(stem ${json} NAME_WE)
+        get_filename_component(raw_stem ${json} NAME_WLE)
+        string(REGEX REPLACE "[^A-Za-z0-9_]" "_" stem "${raw_stem}")
+        if(NOT stem MATCHES "^[A-Za-z][A-Za-z0-9_]*$")
+            message(FATAL_ERROR
+                "cartos_add_manifests(${target}): cannot derive C symbol from '${json}' ('${stem}')")
+        endif()
+        list(FIND seen_stems "${stem}" stem_idx)
+        if(NOT stem_idx EQUAL -1)
+            message(FATAL_ERROR
+                "cartos_add_manifests(${target}): duplicate manifest symbol '${stem}'")
+        endif()
+        list(APPEND seen_stems "${stem}")
         add_custom_command(
             OUTPUT ${out}/${stem}_manifest.c ${out}/${stem}_manifest.h
             COMMAND Python3::Interpreter ${CARTOS_MANIFEST_GEN} ${json} --arch native --symbol ${stem} --out-dir ${out}

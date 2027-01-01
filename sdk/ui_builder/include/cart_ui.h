@@ -32,5 +32,7 @@ void       cart_ui_remove(cart_ui_t *ui, uint32_t node);
 cart_err_t cart_ui_commit(cart_ui_t *ui, cart_refresh_hint_t hint);
 
 cart_err_t cart_ui_metrics(const cart_ui_t *ui, cart_ui_metrics_t *out);
+cart_err_t cart_ui_size(const cart_ui_t *ui, uint32_t node,
+                        uint16_t *out_width, uint16_t *out_height);
 
 #endif /* CARTOS_SDK_UI_H */
