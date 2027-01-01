@@ -23,7 +23,17 @@ cmake -S . -B build-cart -DCARTOS_BUILD_HEADLESS=ON -DCARTOS_WITH_VM=ON -DCARTOS
 - **`<string.h>` 只有 8 个函数**：`memcpy`、`memmove`、`memset`、`memcmp`、`memchr`、`strlen`、`strcmp`、`strncmp`。没有堆和 `printf`。
 - **向宿主传错指针会直接终止应用**，不返回错误码。长度为 0 的缓冲区可以传任意地址。
 
+`cartos_add_cart` 默认在当前构建子目录输出 `<目标名>.cart`。`OUTPUT_DIR` 和 `OUTPUT_NAME` 可分别设置输出目录与文件名（不含扩展名）。桌面参考应用统一输出到 `<构建目录>/carts/`。`CARTOS_RISCV_CC` 留空时自动探测，设为 `OFF` 时只跳过交叉编译。
+
 ## 在宿主中运行
+
+```sh
+build-desktop/hosts/desktop/cartos-host inspect build-desktop/carts/music.cart
+build-desktop/hosts/desktop/cartos-host check build-desktop/carts/music.cart
+build-desktop/hosts/desktop/cartos-host --app build-desktop/carts/music.cart --library build-desktop/tests/desktop/library
+```
+
+文件路径模式只挂载指定镜像，应用 ID 从清单读取。`--launcher --carts DIR` 可混用内置应用与外部卡带。自建宿主可参考 [desk.c](../../hosts/desktop/desk.c) 和以下装配代码。
 
 ```c
 cart_rv32vm_runner_init(&vm, &sys);

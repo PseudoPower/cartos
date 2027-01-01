@@ -87,6 +87,9 @@ int main(void)
     assert(setenv("SDL_VIDEODRIVER", "dummy", 1) == 0 && setenv("SDL_AUDIODRIVER", "dummy", 1) == 0);
     assert(setenv("SDL_RENDER_DRIVER", "software", 1) == 0); /* keeps the picture for reading */
     desk_cfg_t cfg = {
+#ifdef CARTS_DIR
+        .carts_dir = CARTS_DIR,
+#endif
         .apps = &cart_ref_apps, .home = "launcher", .library = LIBRARY_DIR, .width = 480u, .height = 800u,
         .dpi = 220u, .fmt = CART_PIX_I4, .threads = true
     };
@@ -128,6 +131,20 @@ int main(void)
     push_quit();
     window_run(w, d);
     UNTIL(sees("继续阅读"));
+#ifdef CARTS_DIR
+    UNTIL(sees("星砂"));
+    tap("星砂");
+    UNTIL(sees("分数"));
+    push_key(SDLK_s);
+    push_key(SDLK_SPACE);
+    push_key(SDLK_m);
+    push_quit();
+    window_run(w, d);
+    UNTIL(sees("已暂停"));
+    assert(player().status == CART_AUDIO_PLAYING);
+    desk_key(d, CART_KEY_BACK);
+    UNTIL(sees("继续阅读"));
+#endif
     assert(d->stop == CART_STOP_NONE && desk_destroy(d)); /* playing until the end */
     cart_sdl_close(w);
     return 0;

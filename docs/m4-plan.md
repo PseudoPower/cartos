@@ -10,7 +10,7 @@
 
 ## 1. 双线管理总纲与三步止血路线
 
-**现状基线**：`cartos` 已完成 M1（纯内核）、M2（ABI / Native Runner / Profile）、M3（`cartos-host` 桌面宿主、`mod_font`、`ui_lvgl`、`mod_ibreader`、`mod_audio`、三款参考应用），以及 `cartvm` RV32IMC 解释器和 `.cart` 打包/加载链（尚未接入 `cartos-host` 与真机）。现网 `eink-firmware` 已完成 `components/eink_bsp`（v1.0 纯 C11 零反向依赖契约）及 `main/` 板型宏清零，微信读书已运行在 `ibreader` + `weread-app` 之上。
+**现状基线**：`cartos` 已完成 M1（纯内核）、M2（ABI / Native Runner / Profile）、M3（`cartos-host` 桌面宿主、`mod_font`、`ui_lvgl`、`mod_ibreader`、`mod_audio`、三款参考应用），以及 `cartvm` RV32IMC 解释器和 `.cart` 打包/加载链（[A0](a0-plan.md) 已接入 `cartos-host`，真机待接入）。现网 `eink-firmware` 已完成 `components/eink_bsp`（v1.0 纯 C11 零反向依赖契约）及 `main/` 板型宏清零，微信读书已运行在 `ibreader` + `weread-app` 之上。
 
 双线并行的主要风险不是开发慢，而是**业务双写**和**追赶移动靶**。管理策略是将“两条产品线”按**三层代码边界**拆开治理，用“阶段 B 切流”把止血点前置。
 
@@ -24,7 +24,7 @@
 
 ### 1.2 三阶段切流分水岭
 
-1. **阶段 A（M4：桌面 `.cart` 混用 + 真机双入口底座探底，S0–S4）**：桌面 `cartos-host` 接通 `.cart` 与统一应用来源（细化扩展及 `tetris.cart` 见 [A0 实施计划](a0-plan.md)）；`eink-firmware` 增加 `CONFIG_EINK_RUNTIME_CARTOS` 双入口构建（`470-cartos`、`397-cartos`），在真机分别以原生和 `.cart` 形态跑通 `launcher` / `inkbook_reader` / `music`，完成 T17 / T24 内存水位、T26 待机唤醒与 `cartvm` 真机测速。电子书上的音乐应用接无声输出端。同时在 Cardputer ADV 上做出能出声的 MP3 播放器（P1–P3），见 D7、D9。
+1. **阶段 A（M4：桌面 `.cart` 混用 + 真机双入口底座探底，S0–S4）**：桌面 `cartos-host` 接通 `.cart` 与统一应用来源（细化扩展及 `starsand.cart` 见 [A0 实施计划](a0-plan.md)）；`eink-firmware` 增加 `CONFIG_EINK_RUNTIME_CARTOS` 双入口构建（`470-cartos`、`397-cartos`），在真机分别以原生和 `.cart` 形态跑通 `launcher` / `inkbook_reader` / `music`，完成 T17 / T24 内存水位、T26 待机唤醒与 `cartvm` 真机测速。电子书上的音乐应用接无声输出端。同时在 Cardputer ADV 上做出能出声的 MP3 播放器（P1–P3），见 D7、D9。
 2. **阶段 B（Phase 1 止血点：`mod_weread` + `weread.cart` 追平切流，S5–S7）**：**不等方案 C 完成**，宿主先静态编入过渡模块 `mod_weread`（直接复用现网稳定的原生 `libweread`），将微信读书控制面与 UI 迁入 `weread.cart`。同时补齐配网、固件更新等脱离旧界面后必需的系统设置（S5b）。一旦 `470` / `397` 通过 §5.2 的切流对照表，**现网旧 UI 壳层与旧 C++ 本地阅读栈即刻转入仅修严重 Bug（Maintenance Only）**，终结双线分裂。
 3. **阶段 C（Phase 2 方案 C：协议彻底入卡带，不在本计划内）**：战线统一后，再补齐 `http.v1` / `fs.v1` / `kv.v1` / `timer.v1` / `archive.v1` / `crypto.v1` 与 Guest 协同协程，重构 `libweread` 编入 `weread.cart`，移除宿主 `mod_weread`，实现微信读书改协议只换卡带不刷固件。
 
@@ -65,7 +65,7 @@
 | **G3** | `eink_bsp` v1.0 没有音频接口，现网音频驱动已在 `59f48c2` 删除。470 的 I2S 时钟由蓝牙音频芯片提供，需要恢复那部分控制代码 | T17 要求“开启音频”，音乐应用在电子书上没有声音出口 | D7，S2、S4；真实出声由 Cardputer ADV 完成 |
 | **G4** | `CARTOS` 去掉旧界面后，没有配网、时间、前光、固件更新和切回旧固件的入口 | 微信读书无法联网，OTA 只能单向，不能升为主力固件 | D8，S3、S5b |
 | **G5** | `reader.v1` 只能打开完整的 `.ikb` 文件或 Blob。微信读书按章缓存 `.ikc`，缺章边读边下 | 仅有 `weread.v1` 时，卡带拿到了章节也无法交给阅读服务 | §4.4，S5 |
-| **G6** | 桌面宿主的单事件墙钟上限为 5,000 ms，累计执行上限未启用 | `while(1)` 的 `.cart` 要 5 秒才会被停掉，达不到 `< 500 ms` | S0 |
+| **G6** | A0 已为桌面启用 100 ms 累计执行上限 | 真机需要复测执行预算与回落耗时 | S0 已完成 |
 | **G7** | SD 卸载要求打开的文件数为 0，`mod_ibreader` 在整个阅读期间持有书籍文件，`mod_audio` 播放时也一样 | 只停工作线程，`SdAccessIsIdle()` 永远不成立，开着书就无法待机 | §4.2、§4.3，S2 |
 | **G8** | `mod_audio` 只解 PCM WAV。音乐应用只播放启动参数指定的一个文件，没有曲目列表 | 还不能当 MP3 播放器用 | §4.5，P1 |
 | **G9** | Cardputer ADV 没有 PSRAM。现有模块按大内存设备定额：`ui_lvgl` 每个应用固定计 128 KiB，`mod_audio` 固定计 128 KiB，`mod_font` 仅工作区就要 256 KiB | 电子书的配置无法直接搬过去 | D9，P1 |
@@ -81,7 +81,7 @@
 | **D2** | CartOS ESP32 端口粒度 | 新增芯片级端口 `ports/esp32/`（取代原先按板命名的 `ports/esp32_470/`），分成两个组件：`ports/esp32/`（时钟、锁、任务、文件）只依赖 ESP-IDF 6.1，供所有 ESP32 设备共用；`ports/esp32_eink/`（墨水屏、输入、恢复屏）另外依赖 `eink_bsp` v1.0 公开头文件（`bsp_*.h`）；`cartos` 仓内保留极简 `hosts/esp32_ref/` 校验独立装配 | 运行期通过 `bsp_board_get_profile()`、`bsp_has_cap()` 与 `bsp_display_caps_t` 自动适配 `470`（ESP32-S31 并口 4bpp）和 `397`（ESP32-S3 SPI 1bpp，`.cart` 由解释器执行，原生应用另行编译），避免每加一块板子复制一套端口代码。Cardputer ADV 没有 `eink_bsp`，拆开后它只用前一个组件。 |
 | **D3** | 显示像素路径 | `ui_lvgl` 保持 8 位灰度条带渲染。`ports/esp32_eink` 持有**一份面板原生格式的整屏帧**：470 借用驱动的 I4 帧（342 × 1216 = 415,872 B），397 自行分配 I1 帧（60 × 800 = 48,000 B）。`flush()` 只把条带转换写入该帧，`last` 时交给独立显示任务调用 `submit()`。提交期间帧归显示任务，宿主暂停 `cart_ui_lvgl_tick()`，但继续运行 `cart_host_pump()`，完成后一次画出最新状态 | 适配 BSP 实际的整屏同步接口（G1），主循环不等刷屏，期间的多次更新自然合并。没有整页 L8 / RGB 中转，满足 T17。这份帧计入固定基线，470 在 [设计 §5.1](design.md#51-esp32-共享模型与资源预算) 的 1.59 MiB 驱动缓冲之外再加 0.40 MiB。画布尺寸取面板减去 `insets`，470 为 680 × 1212。CPU 调频锁只在 `submit()` 期间持有 |
 | **D4** | 字体来源与归账 | 构建时用 `tools/firmware/subset_ttf.py` 从霞鹜臻楷（OFL-1.1，原文件 3.0 MiB）生成子集，**作为只读数据嵌入 `CARTOS` 应用镜像**，指针传入 `cart_font_create()`。字形缓存按 `cart_font_footprint()` 一次性向 `CART_SCOPE_SYSTEM` 记账。`font_data` 与 `user_font` 分区保持原样 | 字体随固件校验，满足 `mod_font` 对可信输入的要求，切回旧固件时字库仍在（G2）。代价是镜像变大：应用槽为 5 MiB，现网 470 镜像为 3.58 MiB，S3 记录实际大小，放不下就缩小字符集。不支持的字符显示缺字符号，不崩溃 |
-| **D5** | 执行器与桌面先行 | S0 先在 `cartos-host` 接通 `rv32vm_runner`、`.cart` 文件加载与统一应用来源（设计 §7.3）；ESP32 宿主同时开启 `native_runner` 与 `rv32vm_runner`，Flash XIP 内置 `launcher.cart`（`is_xip = true, image_bytes = 0`）优先于 SD 卡 `/sd/apps/*.cart` | 桌面先打通统一目录与恶意卡带 `< 500 ms` 故障隔离，再上真机。ESP32 的查找顺序是内置原生表、Flash 内的 `.cart`、SD 卡，用两个 `cart_loader_pair_t` 嵌套实现。**发布配置的原生表不含 `launcher`**，否则会遮住同名的 `launcher.cart`；内置 `launcher.cart` 走 XIP 且运行在 VM 沙箱内，崩溃时转原生恢复屏而不重启整机。 |
+| **D5** | 执行器与桌面先行 | S0 已在 `cartos-host` 接通 `rv32vm_runner`、`.cart` 文件加载与统一应用来源（设计 §7.3）；ESP32 宿主同时开启 `native_runner` 与 `rv32vm_runner`，Flash XIP 内置 `launcher.cart`（`is_xip = true, image_bytes = 0`）优先于 SD 卡 `/sd/apps/*.cart` | 桌面先打通统一目录与恶意卡带 `< 500 ms` 故障隔离，再上真机。ESP32 的查找顺序是内置原生表、Flash 内的 `.cart`、SD 卡，用两个 `cart_loader_pair_t` 嵌套实现。**发布配置的原生表不含 `launcher`**，否则会遮住同名的 `launcher.cart`；内置 `launcher.cart` 走 XIP 且运行在 VM 沙箱内，崩溃时转原生恢复屏而不重启整机。 |
 | **D6** | SRAM / PSRAM 双池划分 | `ports/esp32` 按用途分配物理内存：`cart_host` 固定表、FreeRTOS 任务栈与预留的原生恢复缓冲使用内部 SRAM（`MALLOC_CAP_INTERNAL \| MALLOC_CAP_8BIT`）；服务大块池（`mod_font`、`mod_ibreader`、`ui_lvgl`、`mod_audio`）与 `.cart` 的 `ram_bytes` / 非 XIP 段使用 PSRAM（`MALLOC_CAP_SPIRAM \| MALLOC_CAP_8BIT`） | 保护 DMA 与系统栈所需的片内 SRAM 余量，同时逻辑上统一受 `cart_host` 三池账本配额约束。执行 Flash 写入或分区映射的任务必须使用内部 RAM 栈。LVGL 改用启动时一次预留的固定内存（M3 §8 遗留项），避免运行中分配失败触发断言。 |
 | **D7** | 真机音频 | **真实出声在 Cardputer ADV 上实现并验收**。电子书为 `cart_pcm_api_t` 接**按时钟消费数据的无声输出端**（由 `cart_sim_pcm` 移到平台无关目录得到），`mod_audio` 的解码、后台池和切换逻辑照常运行 | Han 的出声需求来自 MP3 播放器，不是电子书。电子书要出声须先恢复蓝牙音频芯片驱动（G3），微信读书用不到，因此不做。Phase 0 的“后台播音稳定”由 Cardputer ADV 的 T27 验收 |
 | **D8** | 系统设置与切回旧固件 | 开机时按住指定键即把启动分区切回另一槽，由启动代码直接处理，不依赖卡带、字体和 SD 卡。配网、时间、前光、固件更新由产品私有的 `device.v1` 服务加 `apps/settings` 提供（S5b） | 切回入口必须先于首次内测存在。Settings 本来就是系统应用（设计 §3.2），不另做一套原生菜单（G4） |
@@ -181,7 +181,7 @@ ports/esp32_eink/           # 墨水屏设备，依赖 ports/esp32 与 eink_bsp 
 
 ### 4.4 统一应用来源（S0）与过渡模块 `mod_weread`（S5–S6）
 
-1. **统一应用来源（设计 §7.3）**：在 `runtime/` 补充合并“内置应用表（`is_xip = true`）+ 已扫描 `.cart` 目录（`is_xip` 按来源设置）”的统一注册源，供 `mod_catalog`、`cartos check` 和 `cart_loader_pair_t` 共用；修复目录检查固定传入 `is_xip = true` 导致非 XIP `.cart` 被误拒的问题。
+1. **统一应用来源（设计 §7.3）**：在 `runtime/` 补充合并“内置应用表（`is_xip = true`）+ 已扫描 `.cart` 目录（`is_xip` 按来源设置）”的统一注册源，供 `mod_catalog`、`cartos-host check` 和 `cart_loader_pair_t` 共用；修复目录检查固定传入 `is_xip = true` 导致非 XIP `.cart` 被误拒的问题。
 2. **过渡契约 `abi/include/cart_weread_v1.h`**：定义 `weread.v1`（扫码登录、书架同步、目录获取、离线章节/进度读写与同步解决），由 `modules/mod_weread/` 封装 `libweread`，`wr_hal_t` 由宿主注入（桌面用 `wr_hal_posix`，ESP32 用 `wr_hal_esp32` 加 §2.1 第 4 项的传输实现）。`libweread` 是同步阻塞接口，扫码长轮询会占住线程，因此交互请求与后台同步、下载各用一个工作线程，都可取消。
 3. **过渡权限定界**：`weread.v1` 不进入任何标准 Profile；宿主通过 `authorize_svc` 严格限制仅 `app_id == "weread"` 可绑定 `weread.v1`。接口传输层不得暴露 `libweread` 内部 C 结构体或裸指针，确保 Phase 2 切到方案 C 后只替换 `weread.cart` 而不影响其他应用。
 4. **章节接入阅读服务（新定）**：`reader.v1` 的字节格式不变。`mod_ibreader` 增加宿主内部的内容源注册接口，接受 `ibreader` 已有的 `rd_source_t`。`mod_weread` 用 `rd_source_weread` 提供它，并返回一个形如 `weread:<book>` 的 URI，卡带交给 `OPEN`。内容源按调用方账户核对应用身份，其他应用打开该 URI 返回 `CART_ERR_DENIED`。遇到未下载的章节时 `RENDER` 返回 `CART_ERR_NOT_FOUND`，卡带经 `weread.v1` 请求下载，完成后重试。不采用每下载一章就合并整本 `book.ikb` 的做法，避免反复重写大文件。
@@ -247,7 +247,7 @@ hosts/cardputer_adv/        # 独立 ESP-IDF 工程，板级引脚和驱动只�
 
 | 步骤 | 涉及仓库 | 交付内容 | 验证与完成标准 |
 |---|---|---|---|
-| **S0 桌面 `.cart` 混用** | `cartos` | 详见并由 [A0 实施计划](a0-plan.md) 扩展执行：统一应用来源；`cartos-host` 接入 `rv32vm_runner`、`cart_loader_pair_t`、`--app <id\|path.cart>` 与 `inspect`/`check`；自动发现 `CARTOS_RISCV_CC` 并编出 `.cart`（含 `tetris.cart`）；补齐 `CART_UI_OP_SURFACE`、`timer.v1` 与方向键；启用 `event_exec_timeout_ms = 100`（G6） | `build-desktop` 与 `build-headless`（含 `CARTOS_WITH_VM=ON`）全过；新增用例验证越界写及 `while(1)` 在 `< 500 ms` 内隔离并回落原生 `launcher`；`replay_tetris` 通过；CI 的 `desktop` 任务装上 RISC-V 编译器并实跑 `.cart` 用例 |
+| **S0 桌面 `.cart` 混用（已实现）** | `cartos` | 详见并由 [A0 实施计划](a0-plan.md) 扩展执行：统一应用来源；`cartos-host` 接入 `rv32vm_runner`、`cart_loader_pair_t`、`--app <id\|path.cart>` 与 `inspect`/`check`；自动发现 `CARTOS_RISCV_CC` 并编出 `.cart`（含 `starsand.cart`）；补齐 `CART_UI_OP_SURFACE`、`timer.v1` 与方向键；启用 `event_exec_timeout_ms = 100`（G6） | `build-desktop` 与 `build-headless`（含 `CARTOS_WITH_VM=ON`）全过；新增用例验证越界写及 `while(1)` 在 `< 500 ms` 内隔离并回落原生 `launcher`；`replay_starsand` 通过；CI 的 `desktop` 任务装上 RISC-V 编译器并实跑 `.cart` 用例 |
 | **S1 清理与 `sysmgmt` 解耦** | `eink-firmware` | 删除 `main/business/weread/*` 及 `tools/firmware/test_weread.{py,cc}` 并更新 `TODO.md`；在 `sysmgmt/` 抽出 `RuntimeLifecycleHooks`，收纳三个由 `ui/` 实现的头文件，去掉待复用文件对 `Board` 的调用；`system_presentation` 例外只剩 `application.cc` | `check_dependencies.py` PASS；新增链接测试，证明待复用的 `sysmgmt/`、`infra/`、`boards/common/` 白名单在没有 `ui/` 和 `Board` 时能链接；`test_eink_pal_integration.py`、`test_lifecycle_fixes.py` 及现网 4 目标洁净构建全绿 |
 | **S2 ESP32 端口层** | `cartos` | 先实现共用的 `ports/esp32/`，再实现 `ports/esp32_eink/` 与最小验证入口 `hosts/esp32_ref/`；`cart_sim_pcm` 移到平台无关目录；`ui_lvgl` 增加整屏重绘接口；扩展 `tools/check_boundaries.sh` 守卫 `ports/esp32*/` 零产品/板型宏，且 `ports/esp32/` 不引用 `eink_bsp` | `check_boundaries.sh`、`build-core`、`build-headless`、`build-desktop` 不退化；像素转换与文件重开逻辑有主机单元测试；在 ESP-IDF 6.1 下为 `esp32s31`、`esp32s3` 独立编过 `hosts/esp32_ref/`。**有真机时先在 470 上刷一张测试图**，尽早验证 `submit()`（G1） |
 | **S3 同仓双入口装配** | `eink-firmware` | Pin 固定提交引入 `cartos`（及 `cartvm`）；新增 `CONFIG_EINK_RUNTIME_CARTOS` 与 `470-cartos`/`397-cartos` 配置；隔离旧 `ui/`、`boards/`、`--wrap=lv_malloc_core` 与 LVGL I1 补丁，接入 `ports/esp32`、`ports/esp32_eink`、内嵌字体子集与 Flash XIP `launcher.cart`；实现按键切回另一启动槽；桌面首帧画出后才确认新固件有效 | `LEGACY` 既有 4 目标构建零退化；`470-cartos`（`esp32s31`）与 `397-cartos`（`esp32s3`）洁净构建通过，`check_dependencies.py` 通过；镜像小于 5 MiB 应用槽并记录余量 |

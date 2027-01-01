@@ -2,11 +2,13 @@
 
 CartOS 采用卡带式应用模型，让同一套应用可以运行在 ESP32、macOS 和 Linux 上。开发者可以把它嵌入产品固件，或用同一套源码构建桌面原生程序。应用通过统一的 ABI 调用宿主提供的排版、音频和 UI 等原生服务。
 
-**当前处于 Phase 0。** 内核（M1）、ABI 与 Native Runner（M2）和桌面宿主（M3）已实现。`cartos-host` 可以在 macOS 和 Linux 上运行桌面、阅读器和音乐三款参考应用，见 [M3 实施计划](docs/m3-plan.md)。下一步桌面 `.cart` 运行链闭环与 `tetris.cart` 卡带见 [A0 实施计划](docs/a0-plan.md)，真机移植（M4）、与现网固件的双线合流及阶段 B 切流安排见 [M4 与双线合流实施计划](docs/m4-plan.md)。下文与 ESP32 固件有关的产物和目录是设计目标。RV32IM 执行器与 `.cart` 的打包、加载已提前实现，见 [`sdk/cart/README.md`](sdk/cart/README.md)，但还没有接入 `cartos-host`。整体安排见[架构设计](docs/design.md)和 [Phase 0 实施计划](docs/phase0-plan.md)。
+**当前处于 Phase 0。** 内核（M1）、ABI 与 Native Runner（M2）、桌面宿主（M3）以及桌面卡带混用（A0）已实现。macOS 和 Linux 上的 `cartos-host` 可同时运行内置原生应用和 RV32IMC 卡带。示例包括桌面、阅读器、音乐和只从文件加载的游戏《星砂》。见 [A0 实施与验收](docs/a0-plan.md) 和 [卡带 SDK](sdk/cart/README.md)。
+
+ESP32 固件和真机移植仍在规划中。详见[架构设计](docs/design.md)、[Phase 0 实施计划](docs/phase0-plan.md)和 [M4 与双线合流实施计划](docs/m4-plan.md)。
 
 ## 在电脑上试用
 
-需要 CMake 3.18、C 编译器和 SDL2（`brew install sdl2` 或 `apt install libsdl2-dev`）。首次配置会下载固定版本的 LVGL（约 100 MB）和 `ibreader`。
+需要 CMake 3.18、Python 3、C 编译器和 SDL2（`brew install sdl2` 或 `apt install libsdl2-dev`）。首次配置会下载固定版本的 LVGL（约 100 MB）、`ibreader` 和 `cartvm`。
 
 ```sh
 cmake -S . -B build-desktop -DCMAKE_BUILD_TYPE=Release
@@ -15,6 +17,22 @@ cmake --build build-desktop -j
 ```
 
 `<目录>` 里放一本 `book.ikb` 和一首 PCM 编码的 `music.wav`，桌面上的三个入口就都能用。鼠标代替触摸，方向键翻页，Esc 返回，M 呼出菜单，Home 或 H 回桌面。`cartos-host --help` 列出其余选项。
+
+### 编译和试玩卡带
+
+桌面默认开启 VM。有 RV32 裸机 GCC 时，上面的构建还会在 `build-desktop/carts/` 生成 `launcher.cart`、`inkbook_reader.cart`、`music.cart` 和 `starsand.cart`。Ubuntu 可以安装 `gcc-riscv64-unknown-elf`，也可以使用 ESP-IDF 的 `riscv32-esp-elf-gcc`。CMake 自动查找工具链，`CARTOS_RISCV_CC` 可指定路径或设为 `OFF`。缺少交叉编译器时仍可运行已有卡带。
+
+```sh
+host=./build-desktop/hosts/desktop/cartos-host
+"$host" --launcher --library build-desktop/tests/desktop/library --carts build-desktop/carts
+"$host" --app build-desktop/carts/starsand.cart --size 480x800 --format i1
+"$host" inspect build-desktop/carts/music.cart
+"$host" check starsand --carts build-desktop/carts
+```
+
+测试构建自带上面的图书和 WAV 样本。`--carts` 按文件名字节序扫描最多 64 个普通卡带文件，内置应用优先。直接传文件路径会单独加载该文件，可以用来调试同名卡带。`inspect` 显示清单，`check` 还会核对服务和内存要求。
+
+**《星砂》** 中每组三颗砂粒落地后会各自下沉。上下左右四颗及以上同纹砂粒相连时一起消除，连续消除有额外得分。方向键或 WASD 移动、旋转和软降，空格或回车落底，M 暂停、继续或重开，Esc 退出。打开音乐点播放，按 H 回桌面再进入《星砂》，可以边听边玩。
 
 ## 内核、系统 APP 与固件
 
@@ -57,14 +75,14 @@ cmake --build build-desktop -j
 | ESP32-S31（Metalio `470`）、ESP32-S3（`397`） | 产品固件用 ESP-IDF 启动硬件，接入 BSP，装配 CartOS 和内置应用 | 可烧录的固件镜像 |
 | macOS / Linux（含树莓派） | 宿主直接运行在本机，通过 POSIX 和 SDL2 接入文件系统、窗口与输入，无需 ESP-IDF 或 ESP32 模拟器 | `cartos-host`，macOS 可封装为 `.app` |
 
-宿主按操作系统和 CPU 分别编译。Phase 0 先把原生 C 应用链接进各自宿主。Phase 1 引入 RV32IM 执行器后，两种应用可在[同一宿主内混用](docs/design.md#73-原生与-vm-应用混用)，满足相同 ABI 和服务要求的平台可以运行同一份 `.cart` 字节码。
+宿主按操作系统和 CPU 分别编译。桌面已经支持[混用原生与 VM 应用](docs/design.md#73-原生与-vm-应用混用)，满足相同 ABI 和服务要求的平台可以运行同一份 `.cart` 字节码。
 
 ### macOS / Linux 原生运行模式
 
 | 模式 | 命令 | 启动和退出 |
 |---|---|---|
 | 整机模式 | `cartos-host --launcher` | 启动桌面，在同一进程中切换卡带。普通应用退出或故障时回到桌面，关闭宿主窗口时结束进程 |
-| 单应用模式 | `cartos-host --app inkbook_reader`，日后也接受 `.cart` 路径 | 直接启动指定应用，跳过 Launcher。应用退出或窗口关闭时结束进程，加载失败或应用故障时报告错误并退出 |
+| 单应用模式 | `cartos-host --app inkbook_reader` 或 `cartos-host --app ./starsand.cart` | 直接启动指定应用，跳过 Launcher。应用退出或窗口关闭时结束进程，加载失败或应用故障时报告错误并退出 |
 
 在 macOS 上，可以把单应用模式的宿主、卡带和资源打包为 `WeRead.app`。两种模式共用内核与应用 ABI。详见[原生宿主的启动与退出](docs/design.md#54-macos-与-linux-原生宿主)。
 

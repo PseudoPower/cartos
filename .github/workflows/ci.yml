@@ -88,16 +88,19 @@ jobs:
         run: |
           sudo sysctl vm.mmap_rnd_bits=28
           sudo apt-get update -q
-          sudo apt-get install -yq libsdl2-dev fonts-wqy-microhei
+          sudo apt-get install -yq libsdl2-dev fonts-wqy-microhei gcc-riscv64-unknown-elf
       - name: SDL
         if: runner.os == 'macOS'
         run: brew install sdl2
       - uses: actions/cache@v5
         with:
           path: deps
-          key: deps-${{ runner.os }}-${{ hashFiles('cmake/CartosDeps.cmake') }}
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/CartosDeps.cmake', 'cmake/CartosVm.cmake') }}
       - run: cmake -S . -B build-desktop -DFETCHCONTENT_BASE_DIR="$PWD/deps" ${{ matrix.flags }}
       - run: cmake --build build-desktop -j4 -- -k 2>&1 | tee ci.log
+      - name: Require VM cartridge coverage
+        if: runner.os == 'Linux'
+        run: ctest --test-dir build-desktop -N | grep -w replay_starsand
       - run: ctest --test-dir build-desktop -j4 --no-tests=error --output-on-failure 2>&1 | tee ci.log
       - name: Annotate failures
         if: failure()

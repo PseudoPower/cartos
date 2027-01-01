@@ -42,6 +42,10 @@ cartos_desktop_test(test_audio cartos_test_driver cartos_mod_audio cartos_port_p
 cartos_add_app(app_bad apps/app_bad.c)
 cartos_desktop_test(test_host app_bad app_launcher_ref cartos_ref_manifests cartos_desk)
 
+if(CARTOS_WITH_VM)
+    target_link_libraries(test_host PRIVATE cartos_headless_cart_build)
+endif()
+
 set(library ${CMAKE_CURRENT_BINARY_DIR}/library)
 add_executable(make_wav make_wav.c)
 cartos_apply_test_warnings(make_wav)
@@ -89,6 +93,27 @@ endif()
 cartos_desktop_test(test_acceptance cartos_desk cartos_ref_apps)
 target_compile_definitions(test_acceptance PRIVATE LIBRARY_DIR="${library}")
 add_dependencies(test_acceptance cartos_library)
+if(CARTOS_SANITIZER STREQUAL "thread")
+    # Instrumented LVGL pixel loops and the extra 50 VM round trips take
+    # longer on CI. The per-fault deadline is checked inside the test.
+    set_tests_properties(test_acceptance PROPERTIES TIMEOUT 240)
+endif()
+if(CARTOS_WITH_VM AND CARTOS_RISCV_CC)
+    # Keep test-only fault fixtures out of the distributable cartridges.
+    set(mixed "${CMAKE_CURRENT_BINARY_DIR}/mixed")
+    add_custom_target(mixed_carts
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${mixed}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_PROPERTY:rogue,CART_FILE>
+            $<TARGET_PROPERTY:starsand_cart,CART_FILE> "${mixed}/"
+        DEPENDS rogue starsand_cart VERBATIM)
+    add_dependencies(test_acceptance mixed_carts)
+    target_compile_definitions(test_acceptance PRIVATE MIXED_DIR="${mixed}")
+    target_include_directories(test_acceptance PRIVATE ../headless/apps)
+    if(CARTOS_WITH_SDL)
+        target_compile_definitions(test_window PRIVATE CARTS_DIR="${carts}")
+        add_dependencies(test_window starsand_cart)
+    endif()
+endif()
 add_test(NAME no_heap_of_their_own COMMAND ${CMAKE_COMMAND} -E env NM=${CMAKE_NM}
     ${PROJECT_SOURCE_DIR}/tools/check_heap.sh $<TARGET_FILE:lvgl> $<TARGET_FILE:reader> $<TARGET_FILE:ikb>
     $<TARGET_FILE:cartos_mod_ibreader> $<TARGET_FILE:cartos_ui_lvgl> $<TARGET_FILE:cartos_mod_font>

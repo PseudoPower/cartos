@@ -3,6 +3,10 @@
 #include "apps/app_bad.h"
 #include "host_main.h"
 #include "launcher_manifest.h"
+#if CARTOS_WITH_VM
+#include "cart_build.h"
+#include "cart_loader.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +79,30 @@ static void test_command_line(void)
     }
 }
 
+#if CARTOS_WITH_VM
+static void test_chunked_file(void)
+{
+    /* Three polls. Nothing else will wake the host between reads. */
+    static uint8_t code[2u * CART_LOADER_CHUNK], image[sizeof(code) + 512u];
+    uint8_t tlv[64];
+    const uint32_t len = (uint32_t)cart_tlv_minimal(tlv, "chunked");
+    cart_put32(code, 0x00000893u); /* li a7, CALL_RETURN */
+    cart_put32(code + 4, 0x00200513u); /* li a0, CART_APP_EXIT */
+    cart_put32(code + 8, 0x00000073u); /* ecall */
+    const cart_build_section_t parts[] = {{1u, 0u, tlv, len}, {2u, 0u, code, sizeof(code)}};
+    const uint32_t bytes = cart_build(image, sizeof(image), parts, 2u);
+    char path[] = "/tmp/cartos-chunked-XXXXXX";
+    const int fd = mkstemp(path);
+    assert(fd >= 0 && write(fd, image, bytes) == (ssize_t)bytes && close(fd) == 0);
+    assert(replay("launcher", path, "stopped exited\n") == EXIT_FINE);
+    image[bytes - 1u] ^= 1u;
+    FILE *f = fopen(path, "wb");
+    assert(f && fwrite(image, 1u, bytes, f) == bytes && fclose(f) == 0);
+    assert(replay("launcher", path, "stopped load\n") == EXIT_LOAD);
+    assert(unlink(path) == 0);
+}
+#endif
+
 static void test_single(void)
 {
 #ifdef MUSIC_CART
@@ -125,6 +153,9 @@ int main(void)
     const int fd = mkstemp(script);
     assert(fd >= 0 && close(fd) == 0);
     test_command_line();
+#if CARTOS_WITH_VM
+    test_chunked_file();
+#endif
     test_single();
     test_desktop();
     test_scripts();

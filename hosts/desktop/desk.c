@@ -422,7 +422,9 @@ uint32_t desk_step(desk_t *d)
             *fault = (cart_rv32vm_fault_t){0};
         }
 #endif
-        more = r.needs_more;
+        /* The desktop file loader reads one chunk per poll. No I/O thread
+         * will wake us to request the next one. */
+        more = r.needs_more || r.waiting_load;
         d->stop = r.stop_reason;
         if (d->stop == CART_STOP_FALLBACK_FAILED) {
             cart_ui_lvgl_notice(d->ui, "CartOS", "桌面无法运行。请检查应用和存储，然后重新启动。");

@@ -5,6 +5,9 @@
 #include "cart_sim_pcm.h"
 #include "ref_apps.h"
 #include "desk.h"
+#ifdef MIXED_DIR
+#include "app_rogue.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -46,18 +49,29 @@ static const char *font(void)
     return NULL;
 }
 
-static void boot(bool with_threads)
+static void boot_device(bool with_threads, const char *carts)
 {
     threads = with_threads;
     cart_sim_pcm_init(&pcm, threads ? real_now : virtual_now, NULL);
     const desk_cfg_t cfg = {
+        .carts_dir = carts,
         .apps = &cart_ref_apps, .home = "launcher", .library = LIBRARY_DIR, .font = font(), .width = WIDTH,
         .height = HEIGHT, .dpi = 300u, .fmt = CART_PIX_I4, .pcm = cart_sim_pcm_interface(&pcm),
         .threads = threads, .small = small, .now_us = threads ? NULL : virtual_now
     };
     d = desk_create(&cfg);
-    assert(d && desk_start(d, "launcher", NULL) == CART_OK);
+    assert(d);
+#ifdef MIXED_DIR
+    if (carts) {
+        /* The existing VM fault fixture binds probe at startup. */
+        static const cart_service_t probe = {.name = "probe", .version = 1u};
+        assert(cart_register_service(d->host, &probe, NULL) == CART_OK);
+    }
+#endif
+    assert(desk_start(d, "launcher", NULL) == CART_OK);
 }
+
+static void boot(bool with_threads) { boot_device(with_threads, NULL); }
 
 /* Everything that happens without time passing, or for real a little of it. */
 static void settle(void)
@@ -287,8 +301,88 @@ static void test_small_device(void)
     small = false;
 }
 
+#ifdef MIXED_DIR
+static void start_music(bool with_threads)
+{
+    boot_device(with_threads, MIXED_DIR);
+    settle();
+    tap("音乐");
+    tap("播放");
+    if (threads) {
+        for (uint32_t i = 0u; atomic_load(&pcm.frames) == 0u; ++i) {
+            assert(i < 5000u);
+            nap_us(1000u);
+        }
+    } else pass(500u);
+    key(DESK_KEY_HOME);
+    assert(front("launcher") && sees("星砂") && sees("rogue"));
+}
+
+static void check_recovery(const live_t *baseline, const cart_mem_stats_t *first, uint32_t round)
+{
+    assert(front("launcher") && sees("星砂") && d->stop == CART_STOP_NONE);
+    assert(!d->vm_runner.vm.rw && cart_loader_live(&d->cart_loader) == 0u);
+    assert(mod_timer_tick(d->timer) == UINT32_MAX);
+    const cart_mem_stats_t m = mem();
+    assert(total(&m.app_pool) == total(&first->app_pool) && total(&m.system) == total(&first->system) &&
+           total(&m.background) == total(&first->background));
+    same_allocs(baseline, "cartridge", round);
+    cart_audio_state_t audio;
+    assert(desk_audio(d, &audio) && audio.status == CART_AUDIO_PLAYING);
+    assert(atomic_load(&pcm.gaps) == 0u && atomic_load(&pcm.frames) != 0u);
+}
+
+static void test_mixed(void)
+{
+    start_music(false);
+    tap("星砂");
+    key(CART_KEY_BACK);
+    const live_t before = live();
+    const cart_mem_stats_t first = mem();
+    for (uint32_t i = 0u; i < 50u; ++i) {
+        tap("星砂");
+        assert(front("starsand") && d->vm_runner.vm.rw && sees("分数"));
+        key(CART_KEY_SELECT);
+        key(i % 2u ? DESK_KEY_HOME : CART_KEY_BACK);
+        pass(100u);
+        check_recovery(&before, &first, i);
+    }
+    assert(desk_destroy(d));
+}
+
+static void test_faults(void)
+{
+    start_music(true);
+    const live_t before = live();
+    const cart_mem_stats_t first = mem();
+    static const uint32_t faults[] = {ROGUE_WRITE_OUT, ROGUE_LOOP};
+    for (size_t i = 0; i < 2u; ++i) {
+        tap("rogue");
+        assert(front("rogue") && d->vm_runner.vm.rw);
+        const uint64_t start = real_now(NULL);
+        desk_key(d, faults[i]);
+        /* As in the window loop, run the next VM slice without sleeping. */
+        while (!front("launcher") || !sees("星砂")) {
+            (void)desk_step(d);
+            assert(d->stop == CART_STOP_NONE && real_now(NULL) - start < 5000000u);
+        }
+        const uint64_t elapsed = real_now(NULL) - start;
+        (void)fprintf(stderr, "%s to desktop in %llu us\n", i ? "loop" : "write", (unsigned long long)elapsed);
+#if !CARTOS_SANITIZED
+        assert(elapsed < 500000u);
+#endif
+        check_recovery(&before, &first, faults[i]);
+    }
+    assert(desk_destroy(d));
+}
+#endif
+
 int main(void)
 {
+#ifdef MIXED_DIR
+    test_faults();
+    test_mixed();
+#endif
     test_shared_resources();
     test_reader_out_of_memory();
     test_small_device();
