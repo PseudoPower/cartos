@@ -190,6 +190,7 @@ static void paint_others(walk_t *w, rdr_page_t *page, const rd_item_t *items, ui
         w->from = r->mark[k].offset;
         w->to = w->from + r->mark[k].length;
         if (w->from > page->last || w->to <= page->from) continue;
+        page->meta.flags |= CART_READER_PAGE_MARKS;
         for (uint32_t i = 0u; i < n; ++i) {
             w->line = &items[i];
             if (!touches(w->line, w->from, w->to)) continue;

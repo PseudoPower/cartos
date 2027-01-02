@@ -8,7 +8,7 @@
  * memory there is only where each mark is; what it says stays in the file. Every
  * change writes the file anew with one record replaced or added, so that fields
  * and records this version does not know stay as they are. */
-#define KIND   2u
+#define KIND   CART_IKU_NOTES
 #define ENDING ".ikn"
 #define STEP   4096u /* read and written at a time */
 
@@ -118,13 +118,13 @@ static cart_err_t read_all(rdr_doc_t *d, window_t *w)
 {
     rdr_marks_t *m = &d->marks;
     const ikb_alloc_t alloc = {.alloc = rdr_budget_alloc, .free = rdr_budget_free, .ctx = &d->budget};
-    rdr_iku_t h = {.book = m->book};
-    const uint8_t *head = look_at(w, 0u, RDR_IKU_HEAD);
+    cart_iku_t h = {.book = m->book};
+    const uint8_t *head = look_at(w, 0u, CART_IKU_HEAD);
     if (!head) return w->err != CART_OK ? w->err : CART_ERR_NOT_FOUND;
-    const cart_err_t err = rdr_iku_decode(head, KIND, w->size, &h);
+    const cart_err_t err = cart_iku_decode(head, KIND, w->size, &h);
     if (err != CART_OK) return err;
     uint32_t crc = 0u;
-    for (uint32_t at = RDR_IKU_HEAD; at < w->size;) {
+    for (uint32_t at = CART_IKU_HEAD; at < w->size;) {
         const uint32_t n = w->size - at < STEP ? w->size - at : STEP;
         const uint8_t *p = look_at(w, at, n);
         if (!p) return w->err;
@@ -132,7 +132,7 @@ static cart_err_t read_all(rdr_doc_t *d, window_t *w)
         at += n;
     }
     if (crc != h.crc) return CART_ERR_NOT_FOUND;
-    uint32_t at = RDR_IKU_HEAD;
+    uint32_t at = CART_IKU_HEAD;
     for (uint32_t i = 0u; i < h.records; ++i) {
         const uint8_t *p = look_at(w, at, 4u);
         if (!p) return w->err != CART_OK ? w->err : CART_ERR_NOT_FOUND;
@@ -207,7 +207,7 @@ static cart_rd_t field(const uint8_t *record, uint32_t len, uint32_t wanted)
 {
     cart_rd_t r = cart_rd_init(record, len), v;
     uint32_t tag;
-    while (rdr_next_field(&r, &tag, &v)) {
+    while (cart_iku_field(&r, &tag, &v)) {
         if (tag == wanted) return v;
     }
     return cart_rd_init(NULL, 0u);
@@ -340,7 +340,7 @@ static void merge(const rdr_marks_t *m, const uint8_t *old, uint32_t old_len, ca
 {
     cart_rd_t r = cart_rd_init(old, old_len), v;
     uint32_t tag, next = 0u;
-    while (rdr_next_field(&r, &tag, &v)) {
+    while (cart_iku_field(&r, &tag, &v)) {
         for (; next < m->edits && m->edit[next].tag <= tag; ++next) {
             const rdr_field_t *e = &m->edit[next];
             if (!e->drop) put_field(w, e->tag, e->data, e->len);
@@ -411,11 +411,11 @@ static cart_err_t write_file(rdr_doc_t *d, uint32_t i, const uint8_t *rec, uint3
 {
     rdr_marks_t *m = &d->marks;
     const bool old = m->file_size != 0u;
-    const uint32_t at = i < m->count ? m->mark[i].at : old ? m->file_size : RDR_IKU_HEAD;
+    const uint32_t at = i < m->count ? m->mark[i].at : old ? m->file_size : CART_IKU_HEAD;
     const uint32_t behind = i < m->count ? at + m->mark[i].size : at;
     char path[RDR_USER_PATH];
     uint64_t size = 0u;
-    copy_t c = {.d = d, .at = RDR_IKU_HEAD};
+    copy_t c = {.d = d, .at = CART_IKU_HEAD};
     c.buf = (uint8_t *)take(d, STEP);
     cart_err_t err = c.buf ? CART_OK : no_room(d);
     if (err == CART_OK && old) {
@@ -424,14 +424,14 @@ static cart_err_t write_file(rdr_doc_t *d, uint32_t i, const uint8_t *rec, uint3
     }
     if (err == CART_OK) err = d->store.create(d->store.ctx, path, rdr_user_path(m->book, ".new", path), &c.to);
     if (err == CART_OK) {
-        if (old) append_old(&c, RDR_IKU_HEAD, at);
+        if (old) append_old(&c, CART_IKU_HEAD, at);
         append(&c, rec, len);
         if (old) append_old(&c, behind, m->file_size);
-        const rdr_iku_t h = {
-            .records = m->count + (i < m->count ? 0u : 1u), .body = c.at - RDR_IKU_HEAD, .crc = c.crc, .book = m->book
+        const cart_iku_t h = {
+            .records = m->count + (i < m->count ? 0u : 1u), .body = c.at - CART_IKU_HEAD, .crc = c.crc, .book = m->book
         };
-        uint8_t head[RDR_IKU_HEAD];
-        rdr_iku_encode(head, KIND, &h);
+        uint8_t head[CART_IKU_HEAD];
+        cart_iku_encode(head, KIND, &h);
         if (c.err == CART_OK) c.err = d->store.write_at(d->store.ctx, c.to, 0u, head, sizeof(head));
     }
     if (c.from) d->files.close(d->files.ctx, c.from);
@@ -489,7 +489,7 @@ static cart_err_t commit(rdr_doc_t *d, const rdr_writer_t *by, uint32_t i, bool 
     if (err != CART_OK) return err;
     ++m->rev;
     if (fresh) {
-        m->mark[i].at = m->file_size != 0u ? m->file_size : RDR_IKU_HEAD;
+        m->mark[i].at = m->file_size != 0u ? m->file_size : CART_IKU_HEAD;
         m->mark[i].size = len;
         ++m->count;
         m->file_size = m->mark[i].at + len;

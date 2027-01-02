@@ -20,6 +20,14 @@ static void fail(cart_reader_ui_t *r, cart_err_t err)
     }
 }
 
+/* The document stays, and so does the wish. */
+static void miss(cart_reader_ui_t *r)
+{
+    r->err = CART_ERR_NOT_FOUND;
+    r->turns = 0;
+    r->missing = true;
+}
+
 static cart_err_t set_surface(const cart_reader_ui_t *r, cart_handle_t surface)
 {
     uint8_t batch[28]; /* SET_PROP (16) + COMMIT (12) */
@@ -55,6 +63,7 @@ static cart_err_t render(cart_reader_ui_t *r, cart_reader_loc_t where)
     };
     cart_reader_render_encode(&w, &q);
     r->asked = where;
+    r->missing = false;
     return cart_svc_start(r->svc_id, CART_READER_OP_RENDER, req, w.len, &r->request);
 }
 
@@ -213,6 +222,9 @@ bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev)
         if (r->status == CART_READER_UI_CLOSED) { /* answered after close */
             cart_handle_t late = ev->handle;
             drop(&late);
+        } else if (ev->arg1 == CART_ERR_NOT_FOUND && r->doc != CART_HANDLE_INVALID) {
+            miss(r);
+            if (r->has_goal) (void)proceed(r);
         } else if (ev->arg1 != CART_OK) {
             fail(r, (cart_err_t)ev->arg1);
         } else if (r->doc == CART_HANDLE_INVALID) {
@@ -278,7 +290,7 @@ cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *
     const cart_err_t err = send_style(r);
     if (err != CART_OK) return err;
     /* Stay on course: a turn already under way must not be undone. */
-    if (!r->has_goal) r->goal = r->request != 0u ? r->asked : r->at.start;
+    if (!r->has_goal) r->goal = r->request != 0u || r->missing ? r->asked : r->at.start;
     r->has_goal = true;
     return proceed(r);
 }
@@ -296,7 +308,7 @@ cart_err_t cart_reader_ui_relayout(cart_reader_ui_t *r)
     r->width = w;
     r->height = h;
     if (r->doc == CART_HANDLE_INVALID) return CART_OK;
-    if (!r->has_goal) r->goal = r->request != 0u ? r->asked : r->at.start;
+    if (!r->has_goal) r->goal = r->request != 0u || r->missing ? r->asked : r->at.start;
     r->has_goal = true;
     return proceed(r);
 }

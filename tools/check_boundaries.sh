@@ -36,9 +36,9 @@ core_headers=$(ls core/include core/src | grep '\.h$' | tr '\n' '|' | sed 's/|$/
 std='stdbool\.h|stddef\.h|stdint\.h|string\.h'
 
 # Modules own no thread, file or window: those come from ports/. Of the engines
-# only ibreader and inkbook put their headers in a directory.
+# only ibreader, inkbook and libweread put their headers in a directory.
 module_source_ok() {
-    includes_ok "$1" "$std|stdlib\.h|limits\.h|math\.h|stdatomic\.h" "((reader|ikb)/)?[^/\"]+\.h"
+    includes_ok "$1" "$std|stdlib\.h|limits\.h|math\.h|stdatomic\.h" "((reader|ikb|weread)/)?[^/\"]+\.h"
 }
 core_source_ok() { includes_ok "$1" "$std" "$abi_headers|$core_headers"; }
 

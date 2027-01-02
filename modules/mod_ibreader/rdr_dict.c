@@ -87,7 +87,7 @@ static cart_err_t look_into(rdr_dict_t *k, void *file, uint64_t size)
     cart_rd_t r = cart_rd_init(meta, n), v;
     uint32_t tag;
     bool from = false, to = false;
-    while (rdr_next_field(&r, &tag, &v)) {
+    while (cart_iku_field(&r, &tag, &v)) {
         if (tag == M_FROM) from = speaks(v, "en");
         if (tag == M_TO) to = speaks(v, "zh");
     }
@@ -360,7 +360,7 @@ static bool collect(const uint8_t *raw, uint32_t size, const char *w, uint32_t n
         cart_rd_t e = cart_rd_init(at, bytes), v, text = cart_rd_init(NULL, 0u);
         uint32_t tag;
         bool is = false;
-        while (rdr_next_field(&e, &tag, &v)) {
+        while (cart_iku_field(&e, &tag, &v)) {
             if (tag == E_WORD) is = compare(v, w, n) == 0;
             if (tag == wanted) text = v;
         }

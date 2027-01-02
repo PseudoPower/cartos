@@ -2,6 +2,10 @@
 
 #include "desk.h"
 #include "replay.h"
+#if CARTOS_WITH_WEREAD
+#include "pretend_weread.h"
+#include "wr_hal_posix.h"
+#endif
 #if CARTOS_WITH_SDL
 #include "window.h"
 #endif
@@ -18,6 +22,7 @@ typedef struct {
     const char *replay;
     bool        keep;
     bool        launcher;
+    const char *weread; /* a file, or "pretend" */
     desk_cfg_t  desk;
     char        folder[1024]; /* parent of a single book or cartridge */
 } options_t;
@@ -41,6 +46,10 @@ static int usage(const char *problem, const char *detail)
                 "  --status-bar      time, what plays and the battery above every application\n"
                 "  --battery N       pretends to have a battery with N per cent, also \"N usb\",\n"
                 "                    \"N charging\" and \"N full\"\n"
+#if CARTOS_WITH_WEREAD
+                "  --weread FILE     with WeRead, which keeps its login in this file. \"pretend\" for a\n"
+                "                    made up account and server. Books go to the library\n"
+#endif
                 "  --disk            with both of these: an application that lends the card to\n"
                 "                    a computer, which the script plays\n", problem ? stderr : stdout);
     return problem ? EXIT_USAGE : EXIT_FINE;
@@ -159,6 +168,8 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
         } else if (strcmp(a, "--battery") == 0) {
             if (!desk_battery_parse(v, &o->desk.supply)) return usage("not a battery: ", v);
             o->desk.battery = true;
+        } else if (strcmp(a, "--weread") == 0 && CARTOS_WITH_WEREAD && product->weread_apps) {
+            o->weread = v;
         } else if (strcmp(a, "--font") == 0) {
             o->desk.font = v;
         } else if (strcmp(a, "--headless-replay") == 0) {
@@ -174,6 +185,8 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
         }
     }
     if (o->desk.disk && !(o->desk.player && o->replay)) return usage("--disk needs --player and a script", "");
+    if (o->weread && o->desk.player) return usage("no books with --player", "");
+    if (o->weread && o->replay && !o->keep) return usage("--weread writes to the library: needs --keep", "");
     if (o->desk.player && !o->app && !o->command && !open_path) o->launcher = true;
     if (open_path) {
         if (o->desk.player) return usage("no books with --player", "");
@@ -332,6 +345,21 @@ static int show(const options_t *o, const char *app)
 #endif
 }
 
+static int run(options_t *o, const host_product_t *product)
+{
+    if (o->command) {
+        o->desk.home = NULL;
+        return look(o);
+    }
+    if (o->launcher) o->desk.home = product->home;
+    const char *app = o->app ? o->app : product->home;
+    return o->replay ? replay(o, app) : show(o, app);
+}
+
+#if CARTOS_WITH_WEREAD
+static void cancel_real(void *real, bool on) { wr_hal_posix_set_cancelled((wr_hal_posix_t *)real, on); }
+#endif
+
 int cartos_host_main(int argc, char **argv, const host_product_t *product)
 {
     options_t o = {.desk = {.width = 680u, .height = 1212u, .dpi = 300u, .fmt = CART_PIX_I4}};
@@ -358,13 +386,29 @@ int cartos_host_main(int argc, char **argv, const host_product_t *product)
     o.desk.untouched = o.replay != NULL && !o.keep;
     if (o.desk.font && strcmp(o.desk.font, "none") == 0) o.desk.font = NULL;
     else if (!o.desk.font && !o.command && !o.desk.player) o.desk.font = system_font();
-    o.desk.apps = o.desk.disk ? product->disk_apps : o.desk.player ? product->player_apps : product->apps;
+    o.desk.apps = o.desk.disk ? product->disk_apps : o.desk.player ? product->player_apps
+                : o.weread ? product->weread_apps : product->apps;
     o.desk.max_alloc = product->max_alloc;
-    if (o.command) {
-        o.desk.home = NULL;
-        return look(&o);
+    if (!o.weread) return run(&o, product);
+#if CARTOS_WITH_WEREAD
+    static pretend_weread_t pretend;
+    wr_hal_t net;
+    if (strcmp(o.weread, "pretend") == 0) {
+        pretend_weread_init(&pretend);
+        net = pretend_weread_net(&pretend);
+        o.desk.weread = &net;
+        o.desk.weread_cancel = pretend_weread_cancel;
+        return run(&o, product);
     }
-    if (o.launcher) o.desk.home = product->home;
-    const char *app = o.app ? o.app : product->home;
-    return o.replay ? replay(&o, app) : show(&o, app);
+    wr_hal_posix_t *real = wr_hal_posix_create(o.weread, false);
+    if (!real) return usage("cannot use ", o.weread);
+    wr_hal_posix_fill(real, &net);
+    o.desk.weread = &net;
+    o.desk.weread_cancel = cancel_real;
+    const int code = run(&o, product);
+    wr_hal_posix_destroy(real);
+    return code;
+#else
+    return EXIT_USAGE;
+#endif
 }

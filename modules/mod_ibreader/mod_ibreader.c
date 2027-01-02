@@ -1017,3 +1017,22 @@ cart_err_t mod_ibreader_destroy(mod_ibreader_t *m)
     m->sys.free_fn(m->sys.ctx, m);
     return CART_OK;
 }
+
+bool mod_ibreader_picture(void *ctx, const uint8_t *data, size_t len, uint16_t max, uint8_t *grey, uint16_t *side)
+{
+    mod_ibreader_t *m = (mod_ibreader_t *)ctx;
+    rdr_budget_t budget = {.sys = &m->sys, .limit = 1024u * 1024u};
+    atomic_init(&budget.cancelled, false);
+    const rd_image_decoder_t d = rdr_image_decoder(&budget);
+    const ikb_image_info_t info = {0};
+    rd_bitmap_t b = {0};
+    if (d.decode(d.ctx, &info, data, len, max, max, &b) != IKB_OK) return false;
+    const uint16_t n = b.width < b.height ? b.width : b.height;
+    const bool fits = n != 0u && n <= max; /* not if the decoder left it as it was */
+    for (uint32_t y = 0u; y < n && fits; ++y) {
+        memcpy(grey + (size_t)y * n, b.pixels + (size_t)(y + (b.height - n) / 2u) * b.stride + (b.width - n) / 2u, n);
+    }
+    *side = n;
+    d.release(d.ctx, &b);
+    return fits;
+}

@@ -52,4 +52,8 @@ void           mod_ibreader_hold(mod_ibreader_t *m, bool on);
 /* Any thread: something is queued, running, being converted or about to be written. */
 bool           mod_ibreader_busy(mod_ibreader_t *m);
 
+/* Any thread: the middle of a JPEG or PNG in shades of grey, side x side, which is at
+ * most max; larger ones are made smaller. grey has room for max x max. */
+bool           mod_ibreader_picture(void *m, const uint8_t *data, size_t len, uint16_t max, uint8_t *grey, uint16_t *side);
+
 #endif /* CARTOS_MOD_IBREADER_H */

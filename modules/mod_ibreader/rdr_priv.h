@@ -1,6 +1,7 @@
 #ifndef CARTOS_RDR_PRIV_H
 #define CARTOS_RDR_PRIV_H
 
+#include "cart_iku.h"
 #include "cart_reader_v1.h"
 #include "mod_ibreader.h"
 
@@ -90,22 +91,9 @@ void       rdr_anchor_encode(cart_wr_t *w, const rdr_anchor_t *a);
 bool       rdr_anchor_decode(cart_rd_t r, rdr_anchor_t *a);
 
 /* What the files in cartos/user have in common. */
-#define RDR_IKU_HEAD  32u
 #define RDR_USER_PATH 33u
-typedef struct {
-    uint32_t records;
-    uint32_t body; /* bytes after the head, and their sum */
-    uint32_t crc;
-    uint64_t book;
-} rdr_iku_t;
 /* ending: four characters. Returns the length. */
 size_t     rdr_user_path(uint64_t book, const char *ending, char path[RDR_USER_PATH]);
-void       rdr_iku_encode(uint8_t out[RDR_IKU_HEAD], uint32_t kind, const rdr_iku_t *h);
-/* For out->book and a file of this size. CART_ERR_VERSION for what a later version
- * has written, NOT_FOUND for anything else that is not right. */
-cart_err_t rdr_iku_decode(const uint8_t in[RDR_IKU_HEAD], uint32_t kind, uint64_t size, rdr_iku_t *out);
-/* The next field of a record. False at the end, or when it does not fit. */
-bool       rdr_next_field(cart_rd_t *r, uint32_t *tag, cart_rd_t *value);
 
 /* ---- rdr_marks.c: marks, notes and bookmarks ---- */
 enum {

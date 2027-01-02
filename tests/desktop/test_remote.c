@@ -204,6 +204,7 @@ static void test_marks(void)
     ++other.rev;
     const shown_t dotted = page(doc, 1u, 0u);
     assert(dotted.look != plain.look && dotted.dark > plain.dark);
+    assert((plain.at.flags & CART_READER_PAGE_MARKS) == 0u && (dotted.at.flags & CART_READER_PAGE_MARKS) != 0u);
     cart_reader_selection_t s = pick(doc, CART_READER_SELECT_LOOK, 60, 200);
     assert(s.flags == CART_READER_SELECTION_OTHERS && s.mark == 9u && s.at.offset == first.at.offset && s.length == first.length);
     assert(s.bottom > s.top);

@@ -282,6 +282,10 @@ static cart_reader_marks_result_t looked(cart_reader_marks_t *m, const cart_ui_t
     }
     m->top = s.top;
     m->bottom = s.bottom;
+    if ((s.flags & CART_READER_SELECTION_OTHERS) != 0u) {
+        m->others = s.mark;
+        return CART_READER_MARKS_OTHERS;
+    }
     if (s.mark == 0u) { /* a word with its meaning above */
         m->from = s.at;
         m->length = s.length;

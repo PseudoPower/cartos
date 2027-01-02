@@ -1,0 +1,80 @@
+# The code to scan, which a made-up phone confirms after a while.
+app weread
+tap 用微信登录
+see 请用微信扫描二维码
+wait 5000
+see 渡口夜话
+see 佚名 · 30%
+
+# Chapters come as they are asked for; the last one is not paid for.
+tap 渡口夜话
+wait 500
+miss 正在打开
+tap 270 500
+wait 300
+tap 目录
+wait 300
+tap 第四夜
+wait 500
+see 这一章还没有购买
+tap 返回
+miss 再试一次
+
+# What others have underlined, what they say, and who answers.
+tap 270 500
+wait 300
+tap 目录
+wait 300
+tap 第一夜
+wait 500
+mark
+tap 270 200
+wait 300
+see 大家的想法 · 23
+see 读者1 · 300 赞
+tap 看 2 条回复
+wait 300
+see 回复 · 2
+see 读者乙 回复 读者甲
+tap 返回
+wait 300
+tap 下一页
+see 读者3
+tap 下一页
+see 接上页
+tap 上一页
+tap 上一页
+see 读者1
+tap 关闭
+same
+
+# Without them the page is plain, and a tap is only a tap.
+tap 270 500
+wait 300
+tap 更多
+tap 看大家的想法
+wait 300
+see 下载全书 3/4
+tap 关闭
+changed
+tap 270 200
+wait 300
+miss 大家的想法
+see 目录
+tap 书架
+wait 300
+
+# Another kind of book, one that cannot be opened, and the way out.
+tap The Ferry
+wait 800
+miss 书架
+key back
+wait 300
+tap 船只图册
+see 这种格式的书打不开
+tap 返回
+tap 更多
+see 测试读者
+tap 退出登录
+wait 500
+see 用微信登录

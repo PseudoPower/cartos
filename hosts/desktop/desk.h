@@ -13,6 +13,12 @@
 #if CARTOS_WITH_VM
 #include "rv32vm_runner.h"
 #endif
+#ifndef CARTOS_WITH_WEREAD
+#define CARTOS_WITH_WEREAD 0
+#endif
+#if CARTOS_WITH_WEREAD
+#include "mod_weread.h"
+#endif
 #include "cart_soft_panel.h"
 #include "cart_ui_lvgl.h"
 #include "mod_audio.h"
@@ -30,6 +36,7 @@
 #define DESK_IDLE UINT32_MAX
 #define DESK_SERVICES 8u
 #define DESK_MAX_CARTS 64u
+#define DESK_WORKERS 3u
 
 /* CART_KEY_* and the keys that stay with the host. */
 enum { DESK_KEY_HOME = 100, DESK_KEY_VOLUME_UP = 101, DESK_KEY_VOLUME_DOWN = 102, DESK_KEY_BRIGHTER = 103,
@@ -59,6 +66,10 @@ typedef struct {
     bool                   status_bar; /* as on a device that has no other place for time and battery */
     bool                   player;   /* a pocket player: keys, a bitmap font, its memory, no books */
     cart_power_state_t     supply;   /* at the start, with battery */
+#if CARTOS_WITH_WEREAD
+    const wr_hal_t        *weread;   /* its network and account; NULL = no such service. Writes to the library */
+    void                 (*weread_cancel)(void *ctx, bool on); /* ctx of weread */
+#endif
     size_t                 max_alloc; /* larger requests fail, 0 = no limit */
 } desk_cfg_t;
 
@@ -73,7 +84,7 @@ typedef struct {
     atomic_uint      pass; /* ... after this many */
 } desk_sys_t;
 
-enum { DESK_SYS_HOST = 0, DESK_SYS_FONT = 1, DESK_SYS_READER = 2, DESK_SYS_AUDIO = 3, DESK_SYS_COUNT = 4 };
+enum { DESK_SYS_HOST = 0, DESK_SYS_FONT = 1, DESK_SYS_READER = 2, DESK_SYS_AUDIO = 3, DESK_SYS_WEREAD = 4, DESK_SYS_COUNT = 5 };
 
 /* What was chosen for some applications. Nothing outlives the process. */
 typedef struct {
@@ -107,7 +118,13 @@ struct desk {
     cart_power_state_t   supply_shown;
     desk_full_t          full[DESK_FULL];
     cart_disk_state_t    disk_state;  /* what desk_computer() made of it */
-    cart_worker_t        worker[2];   /* reader, audio */
+    cart_worker_t        worker[DESK_WORKERS]; /* reader, audio, weread */
+#if CARTOS_WITH_WEREAD
+    mod_weread_t        *weread;      /* NULL = none */
+    cart_service_t       weread_service;
+    atomic_bool          weread_poked; /* these two without threads */
+    uint64_t             weread_at;
+#endif
     cart_native_runner_t runner;
     cart_static_loader_t loader;
     cart_source_t        source;

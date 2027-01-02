@@ -64,3 +64,21 @@ set(CARTOS_IBREADER_SRC ${ibreader_src})
 if(NOT CARTOS_MINIZ_DIR)
     set(CARTOS_MINIZ_DIR ${ibreader_src}/external/inkbook/third_party)
 endif()
+
+# ---- libweread, with the inkbook of ibreader ----
+# Its repository is not public, so it is never fetched: without a tree there is
+# no WeRead. Wants curl and zlib of the system.
+set(CARTOS_WEREAD_DIR "" CACHE PATH "libweread source tree, the directory with its CMakeLists.txt; empty = without WeRead")
+set(CARTOS_WITH_WEREAD OFF)
+if(CARTOS_WEREAD_DIR)
+    set(CARTOS_WITH_WEREAD ON)
+    set(WEREAD_BUILD_CLI OFF)
+    set(WEREAD_BUILD_TESTS OFF)
+    set(WR_WITH_IKB ON)
+    add_subdirectory(${CARTOS_WEREAD_DIR} ${CMAKE_BINARY_DIR}/_deps/weread-build EXCLUDE_FROM_ALL)
+    foreach(t weread weread_posix)
+        target_compile_options(${t} PRIVATE ${CARTOS_SAN_FLAGS} -Wno-error)
+        get_target_property(inc ${t} INTERFACE_INCLUDE_DIRECTORIES)
+        set_target_properties(${t} PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${inc}")
+    endforeach()
+endif()

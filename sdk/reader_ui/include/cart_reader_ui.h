@@ -11,6 +11,10 @@
  * When the host changes the room for the canvas, the page is laid out again and
  * starts with the same text.
  *
+ * A book of another service may lack the chapter asked for. Then missing is set and
+ * the view waits, with the page before if there was one: once the chapter asked.chapter
+ * has come, cart_reader_ui_go_to() with asked. Any other place will do too.
+ *
  * Lives in the app's state. Pass every event to cart_reader_ui_event first.
  * At most one page is asked for at a time; swipes made meanwhile are carried out in
  * turn, and a later go_to or style replaces an earlier one still waiting. */
@@ -35,6 +39,7 @@ typedef struct {
     bool                    resume;   /* goal: where the book was left */
     bool                    styled;   /* style is set, else the service decides */
     bool                    preparing;  /* the page asked for is in a chapter not converted yet */
+    bool                    missing;    /* asked is in a chapter that is not there. See below */
     bool                    look_ahead; /* the page shown has not been followed up yet */
     cart_reader_ui_status_t status;
     cart_err_t              err;      /* last failure; a READY page stays up */

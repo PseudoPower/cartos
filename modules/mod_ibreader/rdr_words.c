@@ -7,7 +7,7 @@
 /* The words a person knows: the .ikw of InkBook, docs/companion-formats.md there,
  * sections 4 and 7. The whole file is in memory, a thousand words are 60 KB. Every
  * change writes it anew; fields and records this version does not know stay. */
-#define KIND     4u
+#define KIND     CART_IKU_WORDS
 #define PATH     "cartos/user/en.ikw"
 #define WORK     "cartos/user/en.new"
 #define ASIDE    "cartos/user/en.ikw.bad"
@@ -31,7 +31,7 @@ static record_t read_record(const uint8_t *at, uint32_t size)
     cart_rd_t r = cart_rd_init(at, size), v;
     record_t out = {.ok = true};
     uint32_t tag, seen = 0u;
-    while (rdr_next_field(&r, &tag, &v)) {
+    while (cart_iku_field(&r, &tag, &v)) {
         if (tag == 0u || tag > W_DEVICE || (seen & 1u << tag) != 0u) continue;
         seen |= 1u << tag;
         if (tag == W_WORD) out.word = v;
@@ -103,12 +103,12 @@ void rdr_words_free(rdr_dict_t *k)
 /* NOT_FOUND: damaged. */
 static cart_err_t index_all(rdr_dict_t *k)
 {
-    rdr_iku_t h = {.book = 0u};
-    if (k->file_len < RDR_IKU_HEAD) return CART_ERR_NOT_FOUND;
-    const cart_err_t err = rdr_iku_decode(k->file, KIND, k->file_len, &h);
+    cart_iku_t h = {.book = 0u};
+    if (k->file_len < CART_IKU_HEAD) return CART_ERR_NOT_FOUND;
+    const cart_err_t err = cart_iku_decode(k->file, KIND, k->file_len, &h);
     if (err != CART_OK) return err;
-    if (ikb_crc32(k->file + RDR_IKU_HEAD, h.body) != h.crc) return CART_ERR_NOT_FOUND;
-    cart_rd_t r = cart_rd_init(k->file + RDR_IKU_HEAD, h.body);
+    if (ikb_crc32(k->file + CART_IKU_HEAD, h.body) != h.crc) return CART_ERR_NOT_FOUND;
+    cart_rd_t r = cart_rd_init(k->file + CART_IKU_HEAD, h.body);
     for (uint32_t i = 0u; i < h.records; ++i) {
         const uint32_t size = cart_rd_u32(&r);
         const uint8_t *at = cart_rd_take(&r, size);
@@ -184,7 +184,7 @@ static void put_record(cart_wr_t *w, const rdr_writer_t *by, const char *word, u
     }
     cart_rd_t r = cart_rd_init(old, old ? old_size : 0u), v;
     uint32_t tag;
-    while (rdr_next_field(&r, &tag, &v)) {
+    while (cart_iku_field(&r, &tag, &v)) {
         if (tag != 0u && tag <= W_DEVICE) continue;
         put_tag(w, tag, v.len);
         cart_wr_bytes(w, v.buf, v.len);
@@ -195,7 +195,7 @@ static void put_record(cart_wr_t *w, const rdr_writer_t *by, const char *word, u
 static bool find_record(const rdr_dict_t *k, const char *word, uint32_t n, uint32_t *at, uint32_t *size)
 {
     cart_rd_t r = cart_rd_init(k->file, k->file_len);
-    (void)cart_rd_take(&r, RDR_IKU_HEAD);
+    (void)cart_rd_take(&r, CART_IKU_HEAD);
     for (uint32_t i = 0u; i < k->records; ++i) {
         *at = (uint32_t)r.pos;
         const uint32_t bytes = cart_rd_u32(&r);
@@ -225,7 +225,7 @@ cart_err_t rdr_words_set(rdr_dict_t *k, const rdr_writer_t *by, const char *word
         k->file_len = k->records = 0u;
         k->damaged = false;
     }
-    const uint32_t len = k->file ? k->file_len : RDR_IKU_HEAD;
+    const uint32_t len = k->file ? k->file_len : CART_IKU_HEAD;
     uint32_t at = len, size = 0u;
     const bool old = find_record(k, word, n, &at, &size);
     if (!old) {
@@ -237,19 +237,19 @@ cart_err_t rdr_words_set(rdr_dict_t *k, const rdr_writer_t *by, const char *word
     uint8_t *to = (uint8_t *)take(k, room);
     if (!to) return CART_ERR_NOMEM;
     cart_wr_t w = cart_wr_init(to, room);
-    cart_wr_zero(&w, RDR_IKU_HEAD);
-    if (k->file) cart_wr_bytes(&w, k->file + RDR_IKU_HEAD, at - RDR_IKU_HEAD);
+    cart_wr_zero(&w, CART_IKU_HEAD);
+    if (k->file) cart_wr_bytes(&w, k->file + CART_IKU_HEAD, at - CART_IKU_HEAD);
     const size_t start = w.len;
     cart_wr_u32(&w, 0u);
     put_record(&w, by, word, n, on, old ? k->file + at + 4u : NULL, old ? size - 4u : 0u);
     cart_wr_t s = cart_wr_init(to + start, 4u);
     cart_wr_u32(&s, (uint32_t)(w.len - start - 4u));
     if (k->file) cart_wr_bytes(&w, k->file + at + size, len - at - size);
-    const rdr_iku_t h = {
-        .records = k->records + (old ? 0u : 1u), .body = (uint32_t)(w.len - RDR_IKU_HEAD),
-        .crc = ikb_crc32(to + RDR_IKU_HEAD, w.len - RDR_IKU_HEAD)
+    const cart_iku_t h = {
+        .records = k->records + (old ? 0u : 1u), .body = (uint32_t)(w.len - CART_IKU_HEAD),
+        .crc = ikb_crc32(to + CART_IKU_HEAD, w.len - CART_IKU_HEAD)
     };
-    rdr_iku_encode(to, KIND, &h);
+    cart_iku_encode(to, KIND, &h);
     err = w.bad ? CART_ERR_FAULT : write_file(k, PATH, sizeof(PATH) - 1u, to, w.len);
     if (err != CART_OK) {
         give(k, to);

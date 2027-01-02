@@ -111,6 +111,9 @@ static cart_sys_hal_t sys_of(desk_t *d, uint32_t part)
 }
 
 static void poke_audio(void *ctx) { atomic_store(&((desk_t *)ctx)->audio_poked, true); }
+#if CARTOS_WITH_WEREAD
+static void poke_weread(void *ctx) { atomic_store(&((desk_t *)ctx)->weread_poked, true); }
+#endif
 
 static void log_line(void *ctx, const char *app_id, int level, const char *msg, size_t len)
 {
@@ -188,6 +191,7 @@ static bool authorize(void *ctx, const char *app_id, const char *service, uint16
     (void)ctx;
     (void)version;
     if (strcmp(service, CART_DISK_SERVICE) == 0) return strcmp(app_id, "disk") == 0;
+    if (strcmp(service, "weread") == 0) return strcmp(app_id, "weread") == 0;
     return strcmp(service, CART_FILES_SERVICE) != 0 || strcmp(app_id, "music") == 0 ||
            strcmp(app_id, "inkbook_reader") == 0;
 }
@@ -305,6 +309,29 @@ static void random_bytes(uint8_t *out, size_t n)
     if (f) (void)fclose(f);
 }
 
+#if CARTOS_WITH_WEREAD
+static bool weread_picture(void *ctx, const uint8_t *data, size_t len, uint16_t max, uint8_t *grey, uint16_t *side)
+{
+    return mod_ibreader_picture(((desk_t *)ctx)->reader, data, len, max, grey, side);
+}
+
+/* Before the reader, which has its books from there. The pictures are the reader's. */
+static cart_err_t create_weread(desk_t *d)
+{
+    const desk_cfg_t *c = &d->cfg;
+    if (!c->weread) return CART_OK;
+    if (c->untouched) return CART_ERR_DENIED;
+    const cart_sys_hal_t sys = sys_of(d, DESK_SYS_WEREAD);
+    const mod_weread_cfg_t cfg = {
+        .sys = &sys, .net = c->weread, .cancel = c->weread_cancel, .root = c->library,
+        .files = cart_posix_files_interface(&d->files), .store = cart_posix_store_interface(&d->files),
+        .notify = c->threads ? (cart_notify_t){cart_worker_notify, &d->worker[2]} : (cart_notify_t){poke_weread, d},
+        .picture = weread_picture, .picture_ctx = d
+    };
+    return mod_weread_create(&cfg, &d->weread);
+}
+#endif
+
 static bool create_modules(desk_t *d)
 {
     const desk_cfg_t *c = &d->cfg;
@@ -354,6 +381,11 @@ static bool create_modules(desk_t *d)
     if (err != CART_OK) return complain("cannot start timers", err);
     err = mod_files_create(&names, &d->names);
     if (err != CART_OK) return complain("cannot list files", err);
+#if CARTOS_WITH_WEREAD
+    err = c->player ? CART_OK : create_weread(d);
+    if (err != CART_OK) return complain("cannot start WeRead", err);
+    if (d->weread) reader.books = mod_weread_books(d->weread);
+#endif
     if (!c->player) err = mod_ibreader_create(&reader, &d->reader);
     if (err != CART_OK) return complain("cannot start the reader", err);
     err = mod_audio_create(&audio, &d->audio);
@@ -483,6 +515,12 @@ static bool create_host(desk_t *d)
         err = cart_profile_assemble(d->host, profile, impls, d->services,
                                     d->service, DESK_SERVICES, &d->missing);
     }
+#if CARTOS_WITH_WEREAD
+    if (err == CART_OK && d->weread) {
+        d->weread_service = mod_weread_service(d->weread);
+        err = cart_register_service(d->host, &d->weread_service, NULL);
+    }
+#endif
     if (err != CART_OK) return complain("cannot register the services", err);
     if (!charge_font(d)) return false;
     if (c->home) {
@@ -503,6 +541,10 @@ desk_t *desk_create(const desk_cfg_t *cfg)
 #endif
     d->files.root = -1;
     d->audio_at = UINT64_MAX;
+#if CARTOS_WITH_WEREAD
+    atomic_init(&d->weread_poked, false);
+    d->weread_at = UINT64_MAX;
+#endif
     atomic_init(&d->heap, 0u);
     atomic_init(&d->heap_peak, 0u);
     atomic_init(&d->woken, false);
@@ -514,13 +556,16 @@ desk_t *desk_create(const desk_cfg_t *cfg)
         atomic_init(&d->sys[i].pass, 0u);
         if (cart_posix_hal_init(&d->sys[i].posix, NULL, NULL) != CART_OK) abort();
     }
-    for (uint32_t i = 0u; i < 2u; ++i) {
+    for (uint32_t i = 0u; i < DESK_WORKERS; ++i) {
         if (cart_worker_init(&d->worker[i]) != CART_OK) abort();
     }
     bool ok = create_modules(d) && create_host(d);
     if (ok && cfg->threads) {
         ok = (!d->reader || cart_worker_start(&d->worker[0], mod_ibreader_work, d->reader) == CART_OK) &&
              cart_worker_start(&d->worker[1], mod_audio_work, d->audio) == CART_OK;
+#if CARTOS_WITH_WEREAD
+        ok = ok && (!d->weread || cart_worker_start(&d->worker[2], mod_weread_work, d->weread) == CART_OK);
+#endif
         if (!ok) (void)complain("cannot start a thread", CART_ERR_NOMEM);
     }
     if (ok) return d;
@@ -534,7 +579,10 @@ bool desk_destroy(desk_t *d)
 {
     bool ok = true;
     if (d->host) cart_host_shutdown(d->host);
-    for (uint32_t i = 0u; i < 2u; ++i) {
+#if CARTOS_WITH_WEREAD
+    if (d->weread) mod_weread_stop(d->weread);
+#endif
+    for (uint32_t i = 0u; i < DESK_WORKERS; ++i) {
         if (d->worker[i].running) cart_worker_stop(&d->worker[i]);
         cart_worker_deinit(&d->worker[i]);
     }
@@ -546,6 +594,9 @@ bool desk_destroy(desk_t *d)
         const cart_err_t err = mod_ibreader_destroy(d->reader);
         if (err != CART_OK) ok = complain("a book or page is still in use", err);
     }
+#if CARTOS_WITH_WEREAD
+    if (mod_weread_destroy(d->weread) != CART_OK) ok = complain("a book of WeRead is still in use", CART_ERR_BUSY);
+#endif
     if (d->font_ticket != 0u) (void)cart_mem_release(cart_host_memory(d->host), d->font_ticket);
     if (d->host) {
         const cart_err_t err = cart_host_destroy(d->host);
@@ -562,7 +613,7 @@ bool desk_destroy(desk_t *d)
 #endif
     if (d->files.root >= 0) cart_posix_files_deinit(&d->files);
     for (uint32_t i = 0u; i < DESK_SYS_COUNT; ++i) {
-        static const char *const names[DESK_SYS_COUNT] = {"host", "font", "reader", "audio"};
+        static const char *const names[DESK_SYS_COUNT] = {"host", "font", "reader", "audio", "WeRead"};
         cart_posix_hal_deinit(&d->sys[i].posix);
         const unsigned live = atomic_load(&d->sys[i].live);
         if (live == 0u) continue;
@@ -601,6 +652,14 @@ static bool work_inline(desk_t *d)
         d->audio_at = wait == CART_WORK_IDLE ? UINT64_MAX : now + wait;
         more = more || wait == CART_WORK_NOW;
     }
+#if CARTOS_WITH_WEREAD
+    const uint64_t then = sys_now(&d->sys[DESK_SYS_WEREAD]);
+    if (d->weread && (atomic_exchange(&d->weread_poked, false) || then >= d->weread_at)) {
+        const uint32_t wait = mod_weread_work(d->weread);
+        d->weread_at = wait == CART_WORK_IDLE ? UINT64_MAX : then + wait;
+        more = more || wait == CART_WORK_NOW;
+    }
+#endif
     return more;
 }
 
@@ -640,6 +699,10 @@ uint32_t desk_step(desk_t *d)
     if (!d->cfg.threads) {
         const uint32_t audio = until(sys_now(&d->sys[DESK_SYS_AUDIO]), d->audio_at);
         if (audio < wait) wait = audio;
+#if CARTOS_WITH_WEREAD
+        const uint32_t weread = until(sys_now(&d->sys[DESK_SYS_WEREAD]), d->weread_at);
+        if (weread < wait) wait = weread;
+#endif
     }
     return more || atomic_load(&d->woken) ? 0u : wait;
 }

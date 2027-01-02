@@ -16,7 +16,8 @@
 typedef enum {
     CART_READER_MARKS_NONE = 0,  /* not for the marks */
     CART_READER_MARKS_DONE = 1,
-    CART_READER_MARKS_MIDDLE = 2 /* a tap in the middle of the page: time for the menu */
+    CART_READER_MARKS_MIDDLE = 2, /* a tap in the middle of the page: time for the menu */
+    CART_READER_MARKS_OTHERS = 3  /* a tap on what others marked: others, for the service of the book */
 } cart_reader_marks_result_t;
 
 typedef struct {
@@ -36,6 +37,7 @@ typedef struct {
     uint16_t          top, bottom;
     /* The mark in the panel. 0 = a new one */
     uint32_t          mark;
+    uint32_t          others;
     uint16_t          style;
     bool              bare;     /* a bookmark: nothing but to remove it */
     bool              too_long; /* the note, to be changed here */

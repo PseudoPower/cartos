@@ -13,6 +13,7 @@ typedef struct {
     const cart_registry_t *apps;
     const cart_registry_t *player_apps; /* with --player, NULL = not offered */
     const cart_registry_t *disk_apps;   /* with --player --disk */
+    const cart_registry_t *weread_apps; /* with --weread */
     const char            *home;
     const char            *reader;    /* opens what --open names */
     size_t                 max_alloc; /* tests, 0 = no limit */

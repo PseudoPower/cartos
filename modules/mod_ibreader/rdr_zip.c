@@ -1,3 +1,4 @@
+#include "cart_iku.h"
 #include "rdr_epub.h"
 
 #include "rdr_inflate.h"
@@ -26,13 +27,7 @@ bool rdr_grow(const ikb_alloc_t *alloc, void **array, size_t size, uint32_t n, u
     return true;
 }
 
-uint64_t rdr_hash(uint64_t h, const void *data, size_t n)
-{
-    const uint8_t *p = (const uint8_t *)data;
-    if (h == 0u) h = 14695981039346656037u;
-    for (size_t i = 0u; i < n; ++i) h = (h ^ p[i]) * 1099511628211u;
-    return h != 0u ? h : 1u;
-}
+uint64_t rdr_hash(uint64_t h, const void *data, size_t n) { return cart_iku_hash(h, data, n); }
 
 /* ---- Names ---- */
 

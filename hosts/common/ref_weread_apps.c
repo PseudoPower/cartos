@@ -1,0 +1,21 @@
+/* Apart from the others, which devices without WeRead have as well. */
+#include "ref_apps.h"
+
+#include "inkbook_reader_manifest.h"
+#include "launcher_manifest.h"
+#include "music_manifest.h"
+#include "weread_manifest.h"
+
+extern const cart_app_entry_t app_desktop;
+extern const cart_app_entry_t app_inkbook_reader;
+extern const cart_app_entry_t app_music;
+extern const cart_app_entry_t app_weread;
+
+static const cart_static_app_t apps[] = {
+    {"weread", weread_name, &weread_manifest, &app_weread, true, weread_icon},
+    {"inkbook_reader", inkbook_reader_name, &inkbook_reader_manifest, &app_inkbook_reader, true, inkbook_reader_icon},
+    {"launcher", launcher_name, &launcher_manifest, &app_desktop, false, NULL},
+    {"music", music_name, &music_manifest, &app_music, true, music_icon}
+};
+
+const cart_registry_t cart_ref_weread_apps = {apps, 4u};

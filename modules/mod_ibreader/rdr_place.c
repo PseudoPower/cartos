@@ -16,14 +16,11 @@
 #define DIR      "cartos/user/"
 #define ENDING   16u /* of the name, where it starts */
 #define PATH     RDR_USER_PATH
-#define VERSION  1u
-#define KIND     1u /* progress */
-#define HEAD     RDR_IKU_HEAD
+#define KIND     CART_IKU_PLACE
+#define HEAD     CART_IKU_HEAD
 
 enum { P_POSITION = 1, P_STATE = 2, P_UPDATED = 3, P_SEQUENCE = 4, P_DEVICE = 5 };
 enum { A_UID = 1, A_CHAPTER = 2, A_OFFSET = 3, A_SIZE = 4, A_CRC = 5, A_PARTS = 6, A_QUOTE = 7 };
-
-static const char magic[4] = {'I', 'K', 'U', '1'};
 
 _Static_assert(RDR_USER_PATH == sizeof(DIR) + ENDING + 4u, "the longest name");
 
@@ -37,12 +34,6 @@ size_t rdr_user_path(uint64_t book, const char *ending, char path[RDR_USER_PATH]
 }
 
 /* ---- Writing ---- */
-
-static void put64(cart_wr_t *w, uint64_t v)
-{
-    cart_wr_u32(w, (uint32_t)v);
-    cart_wr_u32(w, (uint32_t)(v >> 32));
-}
 
 static void put_tag(cart_wr_t *w, uint32_t tag, size_t len)
 {
@@ -69,19 +60,6 @@ void rdr_anchor_encode(cart_wr_t *w, const rdr_anchor_t *a)
     cart_wr_bytes(w, a->quote, a->quote_len);
 }
 
-void rdr_iku_encode(uint8_t out[RDR_IKU_HEAD], uint32_t kind, const rdr_iku_t *h)
-{
-    cart_wr_t w = cart_wr_init(out, HEAD);
-    cart_wr_bytes(&w, magic, sizeof(magic));
-    cart_wr_u16(&w, VERSION);
-    cart_wr_u16(&w, (uint16_t)kind);
-    cart_wr_u32(&w, 0u);
-    cart_wr_u32(&w, h->records);
-    cart_wr_u32(&w, h->body);
-    cart_wr_u32(&w, h->crc);
-    put64(&w, h->book);
-}
-
 size_t rdr_place_encode(uint8_t buf[RDR_PLACE_FILE], const rdr_progress_t *p, const rdr_writer_t *by)
 {
     static const uint8_t nobody[sizeof(by->device)] = {0};
@@ -92,7 +70,7 @@ size_t rdr_place_encode(uint8_t buf[RDR_PLACE_FILE], const rdr_progress_t *p, co
     put_tag(&w, P_STATE, 1u);
     cart_wr_u8(&w, p->finished ? 1u : 0u);
     put_tag(&w, P_UPDATED, 8u);
-    put64(&w, by->now);
+    cart_iku_u64(&w, by->now);
     put_field(&w, P_SEQUENCE, p->sequence);
     if (memcmp(by->device, nobody, sizeof(nobody)) != 0) {
         put_tag(&w, P_DEVICE, sizeof(by->device));
@@ -101,8 +79,8 @@ size_t rdr_place_encode(uint8_t buf[RDR_PLACE_FILE], const rdr_progress_t *p, co
     const size_t body = w.len + 4u;
     cart_wr_t size = cart_wr_init(buf + HEAD, 4u);
     cart_wr_u32(&size, (uint32_t)w.len);
-    const rdr_iku_t head = {.records = 1u, .body = (uint32_t)body, .crc = ikb_crc32(buf + HEAD, body), .book = p->book};
-    rdr_iku_encode(buf, KIND, &head);
+    const cart_iku_t head = {.records = 1u, .body = (uint32_t)body, .crc = ikb_crc32(buf + HEAD, body), .book = p->book};
+    cart_iku_encode(buf, KIND, &head);
     return w.bad ? 0u : HEAD + body;
 }
 
@@ -120,21 +98,11 @@ cart_err_t rdr_place_save(const cart_store_api_t *store, uint64_t book, const ui
 
 /* ---- Reading ---- */
 
-bool rdr_next_field(cart_rd_t *r, uint32_t *tag, cart_rd_t *value)
-{
-    if (r->bad || r->pos == r->len) return false;
-    *tag = cart_rd_u16(r);
-    const uint32_t len = cart_rd_u16(r);
-    const uint8_t *at = cart_rd_take(r, len);
-    *value = cart_rd_init(at, len);
-    return !r->bad;
-}
-
 bool rdr_anchor_decode(cart_rd_t r, rdr_anchor_t *a)
 {
     cart_rd_t v;
     uint32_t tag, seen = 0u;
-    while (rdr_next_field(&r, &tag, &v)) {
+    while (cart_iku_field(&r, &tag, &v)) {
         if (tag == 0u || tag > A_QUOTE || (seen & 1u << tag) != 0u) continue;
         seen |= 1u << tag;
         if (tag == A_QUOTE) {
@@ -155,7 +123,7 @@ static bool decode_record(const uint8_t *at, uint32_t len, rdr_progress_t *out)
 {
     cart_rd_t r = cart_rd_init(at, len), v;
     uint32_t tag, seen = 0u;
-    while (rdr_next_field(&r, &tag, &v)) {
+    while (cart_iku_field(&r, &tag, &v)) {
         if (tag == 0u || tag > P_DEVICE || (seen & 1u << tag) != 0u) continue;
         seen |= 1u << tag;
         if (tag == P_POSITION) {
@@ -170,26 +138,10 @@ static bool decode_record(const uint8_t *at, uint32_t len, rdr_progress_t *out)
     return !r.bad && (seen & 1u << P_POSITION) != 0u;
 }
 
-cart_err_t rdr_iku_decode(const uint8_t in[RDR_IKU_HEAD], uint32_t kind, uint64_t size, rdr_iku_t *out)
-{
-    cart_rd_t r = cart_rd_init(in, HEAD);
-    const uint8_t *m = cart_rd_take(&r, sizeof(magic));
-    const uint32_t version = cart_rd_u16(&r), what = cart_rd_u16(&r), flags = cart_rd_u32(&r);
-    const uint64_t book = out->book;
-    out->records = cart_rd_u32(&r);
-    out->body = cart_rd_u32(&r);
-    out->crc = cart_rd_u32(&r);
-    const uint64_t low = cart_rd_u32(&r), high = cart_rd_u32(&r);
-    if (memcmp(m, magic, sizeof(magic)) != 0) return CART_ERR_NOT_FOUND;
-    if (version > VERSION || flags >> 16 != 0u) return CART_ERR_VERSION;
-    const bool right = version == VERSION && what == kind && out->body == size - HEAD && (high << 32 | low) == book;
-    return right ? CART_OK : CART_ERR_NOT_FOUND;
-}
-
 static cart_err_t decode(const uint8_t *buf, uint64_t size, uint64_t book, rdr_progress_t *out)
 {
-    rdr_iku_t h = {.book = book};
-    const cart_err_t err = rdr_iku_decode(buf, KIND, size, &h);
+    cart_iku_t h = {.book = book};
+    const cart_err_t err = cart_iku_decode(buf, KIND, size, &h);
     if (err != CART_OK) return err;
     if (h.records == 0u) return CART_ERR_NOT_FOUND;
     if (size > RDR_PLACE_FILE) return CART_ERR_VERSION; /* more fields than there is room for */

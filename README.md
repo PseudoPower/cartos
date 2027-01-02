@@ -18,6 +18,18 @@ cmake --build build-desktop -j
 
 `<目录>` 里放一本 `.epub` 或 `.ikb`，再放些 MP3 或 PCM 编码的 WAV，可以分文件夹，桌面上的三个入口就都能用。鼠标代替触摸，方向键翻页，Esc 返回，M 呼出菜单，Home 或 H 回桌面。`cartos-host --help` 列出其余选项。EPUB 第一次打开时转换成 `.ikb`，存在 `<目录>/.cartos/books`，原书不变。每本书读到哪里记在 `<目录>/cartos/user`，下次打开接着读。
 
+### 微信读书
+
+需要本机有 `libweread` 的源码（不公开，构建时不会自动下载），系统里要有 curl 和 zlib：
+
+```sh
+cmake -S . -B build-desktop -DCARTOS_WEREAD_DIR=<libweread 目录>
+cmake --build build-desktop -j
+./build-desktop/hosts/desktop/cartos-host --launcher --library <目录> --weread pretend
+```
+
+`--weread pretend` 用内存里虚构的账号和几本书，不联网，二维码过几秒自己“扫好”。`--weread <文件>` 连真实的微信读书，用微信扫码登录，登录凭据存在这个文件里，不要提交或分享它。书按章下载到 `<目录>/cartos/weread`，下载过的离线也能看。别人划过的句子下面有细点线，点一下看想法和回复。只读取，不发布想法，也不上传进度。
+
 ### 口袋播放器
 
 `cartos-host --player --library <音乐目录>` 按 Cardputer ADV 的条件运行：240 × 135 屏幕、只用按键、点阵字体和小内存配置。屏幕底部的五个按钮对应数字键 `3` 到 `7`，作用随页面变化。方向键移动，回车确认，Esc 返回，Tab 播放或暂停，`-` 和 `=` 调音量，H 回桌面。窗口里亮度和自动关屏只显示数值，特效是灰度的。一首放完自动接下一首，损坏的文件会跳过。
