@@ -202,7 +202,7 @@ static cart_err_t doc_new(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
         .font_px = 32u, .line_percent = 160u, .margin_x = 36u, .margin_y = 40u, .justify = true
     };
     d->images = rdr_image_decoder(&d->budget);
-    if (m->cfg.font) rdr_font_init(&d->faces, m->cfg.font, &d->font);
+    if (m->cfg.font) rdr_font_init(&d->faces, m->cfg.font, m->cfg.two_tone, &d->font);
     else rd_builtin_font_init(&d->plain, &d->font);
     if (blob) {
         d->copy = (uint8_t *)m->sys.alloc_fn(m->sys.ctx, copy);

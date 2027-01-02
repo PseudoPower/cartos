@@ -320,7 +320,7 @@ static bool create_modules(desk_t *d)
     const cart_sys_hal_t reader_sys = sys_of(d, DESK_SYS_READER), audio_sys = sys_of(d, DESK_SYS_AUDIO);
     mod_ibreader_cfg_t reader = {
         .sys = &reader_sys, .files = cart_posix_files_interface(&d->files), .font = d->font,
-        .doc_bytes = c->small ? SMALL_BOOK_BYTES : BOOK_BYTES
+        .two_tone = ui.two_tone, .doc_bytes = c->small ? SMALL_BOOK_BYTES : BOOK_BYTES
     };
     mod_audio_cfg_t audio = {
         .sys = &audio_sys, .files = reader.files, .dirs = cart_posix_dirs_interface(&d->files), .pcm = c->pcm, .volume = 70u,
@@ -346,6 +346,7 @@ static bool create_modules(desk_t *d)
     const mod_settings_cfg_t settings = {
         .sys = &ui.sys, .ctx = d, .apply = apply_setting,
         .offered = 1u << CART_SETTING_VOLUME | 1u << CART_SETTING_BRIGHTNESS | 1u << CART_SETTING_SCREEN_OFF |
+                   (ui.two_tone ? 1u << CART_SETTING_LIGHT | 1u << CART_SETTING_WARMTH : 0u) |
                    1u << CART_SETTING_VISUAL | (c->battery ? 1u << CART_SETTING_SLEEP : 0u)
     };
     err = mod_settings_create(&settings, &d->settings);

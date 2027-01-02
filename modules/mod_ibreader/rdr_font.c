@@ -31,6 +31,8 @@ static bool get_glyph(void *ctx, uint32_t cp, rd_glyph_t *out)
         out->advance = advance;
         return true;
     }
+    /* As much as the interface does: whatever is touched is ink. */
+    for (size_t i = 0u; f->two_tone && i < (size_t)g.width * g.height; ++i) f->glyph[i] = f->glyph[i] > 15u ? 255u : 0u;
     *out = (rd_glyph_t){
         .bitmap = f->glyph, .width = g.width, .height = g.height, .stride = g.width,
         .bearing_x = g.left, .bearing_y = g.top, .advance = g.advance, .is_a8 = 1u
@@ -60,9 +62,10 @@ static const rd_face_t *resolve(void *ctx, const rd_text_style_t *style)
     return &face->face;
 }
 
-void rdr_font_init(rdr_font_t *f, cart_font_t *font, rd_font_t *out)
+void rdr_font_init(rdr_font_t *f, cart_font_t *font, bool two_tone, rd_font_t *out)
 {
     memset(f, 0, sizeof(*f));
     f->font = font;
+    f->two_tone = two_tone;
     *out = (rd_font_t){.resolve = resolve, .ctx = f};
 }

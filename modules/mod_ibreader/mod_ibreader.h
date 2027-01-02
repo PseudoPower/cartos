@@ -18,6 +18,7 @@ typedef struct {
     cart_file_api_t       files; /* open may be NULL: blobs only */
     cart_font_t          *font;  /* shared; NULL draws everything with ibreader's built-in
                                     bitmaps, which look the same everywhere */
+    bool                  two_tone; /* paper: letters without shades, which look pale there */
     cart_notify_t         notify; /* asks for mod_ibreader_work() */
     uint32_t              doc_bytes; /* budget of a document: indexes, one chapter with its
                                         layout, twice that while changing chapters if it

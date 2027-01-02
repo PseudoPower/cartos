@@ -22,6 +22,7 @@ typedef struct {
 
 struct rdr_font {
     cart_font_t *font;
+    bool         two_tone;
     rdr_face_t   face[RDR_FACES];
     uint32_t     next;
     struct {
@@ -32,7 +33,7 @@ struct rdr_font {
     uint8_t glyph[RDR_GLYPH_SIDE * RDR_GLYPH_SIDE];
 };
 
-void rdr_font_init(rdr_font_t *f, cart_font_t *font, rd_font_t *out);
+void rdr_font_init(rdr_font_t *f, cart_font_t *font, bool two_tone, rd_font_t *out);
 
 /* ---- Budget: everything ibreader allocates for one document ---- */
 typedef struct {

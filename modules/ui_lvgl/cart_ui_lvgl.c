@@ -1838,7 +1838,7 @@ bool cart_ui_lvgl_focused(const cart_ui_lvgl_t *ui, const char *needle)
 
 /* ---- Drawing ---- */
 
-#define INK_BELOW 160u /* in two tones; thin strokes need more than half */
+#define INK_BELOW 240u /* in two tones: whatever is touched is ink, or thin strokes look pale on paper */
 
 /* The pictures of the application, the only places that may be grey. */
 #define GREY_MAX 16u

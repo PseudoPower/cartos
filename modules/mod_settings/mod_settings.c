@@ -8,6 +8,7 @@ typedef struct {
 } choice_t;
 
 static const uint16_t tens[] = {0u, 10u, 20u, 30u, 40u, 50u, 60u, 70u, 80u, 90u, 100u};
+static const uint16_t light[] = {0u, 2u, 5u, 10u, 20u, 30u, 40u, 50u, 60u, 70u, 80u, 90u, 100u}; /* little is much in the dark */
 static const uint16_t seconds[] = {15u, 30u, 60u, 0u};
 static const uint16_t minutes[] = {300u, 600u, 1800u, 0u};
 static const uint16_t styles[] = {0u, 1u};
@@ -17,7 +18,9 @@ static const choice_t choice[CART_SETTING_LAST + 1] = {
     [CART_SETTING_BRIGHTNESS] = {&tens[1], 10u, 80u, false},
     [CART_SETTING_SCREEN_OFF] = {seconds, 4u, 30u, false},
     [CART_SETTING_VISUAL] = {styles, 2u, 0u, true},
-    [CART_SETTING_SLEEP] = {minutes, 4u, 600u, false}
+    [CART_SETTING_SLEEP] = {minutes, 4u, 600u, false},
+    [CART_SETTING_LIGHT] = {light, 13u, 0u, false},
+    [CART_SETTING_WARMTH] = {tens, 11u, 50u, false}
 };
 
 struct mod_settings {
@@ -31,6 +34,12 @@ struct mod_settings {
 static bool offered(const mod_settings_t *s, uint32_t id)
 {
     return id != 0u && id <= CART_SETTING_LAST && (s->cfg.offered >> id & 1u) != 0u;
+}
+
+/* May have any value up to 100, set by other means. */
+static bool is_free(uint32_t id)
+{
+    return id == CART_SETTING_VOLUME || id == CART_SETTING_LIGHT || id == CART_SETTING_WARMTH;
 }
 
 static uint32_t index_of(uint32_t id, uint32_t value)
@@ -59,7 +68,7 @@ uint32_t mod_settings_step(mod_settings_t *s, cart_host_t *host, uint32_t id, in
     if (!offered(s, id)) return 0u;
     const choice_t *c = &choice[id];
     uint32_t i = index_of(id, s->value[id]);
-    if (i == c->count) { /* between two: only the volume, which applications set as they like */
+    if (i == c->count) { /* between two */
         i = 0u;
         while (i + 1u < c->count && c->value[i] < s->value[id]) ++i;
         if (way < 0 && i != 0u) --i;
@@ -128,7 +137,7 @@ cart_err_t mod_settings_create(const mod_settings_cfg_t *cfg, mod_settings_t **o
         if (!offered(s, id)) continue;
         uint32_t v = 0u;
         const bool kept = cfg->load && cfg->load(cfg->ctx, id, &v) &&
-                          (index_of(id, v) < choice[id].count || (id == CART_SETTING_VOLUME && v <= 100u));
+                          (index_of(id, v) < choice[id].count || (is_free(id) && v <= 100u));
         s->value[id] = kept ? v : choice[id].first;
         cfg->apply(cfg->ctx, id, s->value[id]);
     }

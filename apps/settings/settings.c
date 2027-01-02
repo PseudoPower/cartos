@@ -4,7 +4,7 @@
 #include "cart_text.h"
 #include "cart_ui.h"
 
-#define ROWS 4u
+#define ROWS 6u
 
 typedef struct {
     uint16_t  settings;
@@ -14,20 +14,13 @@ typedef struct {
     uint8_t   batch[1536];
 } state_t;
 
-static uint32_t id_of(uint32_t row)
-{
-    switch (row) {
-    case 0u: return CART_SETTING_VOLUME;
-    case 1u: return CART_SETTING_BRIGHTNESS;
-    case 2u: return CART_SETTING_SCREEN_OFF;
-    default: return CART_SETTING_SLEEP;
-    }
-}
-
-static const char *name_of(uint32_t row)
-{
-    return row == 0u ? "音量" : row == 1u ? "屏幕亮度" : row == 2u ? "自动关屏" : "自动休眠";
-}
+static const struct {
+    uint32_t id;
+    char     name[16];
+} rows[ROWS] = {
+    {CART_SETTING_VOLUME, "音量"}, {CART_SETTING_BRIGHTNESS, "屏幕亮度"}, {CART_SETTING_LIGHT, "前光亮度"},
+    {CART_SETTING_WARMTH, "前光冷暖"}, {CART_SETTING_SCREEN_OFF, "自动关屏"}, {CART_SETTING_SLEEP, "自动休眠"}
+};
 
 static cart_err_t ask(const state_t *s, uint16_t op, uint32_t id, int32_t way, uint32_t *out)
 {
@@ -44,7 +37,13 @@ static cart_err_t ask(const state_t *s, uint16_t op, uint32_t id, int32_t way, u
 static void show(state_t *s, uint32_t row, uint32_t value)
 {
     cart_text_t t = cart_text(s->line, sizeof(s->line));
-    if (row < 2u) {
+    const uint32_t id = rows[row].id;
+    if (id == CART_SETTING_LIGHT && value == 0u) {
+        cart_text_add(&t, "关");
+    } else if (id == CART_SETTING_WARMTH && value % 100u == 0u) {
+        cart_text_add(&t, value == 0u ? "冷光" : "暖光");
+    } else if (id != CART_SETTING_SCREEN_OFF && id != CART_SETTING_SLEEP) {
+        if (id == CART_SETTING_WARMTH) cart_text_add(&t, "暖 ");
         cart_text_u32(&t, value);
         cart_text_add(&t, "%");
     } else if (value == 0u) {
@@ -80,11 +79,11 @@ static cart_err_t start(state_t *s)
     cart_ui_set(ui, body, CART_UI_PROP_WEIGHT, 1u);
     for (uint32_t i = 0u; i < ROWS; ++i) {
         uint32_t value = 0u;
-        err = ask(s, CART_SETTINGS_OP_GET, id_of(i), 0, &value);
+        err = ask(s, CART_SETTINGS_OP_GET, rows[i].id, 0, &value);
         if (err == CART_ERR_NOT_FOUND) continue;
         if (err != CART_OK) return err;
         s->row[i] = cart_ui_add(ui, CART_UI_STEP_ROW, body);
-        cart_ui_text(ui, s->row[i], CART_UI_PROP_TEXT, name_of(i));
+        cart_ui_text(ui, s->row[i], CART_UI_PROP_TEXT, rows[i].name);
         show(s, i, value);
     }
     const uint32_t bar = cart_ui_add(ui, CART_UI_KEY_BAR, screen);
@@ -103,7 +102,7 @@ static cart_err_t step(const state_t *s, const cart_ui_event_t *e)
     if (e->kind != CART_UI_EV_STEP && e->kind != CART_UI_EV_CLICK) return CART_OK;
     for (uint32_t i = 0u; i < ROWS; ++i) { /* the new value comes back as an event */
         uint32_t value;
-        if (e->node_id == s->row[i]) return ask(s, CART_SETTINGS_OP_STEP, id_of(i), e->value < 0 ? -1 : 1, &value);
+        if (e->node_id == s->row[i]) return ask(s, CART_SETTINGS_OP_STEP, rows[i].id, e->value < 0 ? -1 : 1, &value);
     }
     return CART_OK;
 }
@@ -111,7 +110,7 @@ static cart_err_t step(const state_t *s, const cart_ui_event_t *e)
 static cart_err_t changed(state_t *s, uint32_t id, uint32_t value)
 {
     for (uint32_t i = 0u; i < ROWS; ++i) {
-        if (id_of(i) == id && s->row[i] != 0u) show(s, i, value);
+        if (rows[i].id == id && s->row[i] != 0u) show(s, i, value);
     }
     return cart_ui_commit(&s->ui, CART_REFRESH_FAST);
 }
