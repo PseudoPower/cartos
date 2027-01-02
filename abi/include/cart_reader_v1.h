@@ -25,12 +25,20 @@
  *   GET_TOC       doc:u32 offset:u32 limit:u16 reserved:u16
  *                 -> CART_TYPE_BLOB of count entries, next_offset:u32 count:u16
  *                    flags:u16 (bit0 end)
- *                    entry: location level:u16 reserved:u16 title[64]    76 B
+ *                    entry: location level:u16 state:u16 title[64]       76 B
  * Synchronous:
  *   SET_STYLE     doc:u32 font_px:u16 line_percent:u16 margin_x:u16 margin_y:u16
  *                 justify:u8 reserved:u8[3]     used by later RENDER     16 B
  *   GET_PROGRESS  doc:u32 -> location of the last rendered page, parts:u32
  *   RESOLVE       doc:u32 parts:u32 -> location
+ *   GET_STATE     doc:u32 chapter:u32 -> chapters:u32 ready:u32 failed:u32 parts:u32
+ *                 state of that chapter:u32                              20 B
+ *
+ * A book in another format is converted while it is open, chapter by chapter, and
+ * the result is kept. RENDER of a chapter that is pending has it converted first;
+ * one that failed is shown as a page that says so. parts of GET_STATE tells how far
+ * this is; at CART_READER_PARTS nothing more is going to change. CART_EV_SERVICE
+ * (no payload, all arguments 0) says that GET_STATE has something new.
  * parts runs from 0 to CART_READER_PARTS over the whole book. */
 #include "cart_abi_wire.h"
 
@@ -40,7 +48,8 @@
 enum {
     CART_READER_OP_OPEN = 1, CART_READER_OP_LOAD_CHAPTER = 2, CART_READER_OP_RENDER = 3,
     CART_READER_OP_PREFETCH = 4, CART_READER_OP_GET_TOC = 5,
-    CART_READER_OP_SET_STYLE = 16, CART_READER_OP_GET_PROGRESS = 17, CART_READER_OP_RESOLVE = 18
+    CART_READER_OP_SET_STYLE = 16, CART_READER_OP_GET_PROGRESS = 17, CART_READER_OP_RESOLVE = 18,
+    CART_READER_OP_GET_STATE = 19
 };
 
 #define CART_READER_URI_MAX       512u
@@ -52,6 +61,7 @@ enum {
 #define CART_READER_TOC_HEAD_SIZE 8u
 #define CART_READER_TOC_SIZE      76u
 #define CART_READER_STYLE_SIZE    16u
+#define CART_READER_STATE_SIZE    20u
 
 typedef struct {
     uint32_t chapter;
@@ -246,9 +256,55 @@ static inline bool cart_reader_toc_head_decode(const uint8_t *buf, size_t len,
     return cart_rd_done(&r) && flags <= 1u;
 }
 
+typedef enum {
+    CART_READER_CHAPTER_READY = 0, CART_READER_CHAPTER_PENDING = 1, CART_READER_CHAPTER_FAILED = 2
+} cart_reader_chapter_t;
+
+typedef struct {
+    uint32_t chapters;
+    uint32_t ready;
+    uint32_t failed;
+    uint32_t parts;
+    uint8_t  chapter; /* cart_reader_chapter_t */
+} cart_reader_state_t;
+
+static inline void cart_reader_state_encode(cart_wr_t *w, const cart_reader_state_t *s)
+{
+    cart_wr_u32(w, s->chapters);
+    cart_wr_u32(w, s->ready);
+    cart_wr_u32(w, s->failed);
+    cart_wr_u32(w, s->parts);
+    cart_wr_u32(w, s->chapter);
+}
+
+static inline bool cart_reader_state_decode(const uint8_t *buf, size_t len, cart_reader_state_t *out)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    out->chapters = cart_rd_u32(&r);
+    out->ready = cart_rd_u32(&r);
+    out->failed = cart_rd_u32(&r);
+    out->parts = cart_rd_u32(&r);
+    const uint32_t chapter = cart_rd_u32(&r);
+    out->chapter = (uint8_t)chapter;
+    return cart_rd_done(&r) && chapter <= CART_READER_CHAPTER_FAILED && out->parts <= CART_READER_PARTS;
+}
+
+static inline cart_event_t cart_reader_news_encode(uint16_t svc_id, uint32_t app_gen)
+{
+    return (cart_event_t){
+        .type = CART_EV_SERVICE, .source_svc_id = svc_id, .target_app_gen = app_gen, .coalesce_key = 1u
+    };
+}
+
+static inline bool cart_reader_news_decode(const cart_event_t *ev, uint16_t svc_id)
+{
+    return ev->type == CART_EV_SERVICE && ev->source_svc_id == svc_id && ev->payload_len == 0u;
+}
+
 typedef struct {
     cart_reader_loc_t at;
     uint16_t          level; /* 0 = top */
+    uint8_t           state; /* cart_reader_chapter_t */
     char              title[CART_READER_TITLE_MAX];
 } cart_reader_toc_t;
 
@@ -256,7 +312,7 @@ static inline void cart_reader_toc_encode(cart_wr_t *w, const cart_reader_toc_t 
 {
     cart_reader_loc_encode(w, t->at);
     cart_wr_u16(w, t->level);
-    cart_wr_u16(w, 0u);
+    cart_wr_u16(w, t->state);
     cart_wr_str(w, t->title, sizeof(t->title));
 }
 
@@ -264,9 +320,10 @@ static inline bool cart_reader_toc_decode(cart_rd_t *r, cart_reader_toc_t *out)
 {
     out->at = cart_reader_loc_decode(r);
     out->level = cart_rd_u16(r);
-    cart_rd_zero(r, 2u);
+    const uint16_t state = cart_rd_u16(r);
+    out->state = (uint8_t)state;
     cart_rd_str(r, out->title, sizeof(out->title));
-    return !r->bad;
+    return !r->bad && state <= CART_READER_CHAPTER_FAILED;
 }
 
 typedef struct {

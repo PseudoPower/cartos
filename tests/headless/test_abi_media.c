@@ -202,13 +202,13 @@ static void test_reader(void)
     golden_poke(toc_head, sizeof(toc_head), 6u, 3u, toc_head_ok);
 
     static const uint8_t toc[CART_READER_TOC_SIZE] = {
-        1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0xE7, 0xAB, 0xA0
+        1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 2, 0, 0xE7, 0xAB, 0xA0
     };
     w = fresh();
-    cart_reader_toc_encode(&w, &(cart_reader_toc_t){{1u, 2u}, 1u, "章"});
+    cart_reader_toc_encode(&w, &(cart_reader_toc_t){{1u, 2u}, 1u, CART_READER_CHAPTER_FAILED, "章"});
     GOLDEN_ENCODED(w, toc);
     golden_cuts(toc, sizeof(toc), toc_ok);
-    golden_poke(toc, sizeof(toc), 10u, 1u, toc_ok);
+    golden_poke(toc, sizeof(toc), 10u, 3u, toc_ok);
     golden_poke(toc, sizeof(toc), 12u, 0xFFu, toc_ok);
     golden_poke(toc, sizeof(toc), sizeof(toc) - 1u, 1u, toc_ok);
 

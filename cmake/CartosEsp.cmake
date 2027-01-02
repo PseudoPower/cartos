@@ -55,10 +55,16 @@ macro(cartos_esp_component)
         target_include_directories(${COMPONENT_LIB} SYSTEM PRIVATE ${CARTOS_STB_TRUETYPE_DIR})
     endif()
     if("mod_ibreader" IN_LIST ce_modules)
+        if(NOT EXISTS ${CARTOS_MINIZ_DIR}/miniz.c)
+            message(FATAL_ERROR "mod_ibreader needs miniz.c in CARTOS_MINIZ_DIR, got '${CARTOS_MINIZ_DIR}'")
+        endif()
         if(NOT EXISTS ${CARTOS_STB_IMAGE_DIR}/stb_image.h)
             message(FATAL_ERROR "mod_ibreader needs stb_image.h in '${CARTOS_STB_IMAGE_DIR}'")
         endif()
         target_include_directories(${COMPONENT_LIB} SYSTEM PRIVATE ${CARTOS_STB_IMAGE_DIR})
+        # The ROM has another miniz.h, and it comes first otherwise.
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+            CARTOS_MINIZ_H="${CARTOS_MINIZ_DIR}/miniz.h" CARTOS_MINIZ_C="${CARTOS_MINIZ_DIR}/miniz.c")
     endif()
     # They call each other: LVGL takes its heap from ui_lvgl.
     target_link_libraries(${COMPONENT_LIB} PUBLIC lvgl)

@@ -151,7 +151,8 @@ static cart_err_t show_entry(cart_reader_menu_t *m, cart_ui_t *ui, const cart_re
     cart_text_add(&t, e.title);
     cart_ui_set(ui, m->row[i], CART_UI_PROP_ITEM_INDEX, m->asked + i);
     cart_ui_text(ui, m->row[i], CART_UI_PROP_TEXT, title);
-    cart_ui_text(ui, m->row[i], CART_UI_PROP_DETAIL, e.at.chapter == r->at.start.chapter ? "本章" : "");
+    cart_ui_text(ui, m->row[i], CART_UI_PROP_DETAIL, e.at.chapter == r->at.start.chapter ? "本章"
+                 : e.state == CART_READER_CHAPTER_FAILED ? "转换失败" : "");
     m->at[i] = e.at;
     return CART_OK;
 }

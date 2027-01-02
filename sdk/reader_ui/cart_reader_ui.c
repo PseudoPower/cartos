@@ -13,7 +13,7 @@ static void fail(cart_reader_ui_t *r, cart_err_t err)
 {
     r->err = err;
     r->turns = 0;
-    r->has_goal = false;
+    r->has_goal = r->preparing = false;
     if (r->page == CART_HANDLE_INVALID) {
         drop(&r->doc);
         r->status = CART_READER_UI_FAILED;
@@ -30,8 +30,23 @@ static cart_err_t set_surface(const cart_reader_ui_t *r, cart_handle_t surface)
     return cart_svc_call(r->ui_svc_id, CART_UI_OP_APPLY_BATCH, batch, w.len, NULL, NULL);
 }
 
+/* A service that converts nothing is done. */
+static void look_up(cart_reader_ui_t *r, uint32_t chapter)
+{
+    uint8_t req[8], resp[CART_READER_STATE_SIZE];
+    size_t len = sizeof(resp);
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_reader_pair_encode(&w, r->doc, chapter);
+    if (cart_svc_call(r->svc_id, CART_READER_OP_GET_STATE, req, w.len, resp, &len) != CART_OK ||
+        !cart_reader_state_decode(resp, len, &r->state)) {
+        r->state = (cart_reader_state_t){.parts = CART_READER_PARTS};
+    }
+}
+
 static cart_err_t render(cart_reader_ui_t *r, cart_reader_loc_t where)
 {
+    if (r->state.parts < CART_READER_PARTS) look_up(r, where.chapter);
+    r->preparing = r->state.parts < CART_READER_PARTS && r->state.chapter == CART_READER_CHAPTER_PENDING;
     uint8_t req[CART_READER_RENDER_SIZE];
     cart_wr_t w = cart_wr_init(req, sizeof(req));
     const cart_reader_render_t q = {
@@ -58,7 +73,7 @@ static void look_ahead(cart_reader_ui_t *r)
 /* Starts the next thing that is waiting, if no page is being made. */
 static cart_err_t proceed(cart_reader_ui_t *r)
 {
-    if (r->request != 0u || r->doc == CART_HANDLE_INVALID) return CART_OK;
+    if (r->request != 0u || r->doc == CART_HANDLE_INVALID || r->status == CART_READER_UI_CONVERTING) return CART_OK;
     cart_reader_loc_t where;
     if (r->has_goal) {
         where = r->goal;
@@ -98,6 +113,11 @@ static void opened(cart_reader_ui_t *r, const cart_event_t *ev)
         r->toc_entries = 0u;
     }
     if (r->styled) (void)send_style(r); /* or it looks as it does at first */
+    look_up(r, r->goal.chapter);
+    if (r->state.parts < CART_READER_PARTS && r->state.chapter == CART_READER_CHAPTER_PENDING) {
+        r->status = CART_READER_UI_CONVERTING;
+        return;
+    }
     (void)proceed(r);
 }
 
@@ -134,7 +154,7 @@ cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, const cart_ui_t *ui, uint32_
 {
     if (!r || !ui || !source || canvas == 0u) return CART_ERR_INVALID;
     if (r->request != 0u || r->status == CART_READER_UI_OPENING ||
-        r->status == CART_READER_UI_READY) {
+        r->status == CART_READER_UI_READY || r->status == CART_READER_UI_CONVERTING) {
         return CART_ERR_BUSY;
     }
     cart_reader_ui_close(r);
@@ -171,6 +191,7 @@ bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev)
         }
         if (r->request == 0u || ev->arg0 != r->request) return false;
         r->request = 0u;
+        r->preparing = false;
         if (r->status == CART_READER_UI_CLOSED) { /* answered after close */
             cart_handle_t late = ev->handle;
             drop(&late);
@@ -181,6 +202,11 @@ bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev)
         } else {
             rendered(r, ev);
         }
+        return true;
+    }
+    if (r->doc != CART_HANDLE_INVALID && cart_reader_news_decode(ev, r->svc_id)) {
+        look_up(r, r->status == CART_READER_UI_CONVERTING ? r->goal.chapter : r->asked.chapter);
+        if (r->state.parts == CART_READER_PARTS) (void)cart_reader_ui_begin(r);
         return true;
     }
     cart_ui_event_t e;
@@ -200,6 +226,13 @@ bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev)
     return true;
 }
 
+cart_err_t cart_reader_ui_begin(cart_reader_ui_t *r)
+{
+    if (!r || r->status != CART_READER_UI_CONVERTING) return CART_ERR_INVALID;
+    r->status = CART_READER_UI_OPENING;
+    return proceed(r);
+}
+
 cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where)
 {
     if (!r || r->status == CART_READER_UI_CLOSED || r->status == CART_READER_UI_FAILED) {
@@ -213,7 +246,8 @@ cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where)
 
 cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *style)
 {
-    if (!r || !style || (r->status != CART_READER_UI_READY && r->status != CART_READER_UI_OPENING)) {
+    if (!r || !style || (r->status != CART_READER_UI_READY && r->status != CART_READER_UI_OPENING &&
+                         r->status != CART_READER_UI_CONVERTING)) {
         return CART_ERR_INVALID;
     }
     r->style = *style;

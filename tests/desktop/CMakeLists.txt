@@ -55,6 +55,13 @@ cartos_desktop_test(test_ibreader
     cartos_test_driver cartos_mod_ibreader ibreader::reader cartos_port_posix cartos_port_panel)
 target_compile_definitions(test_ibreader PRIVATE BOOK_DIR="${books}" BOOK="book.ikb")
 add_dependencies(test_ibreader cartos_books)
+add_library(cartos_epub_gen STATIC epub_gen.c ${CARTOS_MINIZ_DIR}/miniz.c)
+target_include_directories(cartos_epub_gen PUBLIC .)
+target_include_directories(cartos_epub_gen SYSTEM PRIVATE ${CARTOS_MINIZ_DIR})
+target_compile_options(cartos_epub_gen PRIVATE -w)
+cartos_desktop_test(test_epub
+    cartos_test_driver cartos_mod_ibreader ibreader::reader cartos_port_posix cartos_epub_gen)
+target_compile_options(test_epub PRIVATE -Wno-frame-larger-than) # paths and pages on the stack of a desktop
 cartos_desktop_test(test_timer cartos_test_driver cartos_mod_timer)
 cartos_desktop_test(test_settings cartos_test_driver cartos_mod_settings)
 cartos_desktop_test(test_power cartos_test_driver cartos_mod_power)
@@ -135,7 +142,7 @@ if(CARTOS_WITH_SDL)
 endif()
 
 # T23 and the exit conditions of M3.
-cartos_desktop_test(test_acceptance cartos_desk cartos_ref_apps)
+cartos_desktop_test(test_acceptance cartos_desk cartos_ref_apps cartos_epub_gen)
 target_compile_definitions(test_acceptance PRIVATE LIBRARY_DIR="${library}")
 add_dependencies(test_acceptance cartos_library)
 if(CARTOS_SANITIZER STREQUAL "thread")

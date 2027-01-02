@@ -36,8 +36,16 @@ struct mod_ibreader {
     job_t              job[JOBS];
     uint32_t           queued;
     bool               running;
-    rdr_doc_t         *current; /* of the running job */
+    rdr_doc_t         *current; /* of the running job or step */
+    rdr_doc_t         *shelving;/* being converted; its handle is there, or about to be */
+    uint16_t           svc_id;
+    /* */
+    atomic_bool        urgent;  /* jobs wait, or the host does */
+    atomic_bool        held;    /* no steps for now */
+    bool               untold;  /* worker: news the host had no room for */
 };
+
+#define RETRY_US 50000u
 
 static void lock(mod_ibreader_t *m) { m->sys.lock_fn(m->sys.ctx); }
 static void unlock(mod_ibreader_t *m) { m->sys.unlock_fn(m->sys.ctx); }
@@ -155,7 +163,11 @@ static void doc_drop(rdr_doc_t *d)
 static void doc_dtor(void *ptr, void *ctx)
 {
     (void)ctx;
-    doc_drop((rdr_doc_t *)ptr);
+    rdr_doc_t *d = (rdr_doc_t *)ptr;
+    lock(d->m);
+    if (d->m->shelving == d) d->m->shelving = NULL;
+    unlock(d->m);
+    doc_drop(d);
 }
 
 static void blob_drop(blob_t *b)
@@ -198,6 +210,9 @@ static cart_err_t doc_new(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
     d->budget.sys = &m->sys;
     d->budget.limit = m->cfg.doc_bytes - sizeof(rdr_doc_t);
     d->files = m->cfg.files;
+    d->store = m->cfg.store;
+    d->dirs = m->cfg.dirs;
+    d->urgent = &m->urgent;
     d->style = (cart_reader_style_t){
         .font_px = 32u, .line_percent = 160u, .margin_x = 36u, .margin_y = 40u, .justify = true
     };
@@ -245,6 +260,8 @@ static cart_err_t do_render(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_asyn
         unlock(m);
     }
     if (!j->page) return CART_ERR_FAULT; /* cannot happen: jobs run in order */
+    const cart_err_t place = rdr_doc_locate(d, &j->at);
+    if (place != CART_OK) return place;
     if (!page_shows(j->page, &j->view, j->at)) {
         page_prepare(j->page, &j->view);
         const cart_err_t err = rdr_doc_draw(d, &j->view, j->at, j->page);
@@ -294,8 +311,13 @@ static cart_err_t run(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_reso
     case CART_READER_OP_OPEN:
         err = rdr_doc_open(d);
         if (err != CART_OK) return err;
-        cart_reader_pair_encode(w, d->index.chapter_count, d->book.hdr.toc_count);
+        cart_reader_pair_encode(w, d->chapters, d->toc_entries);
         atomic_fetch_add_explicit(&d->refs, 1u, memory_order_relaxed);
+        if (d->shelved) {
+            lock(m);
+            m->shelving = d;
+            unlock(m);
+        }
         *res = (cart_async_resource_t){.type_id = CART_TYPE_READER_DOC, .ptr = d, .dtor = doc_dtor};
         return CART_OK;
     case CART_READER_OP_LOAD_CHAPTER: {
@@ -324,16 +346,51 @@ static cart_err_t run(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_reso
     }
 }
 
+/* False when the queue of the host is full. */
+static bool tell(const mod_ibreader_t *m, const rdr_doc_t *d)
+{
+    const cart_event_t ev = cart_reader_news_encode(m->svc_id, d->app_gen);
+    return cart_post_event(d->host, &ev) != CART_ERR_OVERFLOW;
+}
+
+/* Nobody waits for anything: some more of the conversion. */
+static uint32_t step(mod_ibreader_t *m)
+{
+    lock(m);
+    rdr_doc_t *d = atomic_load(&m->held) ? NULL : m->shelving;
+    if (d) {
+        atomic_fetch_add_explicit(&d->refs, 1u, memory_order_relaxed);
+        m->current = d;
+        m->running = true;
+    }
+    unlock(m);
+    if (!d) return CART_WORK_IDLE;
+    bool news = false;
+    const bool more = !atomic_load(&d->budget.cancelled) && (d->over || rdr_doc_step(d, &news));
+    if (!more) d->over = true;
+    m->untold = (news || m->untold) && !tell(m, d);
+    lock(m);
+    m->current = NULL;
+    m->running = false;
+    if (d->over && !m->untold && m->shelving == d) m->shelving = NULL;
+    const bool rest = m->shelving != NULL || m->queued != 0u;
+    unlock(m);
+    const bool wait = d->over && m->untold;
+    doc_drop(d);
+    return !rest ? CART_WORK_IDLE : wait ? RETRY_US : CART_WORK_NOW;
+}
+
 uint32_t mod_ibreader_work(void *ctx)
 {
     mod_ibreader_t *m = (mod_ibreader_t *)ctx;
     lock(m);
     if (m->queued == 0u) {
         unlock(m);
-        return CART_WORK_IDLE;
+        return step(m);
     }
     job_t j = m->job[0];
     --m->queued;
+    if (m->queued == 0u && !atomic_load(&m->held)) atomic_store(&m->urgent, false);
     memmove(&m->job[0], &m->job[1], m->queued * sizeof(m->job[0]));
     m->running = true;
     m->current = j.doc;
@@ -353,7 +410,7 @@ uint32_t mod_ibreader_work(void *ctx)
     job_drop(m, &j);
     lock(m);
     m->running = false;
-    const bool more = m->queued != 0u;
+    const bool more = m->queued != 0u || (m->shelving && !atomic_load(&m->held));
     unlock(m);
     return more ? CART_WORK_NOW : CART_WORK_IDLE;
 }
@@ -361,9 +418,18 @@ uint32_t mod_ibreader_work(void *ctx)
 bool mod_ibreader_busy(mod_ibreader_t *m)
 {
     lock(m);
-    const bool busy = m->queued != 0u || m->running;
+    const bool busy = m->queued != 0u || m->running || (m->shelving && !atomic_load(&m->held));
     unlock(m);
     return busy;
+}
+
+void mod_ibreader_hold(mod_ibreader_t *m, bool on)
+{
+    lock(m);
+    atomic_store(&m->held, on);
+    atomic_store(&m->urgent, on || m->queued != 0u);
+    unlock(m);
+    if (!on) cart_notify(&m->cfg.notify);
 }
 
 /* ---- Service ---- */
@@ -426,7 +492,7 @@ static cart_err_t prefetch_page(mod_ibreader_t *m, cart_mem_account_t account, j
 
 static cart_err_t toc_blob(mod_ibreader_t *m, cart_mem_account_t account, job_t *j)
 {
-    const uint32_t total = j->doc->book.hdr.toc_count;
+    const uint32_t total = j->doc->toc_entries;
     const uint32_t left = j->toc.offset < total ? total - j->toc.offset : 0u;
     const size_t cap = (size_t)(left < j->toc.limit ? left : j->toc.limit) * CART_READER_TOC_SIZE;
     void *p = NULL;
@@ -450,6 +516,9 @@ static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
     case CART_READER_OP_OPEN: {
         cart_reader_source_t src;
         if (!cart_reader_source_decode(req, len, &src)) return CART_ERR_INVALID;
+        lock(m);
+        m->svc_id = account.svc_id;
+        unlock(m);
         return doc_new(m, host, account, &src, &j->doc);
     }
     case CART_READER_OP_LOAD_CHAPTER:
@@ -477,7 +546,7 @@ static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
     }
     rdr_doc_t *d = find(host, h);
     if (!d) return CART_ERR_NOT_FOUND;
-    if (j->at.chapter >= d->index.chapter_count) return CART_ERR_INVALID;
+    if (j->at.chapter >= d->chapters) return CART_ERR_INVALID;
     atomic_fetch_add_explicit(&d->refs, 1u, memory_order_relaxed);
     j->doc = d;
     if (j->op == CART_READER_OP_GET_TOC) return toc_blob(m, account, j);
@@ -512,6 +581,7 @@ static cart_err_t call_async(void *ctx, cart_host_t *host, cart_mem_account_t ac
     }
     lock(m);
     m->job[m->queued++] = j;
+    atomic_store(&m->urgent, true);
     unlock(m);
     cart_notify(&m->cfg.notify);
     return CART_OK;
@@ -550,6 +620,15 @@ static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t acc
         d = find(host, h);
         if (!d) return CART_ERR_NOT_FOUND;
         cart_reader_loc_encode(&w, rdr_doc_resolve(d, parts));
+    } else if (op == CART_READER_OP_GET_STATE) {
+        uint32_t chapter = 0u;
+        if (!cart_reader_pair_decode(req, len, &h, &chapter)) return CART_ERR_INVALID;
+        d = find(host, h);
+        if (!d) return CART_ERR_NOT_FOUND;
+        if (chapter >= d->chapters) return CART_ERR_INVALID;
+        cart_reader_state_t state;
+        rdr_doc_state(d, chapter, &state);
+        cart_reader_state_encode(&w, &state);
     } else {
         return CART_ERR_INVALID;
     }
@@ -601,6 +680,8 @@ cart_err_t mod_ibreader_create(const mod_ibreader_cfg_t *cfg, mod_ibreader_t **o
     m->cfg = *cfg;
     m->cfg.sys = &m->sys;
     atomic_init(&m->alive, 0u);
+    atomic_init(&m->urgent, false);
+    atomic_init(&m->held, false);
     *out = m;
     return CART_OK;
 }

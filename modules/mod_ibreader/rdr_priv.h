@@ -6,6 +6,7 @@
 
 #include "reader/rd_font_builtin.h"
 #include "reader/rd_session.h"
+#include "rdr_shelf.h"
 
 #include <stdatomic.h>
 
@@ -90,8 +91,26 @@ typedef struct {
     cart_err_t         io_err;
     uint16_t           uri_len;
     uint8_t            uri[CART_READER_URI_MAX];
-    ikb_reader_t       book;
-    rd_ikb_source_t    index; /* immutable once OPEN has succeeded */
+    ikb_io_t           io;
+    bool               is_epub;
+    union { /* immutable once OPEN has succeeded, but for lengths learnt later */
+        struct {
+            ikb_reader_t    book;
+            rd_ikb_source_t index;
+        } ikb;
+        rdr_epub_t epub;
+    };
+    bool               shelved; /* an EPUB whose chapters are kept on the card */
+    char               finished[17]; /* key of the file that is open instead of the archive */
+    bool               spoilt;  /* and it is damaged */
+    bool               last_try;/* no memory to gain for the next step */
+    rdr_shelf_t        shelf;
+    cart_store_api_t   store;
+    cart_dir_api_t     dirs;
+    const atomic_bool *urgent;
+    uint32_t           chapters;
+    uint32_t           toc_entries;
+    const uint64_t    *prefix; /* sizes of the chapters, added up; chapters + 1 */
     rd_source_t        source;
     rd_font_t          font;
     rd_image_decoder_t images;
@@ -112,6 +131,7 @@ typedef struct {
     bool                spare_due;  /* a queued or running PREFETCH will leave it */
     bool                spare_taken;/* a queued RENDER waits for that */
     size_t              spare_bytes;
+    bool                over;       /* worker: the conversion is */
     /* Main thread only. */
     bool                asked;
     rdr_view_t          asked_view;
@@ -123,7 +143,14 @@ cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *view, cart_reader_loc_t 
 cart_err_t rdr_doc_load(rdr_doc_t *d, uint32_t chapter, uint32_t *out_length);
 cart_err_t rdr_doc_toc(rdr_doc_t *d, const cart_reader_toc_req_t *q, cart_wr_t *entries,
                        cart_reader_toc_head_t *head);
-/* Immutable index only. */
+/* Worker. The place an entry of an EPUB's contents stands for is looked up only
+ * when it is asked for: until then its offset is RDR_TOC_PLACE + its number. */
+#define RDR_TOC_PLACE 0x80000000u
+cart_err_t rdr_doc_locate(rdr_doc_t *d, cart_reader_loc_t *at);
+/* Worker: a little more of the conversion. False when there is nothing left to do. */
+bool       rdr_doc_step(rdr_doc_t *d, bool *news);
+/* Any thread. */
+void              rdr_doc_state(const rdr_doc_t *d, uint32_t chapter, cart_reader_state_t *out);
 uint32_t          rdr_doc_parts(const rdr_doc_t *d, const cart_reader_page_t *at);
 cart_reader_loc_t rdr_doc_resolve(const rdr_doc_t *d, uint32_t parts);
 bool              rdr_view_ok(const rdr_view_t *v);

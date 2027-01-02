@@ -1,7 +1,9 @@
 #ifndef CARTOS_MOD_IBREADER_H
 #define CARTOS_MOD_IBREADER_H
 
-/* reader v1 on ibreader: .ikb books from files or blobs.
+/* reader v1 on ibreader: .ikb books from files or blobs, and EPUBs, which are
+ * converted while they are open. With a store the result is kept, see
+ * rdr_shelf.h; without, chapters are converted each time they are shown.
  *
  * One worker lays out and draws; the main thread only checks, charges and
  * queues. Every document has one fixed budget for whatever ibreader allocates.
@@ -9,6 +11,8 @@
 #include "cart_file.h"
 #include "cart_font.h"
 #include "cart_host.h"
+#include "cart_dir.h"
+#include "cart_store.h"
 #include "cart_work.h"
 
 typedef struct mod_ibreader mod_ibreader_t;
@@ -16,6 +20,8 @@ typedef struct mod_ibreader mod_ibreader_t;
 typedef struct {
     const cart_sys_hal_t *sys;   /* heap and a lock of its own, copied */
     cart_file_api_t       files; /* open may be NULL: blobs only */
+    cart_store_api_t      store; /* both may be empty; in the same place as files */
+    cart_dir_api_t        dirs;  /* called from the worker */
     cart_font_t          *font;  /* shared; NULL draws everything with ibreader's built-in
                                     bitmaps, which look the same everywhere */
     bool                  two_tone; /* paper: letters without shades, which look pale there */
@@ -31,7 +37,10 @@ cart_err_t     mod_ibreader_destroy(mod_ibreader_t *m);
 cart_service_t mod_ibreader_service(mod_ibreader_t *m);
 /* Worker thread: does one job. CART_WORK_NOW if more wait, else CART_WORK_IDLE. */
 uint32_t       mod_ibreader_work(void *m);
-/* Any thread: something is queued or running. */
+/* Any thread. Until it is called with false, nothing but jobs is worked on, and what
+ * is under way ends soon: for a host about to pause the worker. */
+void           mod_ibreader_hold(mod_ibreader_t *m, bool on);
+/* Any thread: something is queued, running or being converted. */
 bool           mod_ibreader_busy(mod_ibreader_t *m);
 
 #endif /* CARTOS_MOD_IBREADER_H */

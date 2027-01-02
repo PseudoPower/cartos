@@ -7,6 +7,7 @@
 #include "cart_dir.h"
 #include "cart_file.h"
 #include "cart_guard.h"
+#include "cart_store.h"
 
 #include <stdatomic.h>
 #include <time.h>
@@ -19,6 +20,7 @@ typedef struct {
     char       *path;
     uint32_t    size;
     time_t      mtime;
+    bool        fresh; /* being written */
 } cart_esp32_open_t;
 
 typedef struct {
@@ -31,6 +33,7 @@ typedef struct {
 
 cart_file_api_t cart_esp32_files_interface(cart_esp32_files_t *f);
 cart_dir_api_t  cart_esp32_dirs_interface(cart_esp32_files_t *f);
+cart_store_api_t cart_esp32_store_interface(cart_esp32_files_t *f);
 
 /* Closes the files below the modules, so that the volume can go to sleep. The
  * next read opens its file again and fails if that has changed or gone. Nothing

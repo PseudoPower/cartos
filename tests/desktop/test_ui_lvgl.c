@@ -426,7 +426,7 @@ static void test_estimates(bool small)
 {
     static char lots[CART_UI_TEXT_MAX];
     memset(lots, 'm', sizeof(lots));
-    for (uint32_t kind = CART_UI_TOP_BAR; kind <= CART_UI_VISUAL; ++kind) {
+    for (uint32_t kind = CART_UI_TOP_BAR; kind <= CART_UI_PROGRESS; ++kind) {
         if (small) boot_small();
         else boot(CART_PIX_L8);
         begin();

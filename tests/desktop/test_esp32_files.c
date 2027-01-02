@@ -9,6 +9,7 @@
 
 #undef NDEBUG
 #include <assert.h>
+#include "store_check.h"
 
 static char root[64], path[128];
 static cart_esp32_files_t files;
@@ -48,6 +49,8 @@ static bool count(void *to, const char *name, bool is_dir)
     *(int *)to += is_dir ? 100 : 1;
     return true;
 }
+
+static void aside(void) { cart_esp32_files_suspend(&files); }
 
 int main(void)
 {
@@ -105,6 +108,17 @@ int main(void)
     f = opened(&a, "a", 11u);
     a.close(a.ctx, f);
     assert(depth == 0 && entered > 10);
+
+    const cart_store_api_t store = cart_esp32_store_interface(&files);
+    store_check(&a, &store, aside);
+    /* The card is taken away in the middle. */
+    assert(store.create(store.ctx, "new", 3u, &f) == CART_OK && store.write_at(store.ctx, f, 0u, "1", 1u) == CART_OK);
+    files.root = NULL;
+    assert(store.write_at(store.ctx, f, 1u, "2", 1u) == CART_ERR_IO && store.finish(store.ctx, f, "x", 1u) == CART_ERR_IO);
+    assert(store.create(store.ctx, "new", 3u, &f) == CART_ERR_IO);
+    files.root = root;
+    assert(store.remove(store.ctx, "new", 3u) == CART_OK && depth == 0);
+    for (uint32_t i = 0u; i < CART_ESP32_FILES_OPEN; ++i) assert(!atomic_load(&files.open[i].taken));
 
     (void)snprintf(path, sizeof(path), "%s/a", root);
     assert(unlink(path) == 0);

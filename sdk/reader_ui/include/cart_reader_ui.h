@@ -18,7 +18,9 @@ typedef enum {
     CART_READER_UI_CLOSED = 0,
     CART_READER_UI_OPENING = 1, /* until the first page is up */
     CART_READER_UI_READY = 2,
-    CART_READER_UI_FAILED = 3   /* nothing to show, see err */
+    CART_READER_UI_FAILED = 3,  /* nothing to show, see err */
+    CART_READER_UI_CONVERTING = 4 /* the first time a book is opened: until all of it is
+                                     converted, or cart_reader_ui_begin(). See state */
 } cart_reader_ui_status_t;
 
 typedef struct {
@@ -31,6 +33,7 @@ typedef struct {
     int8_t                  turns;    /* swipes waiting, forward positive */
     bool                    has_goal;
     bool                    styled;   /* style is set, else the service decides */
+    bool                    preparing;  /* the page asked for is in a chapter not converted yet */
     bool                    look_ahead; /* the page shown has not been followed up yet */
     cart_reader_ui_status_t status;
     cart_err_t              err;      /* last failure; a READY page stays up */
@@ -44,6 +47,7 @@ typedef struct {
     cart_handle_t           doc;
     cart_handle_t           page;     /* surface on the canvas */
     cart_reader_page_t      at;       /* valid while page is */
+    cart_reader_state_t     state;    /* of the conversion, and of the chapter to go to */
 } cart_reader_ui_t;
 
 /* Starts opening. r must be zeroed state or a closed or failed view, and the
@@ -61,6 +65,8 @@ cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, const cart_ui_t *ui, uint32_
  * and err afterwards. */
 bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev);
 
+/* Shows the first page without waiting for the rest. The chapter should be ready. */
+cart_err_t cart_reader_ui_begin(cart_reader_ui_t *r);
 cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where);
 /* Applies the style and lays the current page out again. While the document is
  * still opening, its first page comes in this style. */

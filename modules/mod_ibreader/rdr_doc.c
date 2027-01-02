@@ -38,6 +38,7 @@ static ikb_err_t read_at(void *ctx, uint64_t offset, void *dst, size_t n)
 {
     rdr_doc_t *d = (rdr_doc_t *)ctx;
     if (atomic_load_explicit(&d->budget.cancelled, memory_order_relaxed)) return IKB_ERR_ABORTED;
+    if (d->shelved && rdr_shelf_yields(&d->shelf)) return IKB_ERR_ABORTED;
     if (offset > d->size || n > d->size - offset) return IKB_ERR_FORMAT;
     if (d->copy) {
         memcpy(dst, d->copy + offset, n);
@@ -76,6 +77,89 @@ static ikb_alloc_t allocator(rdr_doc_t *d)
     return (ikb_alloc_t){.alloc = rdr_budget_alloc, .free = rdr_budget_free, .ctx = &d->budget};
 }
 
+static ikb_err_t open_ikb(rdr_doc_t *d)
+{
+    const ikb_alloc_t alloc = allocator(d);
+    ikb_limits_t limits;
+    ikb_limits_default(&limits);
+    rd_ikb_source_t *index = &d->ikb.index;
+    ikb_err_t err = ikb_open(&d->ikb.book, &d->io, &limits);
+    if (err == IKB_OK) err = rd_source_from_ikb(index, &d->ikb.book, &alloc, &d->source);
+    /* ibreader can do without the cached index, GET_PROGRESS and RESOLVE cannot. */
+    if (err == IKB_OK && (!index->prefix_bytes || !index->chapter_uids)) err = IKB_ERR_NOMEM;
+    if (err == IKB_OK && index->chapter_count == 0u) err = IKB_ERR_FORMAT;
+    d->chapters = index->chapter_count;
+    d->toc_entries = d->ikb.book.hdr.toc_count;
+    d->prefix = index->prefix_bytes;
+    return err;
+}
+
+static bool urgent(void *flag) { return atomic_load_explicit((const atomic_bool *)flag, memory_order_relaxed); }
+
+/* What was made of this book before, in its place. */
+static ikb_err_t open_finished(rdr_doc_t *d, const rdr_shelf_cfg_t *cfg, const char *key, bool *done)
+{
+    char path[RDR_SHELF_PATH];
+    void *const archive = d->file;
+    const uint64_t size = d->size;
+    const size_t len = rdr_shelf_book(key, path);
+    if (d->files.open(d->files.ctx, path, len, &d->file, &d->size) != CART_OK) {
+        d->file = archive;
+        d->size = size;
+        return IKB_OK;
+    }
+    const ikb_err_t err = open_ikb(d);
+    *done = err == IKB_OK || err == IKB_ERR_NOMEM;
+    d->files.close(d->files.ctx, *done ? archive : d->file);
+    if (*done) {
+        memcpy(d->finished, key, sizeof(d->finished));
+        if (err == IKB_OK) rdr_shelf_sweep(cfg, key, d->chapters);
+        return err;
+    }
+    rd_source_ikb_free(&d->ikb.index);
+    memset(&d->ikb, 0, sizeof(d->ikb));
+    d->file = archive;
+    d->size = size;
+    d->io_err = CART_OK;
+    rdr_shelf_discard(cfg, key);
+    return IKB_OK;
+}
+
+static rdr_shelf_cfg_t shelf_cfg(rdr_doc_t *d)
+{
+    return (rdr_shelf_cfg_t){
+        .files = d->files, .store = d->store, .dirs = d->dirs, .alloc = allocator(d),
+        .urgent = urgent, .urgent_ctx = (void *)(uintptr_t)d->urgent
+    };
+}
+
+static ikb_err_t open_epub(rdr_doc_t *d)
+{
+    const ikb_alloc_t alloc = allocator(d);
+    const rdr_shelf_cfg_t cfg = shelf_cfg(d);
+    const bool shelf = !d->copy && d->store.create && d->dirs.scan;
+    char key[17];
+    if (shelf) {
+        rdr_zip_t zip;
+        ikb_err_t err = rdr_zip_open(&zip, &d->io, &alloc);
+        if (err == IKB_OK) rdr_shelf_key(&zip, d->size, key);
+        rdr_zip_close(&zip);
+        bool done = false;
+        if (err == IKB_OK) err = open_finished(d, &cfg, key, &done);
+        if (err != IKB_OK || done) return err;
+    }
+    d->is_epub = true;
+    ikb_err_t err = rdr_epub_open(&d->epub, &d->io, &alloc, &d->source);
+    d->chapters = d->epub.chapters;
+    d->toc_entries = d->epub.toc_count;
+    d->prefix = d->epub.prefix;
+    if (err == IKB_OK && shelf) {
+        err = rdr_shelf_open(&d->shelf, &cfg, key, &d->epub, &d->source);
+        d->shelved = true;
+    }
+    return err;
+}
+
 cart_err_t rdr_doc_open(rdr_doc_t *d)
 {
     if (!d->copy) {
@@ -85,25 +169,82 @@ cart_err_t rdr_doc_open(rdr_doc_t *d)
             return err;
         }
     }
-    const ikb_io_t io = {.read_at = read_at, .get_size = get_size, .ctx = d};
-    ikb_limits_t limits;
-    ikb_limits_default(&limits);
-    ikb_err_t err = ikb_open(&d->book, &io, &limits);
-    const ikb_alloc_t alloc = allocator(d);
-    if (err == IKB_OK) err = rd_source_from_ikb(&d->index, &d->book, &alloc, &d->source);
-    /* ibreader can do without the cached index, GET_PROGRESS and RESOLVE cannot. */
-    if (err == IKB_OK && (!d->index.prefix_bytes || !d->index.chapter_uids)) err = IKB_ERR_NOMEM;
-    if (err == IKB_OK && d->index.chapter_count == 0u) err = IKB_ERR_FORMAT;
-    return explain(d, err);
+    d->io = (ikb_io_t){.read_at = read_at, .get_size = get_size, .ctx = d};
+    return explain(d, rdr_epub_is(&d->io) ? open_epub(d) : open_ikb(d));
+}
+
+static void end_session(rdr_doc_t *d)
+{
+    if (d->in_session) rd_session_close(&d->session);
+    d->in_session = false;
 }
 
 void rdr_doc_close(rdr_doc_t *d)
 {
-    if (d->in_session) rd_session_close(&d->session);
-    d->in_session = false;
-    rd_source_ikb_free(&d->index);
+    end_session(d);
+    if (d->shelved) rdr_shelf_close(&d->shelf);
+    if (d->is_epub) rdr_epub_close(&d->epub);
+    else rd_source_ikb_free(&d->ikb.index);
     if (d->file) d->files.close(d->files.ctx, d->file);
     d->file = NULL;
+    if (d->spoilt) { /* made again the next time */
+        const rdr_shelf_cfg_t cfg = shelf_cfg(d);
+        rdr_shelf_discard(&cfg, d->finished);
+    }
+}
+
+bool rdr_doc_step(rdr_doc_t *d, bool *news)
+{
+    const rdr_step_t step = rdr_shelf_step(&d->shelf, d->last_try);
+    d->last_try = step == RDR_STEP_ROOM && !d->in_session;
+    *news = step == RDR_STEP_NEWS || step == RDR_STEP_MERGED || step == RDR_STEP_DONE;
+    if (step == RDR_STEP_ROOM || step == RDR_STEP_MERGED) end_session(d); /* made again for the next page */
+    (void)explain(d, IKB_OK);
+    return step != RDR_STEP_DONE;
+}
+
+void rdr_doc_state(const rdr_doc_t *d, uint32_t chapter, cart_reader_state_t *out)
+{
+    *out = (cart_reader_state_t){.chapters = d->chapters, .ready = d->chapters, .parts = CART_READER_PARTS};
+    if (!d->shelved) return;
+    const uint8_t s = (uint8_t)atomic_load(&d->shelf.state[chapter]);
+    out->ready = atomic_load(&d->shelf.ready);
+    out->failed = atomic_load(&d->shelf.failed);
+    out->parts = atomic_load(&d->shelf.parts);
+    out->chapter = s == RDR_READY ? CART_READER_CHAPTER_READY
+                 : s == RDR_FAILED ? CART_READER_CHAPTER_FAILED : CART_READER_CHAPTER_PENDING;
+}
+
+/* Straight from the archive: converts the file until the place turns up. */
+static ikb_err_t find_place(rdr_epub_t *e, uint32_t toc, rdr_place_t *out)
+{
+    for (uint32_t k = e->toc[toc].chapter; e->place[toc].chapter == RDR_NONE; ++k) {
+        rdr_chapter_t *c = NULL;
+        ikc_reader_t reader;
+        const ikb_err_t err = rdr_epub_chapter(e, k, &c, &reader);
+        if (err == IKB_ERR_NOMEM || err == IKB_ERR_ABORTED || err == IKB_ERR_IO) return err;
+        if (err == IKB_OK) rdr_html_close(c);
+        if (e->place[toc].chapter == RDR_NONE && e->spine[k].part + 1u == e->spine[k].parts) {
+            e->place[toc] = (rdr_place_t){e->toc[toc].chapter, 0u};
+        }
+    }
+    *out = e->place[toc];
+    return IKB_OK;
+}
+
+cart_err_t rdr_doc_locate(rdr_doc_t *d, cart_reader_loc_t *at)
+{
+    const uint32_t toc = at->offset - RDR_TOC_PLACE;
+    if (!d->is_epub || at->offset < RDR_TOC_PLACE || toc >= d->toc_entries) return CART_OK;
+    rdr_place_t place = {0};
+    ikb_err_t err = d->shelved ? rdr_shelf_place(&d->shelf, toc, &place) : find_place(&d->epub, toc, &place);
+    if (err == IKB_ERR_NOMEM && d->in_session) { /* the page before takes up the room */
+        end_session(d);
+        d->budget.refused = false;
+        err = d->shelved ? rdr_shelf_place(&d->shelf, toc, &place) : find_place(&d->epub, toc, &place);
+    }
+    if (err == IKB_OK) *at = (cart_reader_loc_t){place.chapter, place.offset};
+    return explain(d, err);
 }
 
 /* ---- Layout ---- */
@@ -143,8 +284,7 @@ static rd_layout_cfg_t layout_cfg(rdr_doc_t *d, const rdr_view_t *v)
 
 static ikb_err_t start_session(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at)
 {
-    if (d->in_session) rd_session_close(&d->session);
-    d->in_session = false;
+    end_session(d);
     const ikb_alloc_t alloc = allocator(d);
     rd_session_cfg_t cfg;
     rd_session_cfg_default(&cfg);
@@ -153,7 +293,8 @@ static ikb_err_t start_session(rdr_doc_t *d, const rdr_view_t *v, cart_reader_lo
     cfg.image_decoder = &d->images;
     cfg.alloc = &alloc;
     cfg.layout_cfg = layout_cfg(d, v);
-    const rd_position_t pos = {.chapter_uid = d->index.chapter_uids[at.chapter], .text_offset = at.offset};
+    const uint32_t uid = d->is_epub ? at.chapter : d->ikb.index.chapter_uids[at.chapter];
+    const rd_position_t pos = {.chapter_uid = uid, .text_offset = at.offset};
     const ikb_err_t err = rd_session_open(&d->session, &cfg, &pos);
     d->in_session = err == IKB_OK;
     if (d->in_session) d->laid_out = *v;
@@ -193,7 +334,7 @@ static ikb_err_t seek(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at)
 static void describe(const rdr_doc_t *d, rdr_page_t *page)
 {
     const rd_session_t *s = &d->session;
-    const uint32_t ch = s->cur.chapter_index, chapters = d->index.chapter_count;
+    const uint32_t ch = s->cur.chapter_index, chapters = d->chapters;
     const uint32_t pages = s->cur.missing ? 1u : s->cur.layout.page_count;
     const rd_layout_t *l = &s->cur.layout;
     const uint32_t n = s->cur_page;
@@ -219,6 +360,10 @@ cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at,
 {
     page->drawn = false;
     ikb_err_t err = seek(d, v, at);
+    if (err == IKB_ERR_CRC || err == IKB_ERR_FORMAT) {
+        d->spoilt = d->finished[0] != '\0';
+        if (d->shelved && rdr_shelf_doubt(&d->shelf, at.chapter)) err = seek(d, v, at);
+    }
     if (err == IKB_OK) {
         rd_fb_t fb = {
             .pixels = page->rows, .width = page->desc.width, .height = page->desc.height,
@@ -235,13 +380,41 @@ cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at,
     return explain(d, err);
 }
 
+/* Of an EPUB nobody knows how much text a chapter has before it was opened. Its
+ * share of the book goes by the size of the markup. */
+static uint32_t text_length(const rdr_doc_t *d, uint32_t chapter)
+{
+    const uint64_t size = d->prefix[chapter + 1u] - d->prefix[chapter];
+    const uint32_t known = d->is_epub ? atomic_load_explicit(&d->epub.spine[chapter].length, memory_order_relaxed) : 0u;
+    if (known != 0u) return known - 1u;
+    return size > UINT32_MAX ? UINT32_MAX : (uint32_t)size;
+}
+
+/* The same for a chapter that may never have been opened: as dense as the others. */
+static uint64_t likely_length(const rdr_doc_t *d, uint32_t chapter)
+{
+    uint64_t text = 0u, markup = 0u;
+    if (!d->is_epub || atomic_load_explicit(&d->epub.spine[chapter].length, memory_order_relaxed) != 0u) {
+        return text_length(d, chapter);
+    }
+    for (uint32_t i = 0u; i < d->chapters; ++i) {
+        const uint32_t known = atomic_load_explicit(&d->epub.spine[i].length, memory_order_relaxed);
+        if (known == 0u) continue;
+        text += known - 1u;
+        markup += d->epub.spine[i].bytes;
+    }
+    return markup != 0u ? d->epub.spine[chapter].bytes * text / markup : d->epub.spine[chapter].bytes;
+}
+
 cart_err_t rdr_doc_load(rdr_doc_t *d, uint32_t chapter, uint32_t *out_length)
 {
-    const uint64_t length = d->index.prefix_bytes[chapter + 1u] - d->index.prefix_bytes[chapter];
-    *out_length = length > UINT32_MAX ? UINT32_MAX : (uint32_t)length;
-    if (!d->in_session) return CART_OK; /* size and style of the first page are not known yet */
-    const rdr_view_t v = d->laid_out;
-    return explain(d, seek(d, &v, (cart_reader_loc_t){chapter, 0u}));
+    cart_err_t err = CART_OK;
+    if (d->in_session) { /* else size and style of the first page are not known yet */
+        const rdr_view_t v = d->laid_out;
+        err = explain(d, seek(d, &v, (cart_reader_loc_t){chapter, 0u}));
+    }
+    *out_length = text_length(d, chapter);
+    return err;
 }
 
 /* ---- Table of contents ---- */
@@ -250,8 +423,20 @@ typedef struct {
     const cart_reader_toc_req_t *q;
     cart_wr_t                   *w;
     cart_reader_toc_head_t      *head;
-    uint32_t                     chapters;
+    const rdr_doc_t             *d;
 } toc_t;
+
+static uint8_t chapter_state(const rdr_doc_t *d, uint32_t chapter)
+{
+    ikb_chapter_entry_t e;
+    cart_reader_state_t s;
+    if (!d->is_epub) {
+        const bool gone = ikb_get_chapter_entry(&d->ikb.book, chapter, &e) == IKB_OK && e.size == 0u;
+        return gone ? CART_READER_CHAPTER_FAILED : CART_READER_CHAPTER_READY;
+    }
+    rdr_doc_state(d, chapter, &s);
+    return s.chapter;
+}
 
 static bool toc_entry(uint32_t index, const ikb_toc_entry_t *e, const char *title, uint16_t len,
                       bool truncated, void *ctx)
@@ -261,9 +446,10 @@ static bool toc_entry(uint32_t index, const ikb_toc_entry_t *e, const char *titl
     if (index < t->q->offset) return true;
     if (t->head->count >= t->q->limit) return false;
     cart_reader_toc_t out = {
-        .at = {e->chapter_index < t->chapters ? e->chapter_index : t->chapters - 1u, e->text_offset},
+        .at = {e->chapter_index < t->d->chapters ? e->chapter_index : t->d->chapters - 1u, e->text_offset},
         .level = e->level
     };
+    out.state = chapter_state(t->d, out.at.chapter);
     size_t n = len < sizeof(out.title) - 1u ? len : sizeof(out.title) - 1u;
     while (n > 0u && n < len && ((uint8_t)title[n] & 0xC0u) == 0x80u) --n; /* whole characters */
     if (cart_utf8_valid((const uint8_t *)title, n)) memcpy(out.title, title, n);
@@ -273,18 +459,31 @@ static bool toc_entry(uint32_t index, const ikb_toc_entry_t *e, const char *titl
     return true;
 }
 
+static void epub_toc(const rdr_epub_t *e, toc_t *t)
+{
+    for (uint32_t i = t->q->offset; i < e->toc_count; ++i) {
+        const rdr_toc_t *from = &e->toc[i];
+        const ikb_toc_entry_t entry = {
+            .chapter_index = from->chapter, .text_offset = from->id != 0u ? RDR_TOC_PLACE + i : 0u, .level = from->level
+        };
+        if (!toc_entry(i, &entry, e->titles + from->title, from->title_len, false, t)) return;
+    }
+}
+
 cart_err_t rdr_doc_toc(rdr_doc_t *d, const cart_reader_toc_req_t *q, cart_wr_t *entries,
                        cart_reader_toc_head_t *head)
 {
     *head = (cart_reader_toc_head_t){.next_offset = q->offset};
-    toc_t t = {q, entries, head, d->index.chapter_count};
+    toc_t t = {q, entries, head, d};
     ikb_err_t err = IKB_OK;
-    if (q->offset < d->book.hdr.toc_count) {
+    if (d->is_epub) {
+        epub_toc(&d->epub, &t);
+    } else if (q->offset < d->toc_entries) {
         const ikb_alloc_t alloc = allocator(d);
-        err = ikb_read_toc(&d->book, &alloc, toc_entry, &t);
+        err = ikb_read_toc(&d->ikb.book, &alloc, toc_entry, &t);
         if (err == IKB_ERR_ABORTED && !atomic_load(&d->budget.cancelled)) err = IKB_OK; /* we had enough */
     }
-    head->end = head->next_offset >= d->book.hdr.toc_count;
+    head->end = head->next_offset >= d->toc_entries;
     return explain(d, err);
 }
 
@@ -293,16 +492,17 @@ cart_err_t rdr_doc_toc(rdr_doc_t *d, const cart_reader_toc_req_t *q, cart_wr_t *
 uint32_t rdr_doc_parts(const rdr_doc_t *d, const cart_reader_page_t *at)
 {
     if ((at->flags & CART_READER_PAGE_LAST) != 0u) return CART_READER_PARTS;
-    const uint64_t total = d->index.prefix_bytes[d->index.chapter_count];
-    const uint64_t done = d->index.prefix_bytes[at->start.chapter] + at->start.offset;
-    if (total == 0u) return 0u;
+    const uint32_t ch = at->start.chapter, length = text_length(d, ch);
+    const uint64_t total = d->prefix[d->chapters], size = d->prefix[ch + 1u] - d->prefix[ch];
+    if (total == 0u || length == 0u) return total == 0u ? 0u : (uint32_t)(d->prefix[ch] * CART_READER_PARTS / total);
+    const uint64_t done = d->prefix[ch] + size * at->start.offset / length;
     return done >= total ? CART_READER_PARTS : (uint32_t)(done * CART_READER_PARTS / total);
 }
 
 cart_reader_loc_t rdr_doc_resolve(const rdr_doc_t *d, uint32_t parts)
 {
-    const uint64_t *prefix = d->index.prefix_bytes;
-    const uint32_t n = d->index.chapter_count;
+    const uint64_t *prefix = d->prefix;
+    const uint32_t n = d->chapters;
     if (parts >= CART_READER_PARTS) return (cart_reader_loc_t){n - 1u, UINT32_MAX};
     /* Rounded up, so that a page's own parts lead back to it and not before it. */
     const uint64_t want = (prefix[n] * parts + CART_READER_PARTS - 1u) / CART_READER_PARTS;
@@ -312,5 +512,7 @@ cart_reader_loc_t rdr_doc_resolve(const rdr_doc_t *d, uint32_t parts)
         if (prefix[mid] <= want) lo = mid;
         else hi = mid;
     }
-    return (cart_reader_loc_t){lo, (uint32_t)(want - prefix[lo])};
+    const uint64_t size = prefix[lo + 1u] - prefix[lo];
+    if (size == 0u) return (cart_reader_loc_t){lo, 0u};
+    return (cart_reader_loc_t){lo, (uint32_t)(((want - prefix[lo]) * likely_length(d, lo) + size - 1u) / size)};
 }

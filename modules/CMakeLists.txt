@@ -71,10 +71,12 @@ if(NOT CARTOS_BUILD_HEADLESS)
     cartos_apply_strict_warnings(cartos_pixel_font)
 
     add_library(cartos_mod_ibreader STATIC
-        mod_ibreader/mod_ibreader.c mod_ibreader/rdr_doc.c mod_ibreader/rdr_font.c mod_ibreader/rdr_image.c)
-    set_source_files_properties(mod_ibreader/rdr_image.c PROPERTIES COMPILE_OPTIONS -Wno-frame-larger-than)
+        mod_ibreader/mod_ibreader.c mod_ibreader/rdr_doc.c mod_ibreader/rdr_font.c mod_ibreader/rdr_image.c
+        mod_ibreader/rdr_epub.c mod_ibreader/rdr_html.c mod_ibreader/rdr_css.c mod_ibreader/rdr_xml.c
+        mod_ibreader/rdr_zip.c mod_ibreader/rdr_inflate.c mod_ibreader/rdr_shelf.c)
+    set_source_files_properties(mod_ibreader/rdr_image.c mod_ibreader/rdr_inflate.c PROPERTIES COMPILE_OPTIONS -Wno-frame-larger-than)
     target_include_directories(cartos_mod_ibreader PUBLIC mod_ibreader)
-    target_include_directories(cartos_mod_ibreader SYSTEM PRIVATE ${CARTOS_STB_IMAGE_DIR})
+    target_include_directories(cartos_mod_ibreader SYSTEM PRIVATE ${CARTOS_STB_IMAGE_DIR} ${CARTOS_MINIZ_DIR})
     target_link_libraries(cartos_mod_ibreader
         PUBLIC cartos_core cartos_module_api cartos_mod_font PRIVATE ibreader::reader)
     cartos_apply_strict_warnings(cartos_mod_ibreader)

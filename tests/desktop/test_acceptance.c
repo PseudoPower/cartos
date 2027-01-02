@@ -3,6 +3,7 @@
  * and a reader that runs out of memory at every possible point. */
 #include "nap.h"
 #include "cart_sim_pcm.h"
+#include "epub_gen.h"
 #include "ref_apps.h"
 #include "desk.h"
 #ifdef MIXED_DIR
@@ -10,6 +11,7 @@
 #endif
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -26,6 +28,7 @@ static cart_sim_pcm_t pcm;
 static desk_t        *d;
 static bool           threads;
 static bool           small;
+static const char    *library = LIBRARY_DIR;
 
 static uint64_t virtual_now(void *ctx) { (void)ctx; return now_us; }
 
@@ -55,7 +58,7 @@ static void boot_device(bool with_threads, const char *carts)
     cart_sim_pcm_init(&pcm, threads ? real_now : virtual_now, NULL);
     const desk_cfg_t cfg = {
         .carts_dir = carts,
-        .apps = &cart_ref_apps, .home = "launcher", .library = LIBRARY_DIR, .font = font(), .width = WIDTH,
+        .apps = &cart_ref_apps, .home = "launcher", .library = library, .font = font(), .width = WIDTH,
         .height = HEIGHT, .dpi = 300u, .fmt = CART_PIX_I4, .pcm = cart_sim_pcm_interface(&pcm),
         .threads = threads, .small = small, .now_us = threads ? NULL : virtual_now
     };
@@ -391,8 +394,107 @@ static void test_faults(void)
 }
 #endif
 
+/* ---- A book that is converted first ---- */
+
+static void make_epub(const char *path, const gen_epub_t *g)
+{
+    static uint8_t buf[GEN_EPUB_MAX];
+    const size_t size = gen_epub(g, buf);
+    FILE *f = fopen(path, "wb");
+    assert(f && fwrite(buf, 1u, size, f) == size && fclose(f) == 0);
+}
+
+/* On with the conversion until this is on the screen. */
+static void convert(const char *text)
+{
+    for (uint32_t i = 0u; !sees(text); ++i) {
+        assert(i < 50u);
+        mod_ibreader_hold(d->reader, false);
+        (void)mod_ibreader_work(d->reader);
+        mod_ibreader_hold(d->reader, true);
+        settle();
+    }
+}
+
+static void picture(const char *name)
+{
+    const char *dir = getenv("CARTOS_SHOTS");
+    static char path[512];
+    if (!dir) return;
+    (void)snprintf(path, sizeof(path), "%s/%s.png", dir, name);
+    assert(cart_soft_panel_save_png(&d->panel, path) == CART_OK);
+}
+
+static void test_converted_books(void)
+{
+    static char dir[64], path[96];
+    strcpy(dir, "/tmp/cartos-books.XXXXXX");
+    assert(mkdtemp(dir));
+    library = dir;
+    const char *const name[] = {"one.epub", "two.epub", "three.epub"};
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        (void)snprintf(path, sizeof(path), "%s/%s", dir, name[i]);
+        make_epub(path, &(gen_epub_t){.broken = i == 1u, .ncx = i == 2u});
+    }
+    boot(false);
+    settle();
+
+    /* All of it, and then the first page comes by itself. */
+    tap("阅读");
+    mod_ibreader_hold(d->reader, true);
+    tap("one");
+    assert(sees("第一次打开，正在转换") && sees("已转换 0 / 6 章"));
+    picture("converting");
+    tap("马上阅读"); /* there is nothing to read yet */
+    assert(sees("正在转换"));
+    mod_ibreader_hold(d->reader, false);
+    settle();
+    assert(!sees("正在转换") && !sees("马上阅读"));
+    key(CART_KEY_BACK);
+
+    /* The second time there is nothing to wait for. */
+    mod_ibreader_hold(d->reader, true);
+    tap("one");
+    assert(!sees("正在转换"));
+    key(CART_KEY_BACK);
+
+    /* Begun at once; what comes later is converted when somebody goes there. */
+    tap("two");
+    convert("已转换 1 / 6 章");
+    picture("begin");
+    tap("马上阅读");
+    assert(!sees("正在转换") && !sees("马上阅读"));
+    picture("reading");
+    key(CART_KEY_MENU);
+    tap("目录");
+    tap("Section 50");
+    settle();
+    assert(!sees("正在准备"));
+    mod_ibreader_hold(d->reader, false);
+    settle();
+    key(CART_KEY_BACK);
+
+    /* Left half way, it goes on from there. */
+    mod_ibreader_hold(d->reader, true);
+    tap("three");
+    convert("已转换 3 / 6 章"); /* a screen this slow does not show every step */
+    key(CART_KEY_BACK);
+    assert(sees("three") && !sees("正在转换"));
+    tap("three");
+    assert(!sees("正在转换")); /* what it starts with is there */
+    mod_ibreader_hold(d->reader, false);
+    settle();
+    key(CART_KEY_BACK);
+    key(CART_KEY_BACK);
+    assert(front("launcher") && desk_destroy(d));
+    library = LIBRARY_DIR;
+    (void)snprintf(path, sizeof(path), "rm -r %s", dir);
+    assert(system(path) == 0);
+}
+
 int main(void)
 {
+    test_converted_books();
 #ifdef MIXED_DIR
     test_faults();
     test_mixed();

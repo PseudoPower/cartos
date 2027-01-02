@@ -175,6 +175,8 @@ static void test_metrics(void)
            !cart_ui_prop_allowed(CART_UI_TEXT, CART_UI_PROP_ICON));
     assert(cart_ui_node_value_ok(CART_UI_VISUAL, CART_UI_COLUMN, CART_UI_PROP_VALUE, 1u));
     assert(!cart_ui_node_value_ok(CART_UI_VISUAL, CART_UI_COLUMN, CART_UI_PROP_VALUE, 2u));
+    assert(cart_ui_node_value_ok(CART_UI_PROGRESS, CART_UI_COLUMN, CART_UI_PROP_VALUE, 100u));
+    assert(!cart_ui_node_value_ok(CART_UI_PROGRESS, CART_UI_COLUMN, CART_UI_PROP_VALUE, 101u));
     assert(cart_ui_prop_allowed(CART_UI_STEP_ROW, CART_UI_PROP_TEXT) &&
            cart_ui_prop_allowed(CART_UI_STEP_ROW, CART_UI_PROP_DETAIL) &&
            !cart_ui_prop_allowed(CART_UI_STEP_ROW, CART_UI_PROP_VALUE) &&

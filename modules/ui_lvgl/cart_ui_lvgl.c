@@ -166,13 +166,13 @@ static bool all_up(const tree_t *t, const node_t *n, bool enabled)
  * test_ui_lvgl compares them with reality. */
 static size_t node_cost(const node_t *n)
 {
-    static const uint16_t base[CART_UI_VISUAL + 1] = {
+    static const uint16_t base[CART_UI_PROGRESS + 1] = {
         [CART_UI_SCREEN] = 600u, [CART_UI_TOP_BAR] = 1100u, [CART_UI_COLUMN] = 500u,
         [CART_UI_ROW] = 500u, [CART_UI_BOTTOM_SHEET] = 1600u, [CART_UI_MODAL_CARD] = 1600u,
         [CART_UI_TEXT] = 600u, [CART_UI_ROW_BTN] = 1700u, [CART_UI_SWITCH_ROW] = 2400u,
         [CART_UI_PILL_GROUP] = 1400u, [CART_UI_IMAGE] = 600u, [CART_UI_CANVAS] = 600u,
         [CART_UI_LIST_VIEW] = 1300u, [CART_UI_KEY_BAR] = 500u, [CART_UI_STEP_ROW] = 3000u,
-        [CART_UI_VISUAL] = 600u
+        [CART_UI_VISUAL] = 600u, [CART_UI_PROGRESS] = 1100u
     };
     const size_t own = n->in_bar ? 1300u : n->tile ? 2400u : base[n->kind];
     return own + n->text_len[0] + n->text_len[1] + n->text_len[2] + 650u * (size_t)n->pills;
@@ -620,6 +620,15 @@ static void build(cart_ui_lvgl_t *ui, node_t *n, const node_t *parent)
         lv_obj_set_size(n->obj, LV_PCT(100), ui->row_h + ui->line);
         lv_obj_set_style_pad_column(n->obj, ui->line, 0);
         break;
+    case CART_UI_PROGRESS:
+        n->obj = box(at, n->id);
+        lv_obj_set_size(n->obj, LV_PCT(100), ui->font[FONT_BODY].lv.line_height / 2);
+        lv_obj_set_style_border_width(n->obj, ui->line, 0);
+        lv_obj_set_style_border_color(n->obj, BLACK, 0);
+        n->extra = box(n->obj, n->id);
+        lv_obj_set_size(n->extra, 0, LV_PCT(100));
+        fill(n->extra, BLACK);
+        break;
     case CART_UI_VISUAL:
         n->obj = box(at, n->id);
         lv_obj_set_size(n->obj, LV_PCT(100), 1);
@@ -819,6 +828,7 @@ static void show_value(const cart_ui_lvgl_t *ui, node_t *n, const cart_ui_cmd_t 
     case CART_UI_PROP_VALUE:
         if (n->kind == CART_UI_SWITCH_ROW) show_switch(ui, n);
         else if (n->kind == CART_UI_PILL_GROUP) show_pills(n);
+        else if (n->kind == CART_UI_PROGRESS) lv_obj_set_width(n->extra, LV_PCT((int32_t)n->value));
         break;
     case CART_UI_PROP_GAP:     lv_obj_set_style_pad_gap(n->body, (int32_t)c->value, 0); break;
     case CART_UI_PROP_PADDING: lv_obj_set_style_pad_all(n->body, (int32_t)c->value, 0); break;

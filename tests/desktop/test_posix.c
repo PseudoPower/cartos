@@ -11,6 +11,7 @@
 
 #undef NDEBUG
 #include <assert.h>
+#include "store_check.h"
 
 typedef struct {
     atomic_uint calls;
@@ -116,6 +117,15 @@ static void test_dirs(cart_posix_files_t *f)
     for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); ++i) assert(scan(&dirs, bad[i], all) == why[i] && found == 0u);
 }
 
+static void test_store(cart_posix_files_t *f)
+{
+    const cart_file_api_t api = cart_posix_files_interface(f);
+    const cart_store_api_t store = cart_posix_store_interface(f);
+    void *file = NULL;
+    store_check(&api, &store, NULL);
+    assert(store.create(store.ctx, "linkdir/new", 11u, &file) != CART_OK);
+}
+
 static void test_files(void)
 {
     char base[] = "/tmp/cartos-posix-XXXXXX", root[64], path[128], target[128];
@@ -157,6 +167,7 @@ static void test_files(void)
     assert(try_open(&api, "") == CART_ERR_INVALID);
     assert(api.open(api.ctx, "sub\0/a", 6u, &file, &size) == CART_ERR_INVALID);
     test_dirs(&f);
+    test_store(&f);
     put(root, "z.cart", "test");
     put(root, "A.cart", "test");
     put(root, ".hidden.cart", "test");

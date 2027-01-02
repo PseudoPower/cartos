@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -307,6 +308,148 @@ static cart_err_t dir_scan(void *ctx, const char *uri, size_t len,
 cart_dir_api_t cart_posix_dirs_interface(cart_posix_files_t *f)
 {
     return (cart_dir_api_t){.ctx = f, .scan = dir_scan};
+}
+
+/* ---- New files ---- */
+
+typedef struct {
+    int  fd;
+    char path[];
+} new_file_t;
+
+static cart_err_t write_error(int err) { return err == ENOSPC || err == EDQUOT ? CART_ERR_QUOTA : open_error(err); }
+
+/* The directory path is in, with *leaf the rest of it. Cuts path up. */
+static int open_parent(const cart_posix_files_t *f, char *path, bool make, char **leaf, cart_err_t *err)
+{
+    int dir = dup(f->root);
+    *leaf = path;
+    *err = CART_ERR_IO;
+    while (dir >= 0) {
+        char *slash = strchr(*leaf, '/');
+        if (slash) *slash = '\0';
+        if ((*leaf)[0] == '\0' || strcmp(*leaf, ".") == 0 || strcmp(*leaf, "..") == 0) {
+            *err = CART_ERR_DENIED;
+            break;
+        }
+        if (!slash) return dir;
+        if (make && mkdirat(dir, *leaf, 0777) != 0 && errno != EEXIST) {
+            *err = write_error(errno);
+            break;
+        }
+        const int next = openat(dir, *leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) {
+            *err = open_error(errno);
+            break;
+        }
+        (void)close(dir);
+        dir = next;
+        *leaf = slash + 1;
+    }
+    if (dir >= 0) (void)close(dir);
+    return -1;
+}
+
+/* A copy to cut up, NULL if it is no path. */
+static char *copy_path(const char *path, size_t len)
+{
+    if (len == 0u || len >= PATH_LIMIT || memchr(path, '\0', len)) return NULL;
+    char *own = (char *)malloc(len + 1u);
+    if (!own) return NULL;
+    memcpy(own, path, len);
+    own[len] = '\0';
+    return own;
+}
+
+static cart_err_t store_remove(void *ctx, const char *path, size_t len)
+{
+    char *own = copy_path(path, len), *leaf = NULL;
+    if (!own) return CART_ERR_INVALID;
+    cart_err_t err;
+    const int dir = open_parent((const cart_posix_files_t *)ctx, own, false, &leaf, &err);
+    if (dir >= 0) {
+        err = unlinkat(dir, leaf, 0) == 0 || unlinkat(dir, leaf, AT_REMOVEDIR) == 0 ? CART_OK : open_error(errno);
+        (void)close(dir);
+    }
+    free(own);
+    return err;
+}
+
+static cart_err_t store_create(void *ctx, const char *path, size_t len, void **out_file)
+{
+    char *own = copy_path(path, len), *leaf = NULL;
+    if (!own) return CART_ERR_INVALID;
+    new_file_t *n = (new_file_t *)malloc(sizeof(*n) + len + 1u);
+    if (!n) {
+        free(own);
+        return CART_ERR_NOMEM;
+    }
+    memcpy(n->path, own, len + 1u);
+    cart_err_t err;
+    const int dir = open_parent((const cart_posix_files_t *)ctx, own, true, &leaf, &err);
+    if (dir >= 0) {
+        n->fd = openat(dir, leaf, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+        err = n->fd >= 0 ? CART_OK : write_error(errno);
+        (void)close(dir);
+    }
+    if (err == CART_OK) *out_file = n;
+    else free(n);
+    free(own);
+    return err;
+}
+
+static cart_err_t store_write(void *ctx, void *file, uint64_t offset, const void *src, size_t n)
+{
+    (void)ctx;
+    const uint8_t *p = (const uint8_t *)src;
+    while (n > 0u) {
+        const ssize_t put = pwrite(((const new_file_t *)file)->fd, p, n, (off_t)offset);
+        if (put < 0 && errno == EINTR) continue;
+        if (put <= 0) return write_error(errno);
+        p += put;
+        n -= (size_t)put;
+        offset += (uint64_t)put;
+    }
+    return CART_OK;
+}
+
+static cart_err_t rename_to(const cart_posix_files_t *f, char *from, char *to)
+{
+    char *la = NULL, *lb = NULL;
+    cart_err_t err;
+    const int da = open_parent(f, from, false, &la, &err);
+    if (da < 0) return err;
+    const int db = open_parent(f, to, false, &lb, &err);
+    if (db >= 0) {
+        err = renameat(da, la, db, lb) == 0 ? CART_OK : write_error(errno);
+        if (err == CART_OK) (void)fsync(db);
+        (void)close(db);
+    }
+    (void)close(da);
+    return err;
+}
+
+static cart_err_t store_finish(void *ctx, void *file, const char *name, size_t len)
+{
+    new_file_t *n = (new_file_t *)file;
+    cart_err_t err = !name || fsync(n->fd) == 0 ? CART_OK : write_error(errno);
+    if (close(n->fd) != 0 && name && err == CART_OK) err = write_error(errno);
+    if (name && err == CART_OK) {
+        char *from = copy_path(n->path, strlen(n->path)), *to = copy_path(name, len);
+        err = from && to ? rename_to((const cart_posix_files_t *)ctx, from, to) : CART_ERR_INVALID;
+        free(from);
+        free(to);
+    }
+    if (!name || err != CART_OK) (void)store_remove(ctx, n->path, strlen(n->path));
+    free(n);
+    return err;
+}
+
+cart_store_api_t cart_posix_store_interface(cart_posix_files_t *f)
+{
+    return (cart_store_api_t){
+        .ctx = f, .create = store_create, .write_at = store_write, .finish = store_finish, .remove = store_remove
+    };
 }
 
 static int by_name(const void *a, const void *b)

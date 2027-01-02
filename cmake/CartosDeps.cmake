@@ -61,3 +61,6 @@ if(CARTOS_SAN_FLAGS)
     target_link_options(ikb INTERFACE ${CARTOS_SAN_FLAGS}) # for its tools
 endif()
 set(CARTOS_IBREADER_SRC ${ibreader_src})
+if(NOT CARTOS_MINIZ_DIR)
+    set(CARTOS_MINIZ_DIR ${ibreader_src}/external/inkbook/third_party)
+endif()

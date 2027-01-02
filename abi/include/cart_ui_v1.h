@@ -121,14 +121,15 @@ typedef enum {
     CART_UI_TEXT = 7, CART_UI_ROW_BTN = 8, CART_UI_SWITCH_ROW = 9, CART_UI_PILL_GROUP = 10,
     CART_UI_IMAGE = 11, CART_UI_CANVAS = 12,
     CART_UI_LIST_VIEW = 13,
-    CART_UI_KEY_BAR = 14, CART_UI_STEP_ROW = 15, CART_UI_VISUAL = 16
+    CART_UI_KEY_BAR = 14, CART_UI_STEP_ROW = 15, CART_UI_VISUAL = 16,
+    CART_UI_PROGRESS = 17 /* a bar; VALUE 0..100 */
 } cart_ui_kind_t;
 
 typedef enum {
     CART_UI_PROP_TEXT       = 1,  /* UTF-8: label or title */
     CART_UI_PROP_DETAIL     = 2,  /* UTF-8: secondary text of a row */
     CART_UI_PROP_OPTIONS    = 3,  /* UTF-8: pill labels separated by '\n' */
-    CART_UI_PROP_VALUE      = 4,  /* switch 0/1, selected pill index */
+    CART_UI_PROP_VALUE      = 4,  /* switch 0/1, selected pill index, per cent of a bar */
     CART_UI_PROP_SURFACE    = 5,  /* CART_TYPE_SURFACE handle, 0 clears */
     CART_UI_PROP_BLOB       = 6,  /* CART_TYPE_BLOB handle of an encoded image, 0 clears */
     CART_UI_PROP_ITEM_COUNT = 7,  /* list: logical number of items */
@@ -221,7 +222,8 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     case CART_UI_PROP_ICON:       return kind == CART_UI_ROW_BTN;
     case CART_UI_PROP_OPTIONS:    return kind == CART_UI_PILL_GROUP;
     case CART_UI_PROP_VALUE:
-        return kind == CART_UI_SWITCH_ROW || kind == CART_UI_PILL_GROUP || kind == CART_UI_VISUAL;
+        return kind == CART_UI_SWITCH_ROW || kind == CART_UI_PILL_GROUP || kind == CART_UI_VISUAL ||
+               kind == CART_UI_PROGRESS;
     case CART_UI_PROP_SURFACE:    return kind == CART_UI_CANVAS || kind == CART_UI_IMAGE;
     case CART_UI_PROP_BLOB:       return kind == CART_UI_IMAGE;
     case CART_UI_PROP_ITEM_COUNT:
@@ -248,6 +250,7 @@ static inline bool cart_ui_node_value_ok(uint32_t kind, uint32_t parent_kind,
 {
     if (!cart_ui_prop_allowed(kind, prop) || !cart_ui_value_ok(prop, value)) return false;
     if (prop == CART_UI_PROP_VALUE && (kind == CART_UI_SWITCH_ROW || kind == CART_UI_VISUAL)) return value <= 1u;
+    if (prop == CART_UI_PROP_VALUE && kind == CART_UI_PROGRESS) return value <= 100u;
     if (prop == CART_UI_PROP_STYLE && kind == CART_UI_LIST_VIEW) return value <= 1u;
     if (prop == CART_UI_PROP_KEY) return parent_kind == CART_UI_KEY_BAR;
     if (prop == CART_UI_PROP_ITEM_INDEX) return kind == CART_UI_LIST_VIEW || parent_kind == CART_UI_LIST_VIEW;
@@ -343,7 +346,7 @@ static inline bool cart_ui_cmd_next(cart_rd_t *r, cart_ui_cmd_t *out)
         out->kind = cart_rd_u16(&b);
         cart_rd_zero(&b, 2u);
         out->parent_id = cart_rd_u32(&b);
-        ok = out->kind >= CART_UI_SCREEN && out->kind <= CART_UI_VISUAL &&
+        ok = out->kind >= CART_UI_SCREEN && out->kind <= CART_UI_PROGRESS &&
              (out->kind == CART_UI_SCREEN) == (out->parent_id == 0u) &&
              out->parent_id != out->node_id;
         break;

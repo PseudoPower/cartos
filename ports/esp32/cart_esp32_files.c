@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -58,11 +59,11 @@ static char *path_of(const cart_esp32_files_t *f, const char *uri, size_t len, b
 /* Opens o->path. Once it was open it has to be the same file still. */
 static cart_err_t open_fd(cart_esp32_open_t *o, bool again)
 {
-    const int fd = open(o->path, O_RDONLY);
+    const int fd = open(o->path, o->fresh ? O_RDWR : O_RDONLY);
     if (fd < 0) return error_of(errno);
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-        (again && ((uint32_t)st.st_size != o->size || st.st_mtime != o->mtime))) {
+        (again && !o->fresh && ((uint32_t)st.st_size != o->size || st.st_mtime != o->mtime))) {
         (void)close(fd);
         return CART_ERR_IO;
     }
@@ -76,16 +77,23 @@ static void give_back(cart_esp32_open_t *o)
 {
     free(o->path);
     o->path = NULL;
+    o->fresh = false;
     atomic_store(&o->taken, false);
+}
+
+/* A place for one more, without a path yet. NULL if there is none. */
+static cart_esp32_open_t *take_place(cart_esp32_files_t *f)
+{
+    for (uint32_t i = 0u; i < CART_ESP32_FILES_OPEN; ++i) {
+        if (!atomic_exchange(&f->open[i].taken, true)) return &f->open[i];
+    }
+    return NULL;
 }
 
 static cart_err_t file_open(void *ctx, const char *uri, size_t len, void **out_file, uint64_t *out_size)
 {
     cart_esp32_files_t *f = (cart_esp32_files_t *)ctx;
-    cart_esp32_open_t *o = NULL;
-    for (uint32_t i = 0u; i < CART_ESP32_FILES_OPEN && !o; ++i) {
-        if (!atomic_exchange(&f->open[i].taken, true)) o = &f->open[i];
-    }
+    cart_esp32_open_t *o = take_place(f);
     if (!o) return CART_ERR_BUSY;
     cart_err_t err;
     o->path = path_of(f, uri, len, false, &err);
@@ -159,6 +167,128 @@ void cart_esp32_files_suspend(cart_esp32_files_t *f)
 cart_file_api_t cart_esp32_files_interface(cart_esp32_files_t *f)
 {
     return (cart_file_api_t){.ctx = f, .open = file_open, .read_at = file_read_at, .close = file_close};
+}
+
+/* ---- New files ---- */
+
+static cart_err_t write_error(int err) { return err == ENOSPC ? CART_ERR_QUOTA : error_of(err); }
+
+/* Every directory on the way to path, from the root on. */
+static cart_err_t make_way(const cart_esp32_files_t *f, char *path)
+{
+    for (char *cut = strchr(path + strlen(f->root) + 1u, '/'); cut; cut = strchr(cut + 1, '/')) {
+        *cut = '\0';
+        const int rc = mkdir(path, 0777);
+        const int why = errno;
+        *cut = '/';
+        if (rc != 0 && why != EEXIST) return write_error(why);
+    }
+    return CART_OK;
+}
+
+static cart_err_t store_create(void *ctx, const char *uri, size_t len, void **out_file)
+{
+    cart_esp32_files_t *f = (cart_esp32_files_t *)ctx;
+    cart_esp32_open_t *o = take_place(f);
+    if (!o) return CART_ERR_BUSY;
+    cart_err_t err;
+    o->path = path_of(f, uri, len, false, &err);
+    if (o->path) {
+        err = CART_ERR_IO;
+        if (cart_guard_enter(&f->guard)) {
+            err = make_way(f, o->path);
+            if (err == CART_OK) {
+                o->fd = open(o->path, O_RDWR | O_CREAT | O_TRUNC, 0666);
+                if (o->fd < 0) err = write_error(errno);
+            }
+            cart_guard_leave(&f->guard);
+        }
+    }
+    if (err != CART_OK) {
+        give_back(o);
+        return err;
+    }
+    o->fresh = true;
+    *out_file = o;
+    return CART_OK;
+}
+
+static cart_err_t write_all(const cart_esp32_open_t *o, uint64_t offset, const void *src, size_t n)
+{
+    if (lseek(o->fd, (off_t)offset, SEEK_SET) < 0) return CART_ERR_IO;
+    const uint8_t *p = (const uint8_t *)src;
+    while (n > 0u) {
+        errno = ENOSPC; /* FAT writes less and says nothing when it is full */
+        const ssize_t put = write(o->fd, p, n);
+        if (put <= 0) return write_error(errno);
+        p += put;
+        n -= (size_t)put;
+    }
+    return CART_OK;
+}
+
+static cart_err_t store_write(void *ctx, void *file, uint64_t offset, const void *src, size_t n)
+{
+    cart_esp32_files_t *f = (cart_esp32_files_t *)ctx;
+    cart_esp32_open_t *o = (cart_esp32_open_t *)file;
+    if (offset > (uint64_t)INT32_MAX || !f->root || !cart_guard_enter(&f->guard)) return CART_ERR_IO;
+    cart_err_t err = o->fd >= 0 ? CART_OK : open_fd(o, true);
+    if (err == CART_OK) err = write_all(o, offset, src, n);
+    cart_guard_leave(&f->guard);
+    return err;
+}
+
+/* FAT does not rename over a file. A loss of power in between costs the old one
+ * alone: the new one is complete under its first name, and made again. */
+static cart_err_t settle(cart_esp32_open_t *o, const char *to)
+{
+    if (o->fd < 0 && open_fd(o, true) != CART_OK) return CART_ERR_IO;
+    cart_err_t err = fsync(o->fd) == 0 ? CART_OK : write_error(errno);
+    if (close(o->fd) != 0 && err == CART_OK) err = write_error(errno);
+    o->fd = -1;
+    if (err != CART_OK) return err;
+    (void)unlink(to);
+    return rename(o->path, to) == 0 ? CART_OK : write_error(errno);
+}
+
+static cart_err_t store_finish(void *ctx, void *file, const char *name, size_t len)
+{
+    cart_esp32_files_t *f = (cart_esp32_files_t *)ctx;
+    cart_esp32_open_t *o = (cart_esp32_open_t *)file;
+    cart_err_t err = CART_OK;
+    char *to = name ? path_of(f, name, len, false, &err) : NULL;
+    const bool in = f->root && cart_guard_enter(&f->guard);
+    if (!in) err = CART_ERR_IO;
+    if (to && in) err = settle(o, to);
+    if (o->fd >= 0) (void)close(o->fd);
+    o->fd = -1;
+    if (in && (!name || err != CART_OK)) (void)unlink(o->path);
+    if (in) cart_guard_leave(&f->guard);
+    free(to);
+    give_back(o);
+    return err;
+}
+
+static cart_err_t store_remove(void *ctx, const char *uri, size_t len)
+{
+    const cart_esp32_files_t *f = (const cart_esp32_files_t *)ctx;
+    cart_err_t err;
+    char *path = path_of(f, uri, len, false, &err);
+    if (!path) return err;
+    err = CART_ERR_IO;
+    if (cart_guard_enter(&f->guard)) {
+        err = unlink(path) == 0 || rmdir(path) == 0 ? CART_OK : error_of(errno);
+        cart_guard_leave(&f->guard);
+    }
+    free(path);
+    return err;
+}
+
+cart_store_api_t cart_esp32_store_interface(cart_esp32_files_t *f)
+{
+    return (cart_store_api_t){
+        .ctx = f, .create = store_create, .write_at = store_write, .finish = store_finish, .remove = store_remove
+    };
 }
 
 /* ---- Directories ---- */

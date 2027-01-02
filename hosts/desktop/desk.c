@@ -320,6 +320,7 @@ static bool create_modules(desk_t *d)
     const cart_sys_hal_t reader_sys = sys_of(d, DESK_SYS_READER), audio_sys = sys_of(d, DESK_SYS_AUDIO);
     mod_ibreader_cfg_t reader = {
         .sys = &reader_sys, .files = cart_posix_files_interface(&d->files), .font = d->font,
+        .store = cart_posix_store_interface(&d->files), .dirs = cart_posix_dirs_interface(&d->files),
         .two_tone = ui.two_tone, .doc_bytes = c->small ? SMALL_BOOK_BYTES : BOOK_BYTES
     };
     mod_audio_cfg_t audio = {

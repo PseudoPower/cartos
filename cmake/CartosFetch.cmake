@@ -6,6 +6,7 @@ endif()
 include(FetchContent)
 set(CARTOS_LVGL_DIR "" CACHE PATH "LVGL 9.5 source tree, downloaded when empty")
 set(CARTOS_MINIMP3_DIR "" CACHE PATH "Directory with minimp3.h, downloaded when empty")
+set(CARTOS_MINIZ_DIR "" CACHE PATH "Directory with miniz.c and miniz.h, for mod_ibreader; on the desktop that of inkbook when empty")
 set(CARTOS_STB_DIR "" CACHE PATH "Optional directory containing stb_truetype.h and stb_image.h")
 
 # ---- minimp3, CC0, one header ----
