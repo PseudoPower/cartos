@@ -878,6 +878,10 @@ static void show_value(const cart_ui_lvgl_t *ui, node_t *n, const cart_ui_cmd_t 
         break;
     case CART_UI_PROP_ALIGN:   set_align(n, c->value); break;
     case CART_UI_PROP_STYLE:
+        if (input_of(n)) {
+            uil_input_plain(n->input, c->value != 0u);
+            break;
+        }
         if (is_sheet(n->kind)) {
             set_panel(ui, n);
             break;

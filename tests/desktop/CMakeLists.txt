@@ -86,6 +86,7 @@ cartos_desktop_test(test_settings cartos_test_driver cartos_mod_settings)
 cartos_desktop_test(test_power cartos_test_driver cartos_mod_power)
 cartos_desktop_test(test_files cartos_test_driver cartos_mod_files)
 cartos_desktop_test(test_disk cartos_test_driver cartos_mod_disk)
+cartos_desktop_test(test_wifi cartos_test_driver cartos_mod_wifi)
 add_library(cartos_mp3_gen STATIC mp3_gen.c)
 target_include_directories(cartos_mp3_gen PUBLIC .)
 cartos_apply_test_warnings(cartos_mp3_gen)
@@ -152,6 +153,7 @@ cartos_replay(battery --player --battery 85 --library ${music})
 cartos_replay(battery_large --launcher --battery "85 charging" --library ${library})
 cartos_replay(status_bar --launcher --status-bar --battery 85 --library ${library})
 cartos_replay(disk --player --disk --library ${music})
+cartos_replay(wifi --launcher --wifi --library ${library} --size 684x1216 --dpi 300 --format i1)
 cartos_replay(broken_files --launcher --library ${CMAKE_CURRENT_BINARY_DIR}/broken)
 cartos_replay(one_book --open ${library}/book.ikb --format i1)
 # Writes beside the book, so it has one to itself, new every time.
@@ -214,5 +216,5 @@ endif()
 add_test(NAME no_heap_of_their_own COMMAND ${CMAKE_COMMAND} -E env NM=${CMAKE_NM}
     ${PROJECT_SOURCE_DIR}/tools/check_heap.sh $<TARGET_FILE:lvgl> $<TARGET_FILE:reader> $<TARGET_FILE:ikb>
     $<TARGET_FILE:cartos_mod_ibreader> $<TARGET_FILE:cartos_ui_lvgl> $<TARGET_FILE:cartos_mod_font>
-    $<TARGET_FILE:cartos_mod_timer> $<TARGET_FILE:cartos_mod_files> $<TARGET_FILE:cartos_mod_settings> $<TARGET_FILE:cartos_ui_surface> $<TARGET_FILE:cartos_mod_audio> $<TARGET_FILE:cartos_mod_disk>
+    $<TARGET_FILE:cartos_mod_timer> $<TARGET_FILE:cartos_mod_files> $<TARGET_FILE:cartos_mod_settings> $<TARGET_FILE:cartos_ui_surface> $<TARGET_FILE:cartos_mod_audio> $<TARGET_FILE:cartos_mod_disk> $<TARGET_FILE:cartos_mod_wifi>
     $<TARGET_FILE:cartos_mod_power> ${with_weread})

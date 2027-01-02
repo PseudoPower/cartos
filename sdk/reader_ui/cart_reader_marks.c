@@ -159,7 +159,7 @@ static void offer_styles(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reade
 /* At most this many bytes of it, in whole characters. */
 static void add_some(cart_ui_t *ui, uint32_t parent, const char *text, size_t most)
 {
-    char some[516];
+    char some[452];
     if (text[0] == '\0') return;
     cart_text_t t = cart_text(some, most < sizeof(some) - 4u ? most : sizeof(some) - 4u);
     cart_text_add(&t, text);

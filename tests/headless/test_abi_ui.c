@@ -191,6 +191,8 @@ static void test_metrics(void)
            cart_ui_node_value_ok(CART_UI_BOTTOM_SHEET, CART_UI_SCREEN, CART_UI_PROP_STYLE, 2u) &&
            !cart_ui_prop_allowed(CART_UI_MODAL_CARD, CART_UI_PROP_STYLE) &&
            cart_ui_prop_allowed(CART_UI_TEXT_INPUT, CART_UI_PROP_TEXT) &&
+           cart_ui_node_value_ok(CART_UI_TEXT_INPUT, CART_UI_COLUMN, CART_UI_PROP_STYLE, 1u) &&
+           !cart_ui_node_value_ok(CART_UI_TEXT_INPUT, CART_UI_COLUMN, CART_UI_PROP_STYLE, 2u) &&
            !cart_ui_is_container(CART_UI_TEXT_INPUT));
     assert(!cart_ui_prop_is_text(CART_UI_PROP_PAGE_KEYS) &&
            cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_PAGE_KEYS, 0u) &&

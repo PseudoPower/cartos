@@ -191,6 +191,7 @@ static bool authorize(void *ctx, const char *app_id, const char *service, uint16
     (void)ctx;
     (void)version;
     if (strcmp(service, CART_DISK_SERVICE) == 0) return strcmp(app_id, "disk") == 0;
+    if (strcmp(service, CART_WIFI_SERVICE) == 0) return strcmp(app_id, "settings") == 0;
     if (strcmp(service, "weread") == 0) return strcmp(app_id, "weread") == 0;
     return strcmp(service, CART_FILES_SERVICE) != 0 || strcmp(app_id, "music") == 0 ||
            strcmp(app_id, "inkbook_reader") == 0;
@@ -390,10 +391,11 @@ static bool create_modules(desk_t *d)
     if (err != CART_OK) return complain("cannot start the reader", err);
     err = mod_audio_create(&audio, &d->audio);
     if (err != CART_OK) return complain("cannot start the player", err);
-    if (!c->player) return true;
+    if (!c->player && !c->wifi) return true;
     const mod_settings_cfg_t settings = {
         .sys = &ui.sys, .ctx = d, .apply = apply_setting,
-        .offered = 1u << CART_SETTING_VOLUME | 1u << CART_SETTING_BRIGHTNESS | 1u << CART_SETTING_SCREEN_OFF |
+        .offered = !c->player ? 1u << CART_SETTING_LIGHT | 1u << CART_SETTING_WARMTH | 1u << CART_SETTING_SLEEP :
+                   1u << CART_SETTING_VOLUME | 1u << CART_SETTING_BRIGHTNESS | 1u << CART_SETTING_SCREEN_OFF |
                    (ui.two_tone ? 1u << CART_SETTING_LIGHT | 1u << CART_SETTING_WARMTH : 0u) |
                    1u << CART_SETTING_VISUAL | (c->battery ? 1u << CART_SETTING_SLEEP : 0u)
     };
@@ -508,6 +510,12 @@ static bool create_host(desk_t *d)
         d->disk_state = CART_DISK_OURS;
         mod_disk_init(&d->disk, &(mod_disk_port_t){d, disk_state, disk_lend, disk_take_back});
         impls[d->services++] = mod_disk_service(&d->disk);
+    }
+    if (c->wifi) {
+        pretend_wifi_init(&d->networks);
+        const mod_wifi_port_t port = pretend_wifi_port(&d->networks);
+        mod_wifi_init(&d->wifi, &port);
+        impls[d->services++] = mod_wifi_service(&d->wifi);
     }
     impls[d->services++] = mod_files_service(d->names);
     if (!c->small) impls[d->services++] = mod_audio_service(d->audio);
@@ -696,6 +704,11 @@ uint32_t desk_step(desk_t *d)
     if (power < wait) wait = power;
     const uint32_t disk = d->cfg.disk && d->host ? mod_disk_tick(&d->disk, d->host) : UINT32_MAX;
     if (disk < wait) wait = disk;
+    if (d->cfg.wifi && d->host) {
+        const uint32_t wifi = pretend_wifi_wait(&d->networks, sys_now(&d->sys[DESK_SYS_HOST]));
+        mod_wifi_tick(&d->wifi, d->host);
+        if (wifi < wait) wait = wifi;
+    }
     if (!d->cfg.threads) {
         const uint32_t audio = until(sys_now(&d->sys[DESK_SYS_AUDIO]), d->audio_at);
         if (audio < wait) wait = audio;

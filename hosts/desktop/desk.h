@@ -23,6 +23,7 @@
 #include "cart_ui_lvgl.h"
 #include "mod_audio.h"
 #include "mod_disk.h"
+#include "pretend_wifi.h"
 #include "mod_files.h"
 #include "mod_power.h"
 #include "mod_settings.h"
@@ -34,7 +35,7 @@
 #include <stdatomic.h>
 
 #define DESK_IDLE UINT32_MAX
-#define DESK_SERVICES 8u
+#define DESK_SERVICES 9u
 #define DESK_MAX_CARTS 64u
 #define DESK_WORKERS 3u
 
@@ -62,6 +63,7 @@ typedef struct {
     void                  *ctx;      /* of now_us and wake */
     bool                   small;    /* services and memory of a reading device, without audio */
     bool                   disk;     /* the card can be lent, to a computer desk_computer() plays. For tests. */
+    bool                   wifi;     /* with settings, and networks that are made up */
     bool                   battery;  /* pretends to have one, see desk_battery(). A computer shows its own. */
     bool                   status_bar; /* as on a device that has no other place for time and battery */
     bool                   player;   /* a pocket player: keys, a bitmap font, its memory, no books */
@@ -111,8 +113,10 @@ struct desk {
     mod_audio_t         *audio;
     mod_timer_t         *timer;
     mod_files_t         *names;
-    mod_settings_t      *settings; /* in a player; nothing outlives the process */
+    mod_settings_t      *settings; /* in a player or with wifi; nothing outlives the process */
     mod_disk_t           disk;
+    mod_wifi_t           wifi;
+    pretend_wifi_t       networks;
     mod_power_t          power;
     cart_power_state_t   supply;      /* pretended */
     cart_power_state_t   supply_shown;

@@ -35,7 +35,9 @@ static const cart_profile_service_t audio_services[] = {
     STANDARD_SERVICES, HTTP_SERVICE, AUDIO_SERVICES
 };
 static const cart_profile_service_t desktop_services[] = {
-    STANDARD_SERVICES, READER_SERVICES(6144), HTTP_SERVICE, AUDIO_SERVICES
+    STANDARD_SERVICES, READER_SERVICES(6144), HTTP_SERVICE, AUDIO_SERVICES,
+    {"settings", 1u, false, {KIB(1), false, false}},
+    {"wifi",    1u, false, {KIB(1), false, false}}
 };
 
 /* A pocket player without external memory: pages of 240 x 135, 100 ms of sound
@@ -54,7 +56,8 @@ static const cart_profile_service_t player_services[] = {
 static const cart_profile_service_t paper_services[] = {
     STANDARD_SERVICES, READER_SERVICES(2048), HTTP_SERVICE, AUDIO_SERVICES,
     {"settings", 1u, false, {KIB(1), false, false}},
-    {"disk",    1u, false, {KIB(1), false, false}}
+    {"disk",    1u, false, {KIB(1), false, false}},
+    {"wifi",    1u, false, {KIB(1), false, false}}
 };
 
 #define LIST(a) .services = (a), .count = (uint8_t)(sizeof(a) / sizeof((a)[0]))

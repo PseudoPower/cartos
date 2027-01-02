@@ -65,7 +65,8 @@
  * an application; the first letter of TEXT stands in for one without.
  * TextInput: lines to write in, with a keyboard of the host below, only with
  * CART_UI_CAP_TOUCH. TEXT is what stands there at first. It sends nothing: ask with
- * GET_TEXT when a button of the application is pressed.
+ * GET_TEXT when a button of the application is pressed. STYLE 1 is for one line of
+ * plain characters, such as a password: no pinyin, and every sign of ASCII.
  *
  * With CART_UI_CAP_STATUS_BAR the host keeps a bar of its own above every Screen,
  * and only then may FULL_SCREEN be used. The host remembers what the person chose
@@ -160,7 +161,8 @@ typedef enum {
     CART_UI_PROP_WEIGHT     = 14, /* share of free space in the parent, up to 255 */
     CART_UI_PROP_ALIGN      = 15, /* 0 start, 1 center, 2 end */
     CART_UI_PROP_STYLE      = 16, /* text: 0 body, 1 title, 2 caption; list: 0 rows, 1 tiles;
-                                     bottom sheet: 0 over everything, 1 lower, 2 upper panel */
+                                     bottom sheet: 0 over everything, 1 lower, 2 upper panel;
+                                     text input: 1 plain characters */
     CART_UI_PROP_KEY        = 17, /* button in a key bar: CART_KEY_*, 0 = an ordinary CLICK */
     CART_UI_PROP_ICON       = 18, /* ID of the application whose icon a tile shows */
     CART_UI_PROP_FULL_SCREEN = 19, /* Screen: cart_ui_full_t, default CART_UI_FULL_NEVER */
@@ -254,7 +256,8 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     case CART_UI_PROP_ALIGN:
         return cart_ui_is_container(kind) || kind == CART_UI_TEXT;
     case CART_UI_PROP_STYLE:
-        return kind == CART_UI_TEXT || kind == CART_UI_LIST_VIEW || kind == CART_UI_BOTTOM_SHEET;
+        return kind == CART_UI_TEXT || kind == CART_UI_LIST_VIEW || kind == CART_UI_BOTTOM_SHEET ||
+               kind == CART_UI_TEXT_INPUT;
     case CART_UI_PROP_TOUCH:      return kind == CART_UI_CANVAS;
     case CART_UI_PROP_FULL_SCREEN:
     case CART_UI_PROP_CLEAR_EVERY:
@@ -274,7 +277,7 @@ static inline bool cart_ui_node_value_ok(uint32_t kind, uint32_t parent_kind,
     if (!cart_ui_prop_allowed(kind, prop) || !cart_ui_value_ok(prop, value)) return false;
     if (prop == CART_UI_PROP_VALUE && (kind == CART_UI_SWITCH_ROW || kind == CART_UI_VISUAL)) return value <= 1u;
     if (prop == CART_UI_PROP_VALUE && kind == CART_UI_PROGRESS) return value <= 100u;
-    if (prop == CART_UI_PROP_STYLE && kind == CART_UI_LIST_VIEW) return value <= 1u;
+    if (prop == CART_UI_PROP_STYLE && (kind == CART_UI_LIST_VIEW || kind == CART_UI_TEXT_INPUT)) return value <= 1u;
     if (prop == CART_UI_PROP_KEY) return parent_kind == CART_UI_KEY_BAR;
     if (prop == CART_UI_PROP_ITEM_INDEX) return kind == CART_UI_LIST_VIEW || parent_kind == CART_UI_LIST_VIEW;
     return true;

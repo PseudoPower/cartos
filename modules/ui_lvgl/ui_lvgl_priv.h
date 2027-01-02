@@ -60,6 +60,7 @@ typedef struct {
 /* Draws in obj, which the caller made and deletes before lv_free() of this. */
 uil_input_t *uil_input_create(lv_obj_t *obj, const uil_input_look_t *look);
 void         uil_input_set(uil_input_t *in, const uint8_t *text, size_t len); /* at most CART_UI_TEXT_MAX */
+void         uil_input_plain(uil_input_t *in, bool on); /* see STYLE in cart_ui_v1.h */
 const char  *uil_input_get(uil_input_t *in, size_t *out_len);
 /* A key counts where the finger is lifted if that is where it came down. */
 void uil_input_down(uil_input_t *in, int32_t x, int32_t y);

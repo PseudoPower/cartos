@@ -1831,6 +1831,18 @@ static void test_input(void)
     tap(11, H - ih + 4); /* before the first letter */
     type("q");
     assert(strcmp(now_written(), "qab") == 0);
+    /* Plain: every sign of ASCII, and nothing that is not. */
+    begin();
+    cart_ui_put_value(&w, 4u, CART_UI_PROP_STYLE, 1u);
+    text(4u, CART_UI_PROP_TEXT, "");
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    type("nihao!?@#$%&*,.-_");
+    tap_text("空格");
+    tap_text("符号");
+    type("0123456789;:()[]{}'/+=^|~`<>\\\"");
+    assert(strcmp(now_written(), "nihao!?@#$%&*,.-_ 0123456789;:()[]{}'/+=^|~`<>\\\"") == 0);
+    assert(!cart_ui_lvgl_find(ui, "换行", &x, &y) && !cart_ui_lvgl_find(ui, "英文", &x, &y));
     (void)cart_ui_lvgl_tick(ui);
     none();
     finish();

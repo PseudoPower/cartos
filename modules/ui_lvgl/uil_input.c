@@ -30,15 +30,22 @@ static const key_t signs[3][10] = {
     {{"……", 3u, TYPE}, K("-"), K("/"), K("+"), K("="), K("%"), K("@"), K("#"), {"删除", 3u, ERASE}}
 };
 static const key_t latin_signs[10] = {K(";"), K(":"), K("'"), K("\""), K("("), K(")"), K("["), K("]"), K("_")};
-static const key_t last[2][6] = {
+static const key_t plain_signs[2][10] = {
+    {K(";"), K(":"), K("("), K(")"), K("["), K("]"), K("{"), K("}"), K("_")},
+    {{"'", 3u, TYPE}, K("-"), K("/"), K("+"), K("="), K("%"), K("@"), K("#"), {"删除", 3u, ERASE}}
+};
+static const key_t last[3][6] = {
     {{"符号", 3u, SIGNS}, {"中文", 3u, LANGUAGE}, K("，"), {"空格", 7u, SPACE}, K("。"), {"换行", 3u, ENTER}},
-    {{"符号", 3u, SIGNS}, {"英文", 3u, LANGUAGE}, K(","), {"space", 7u, SPACE}, K("."), {"换行", 3u, ENTER}}
+    {{"符号", 3u, SIGNS}, {"英文", 3u, LANGUAGE}, K(","), {"space", 7u, SPACE}, K("."), {"换行", 3u, ENTER}},
+    {{"符号", 3u, SIGNS}, {"-", 3u, TYPE}, K(","), {"空格", 7u, SPACE}, K("."), {"_", 3u, TYPE}}
 };
 static const key_t back_to_letters = {"字母", 3u, SIGNS};
 static const char capital[26][2] = {"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
                                     "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"};
 static const char *const usual[2][CHOICES] = {{"，", "。", "？", "！", "、", "：", "；", "～"},
                                               {",", ".", "?", "!", "'", "\"", "-", ":"}};
+static const char *const plain_usual[2][CHOICES] = {{"!", "?", "@", "#", "$", "%", "&", "*"},
+                                                    {"^", "|", "~", "`", "<", ">", "\\", "\""}}; /* with the signs */
 
 struct uil_input {
     uil_input_look_t look;
@@ -47,7 +54,7 @@ struct uil_input {
     char      text[CART_UI_TEXT_MAX + 1u];
     uint32_t  len;
     uint32_t  cursor; /* in bytes */
-    bool      latin, shift, other; /* other: the signs are up */
+    bool      plain, latin, shift, other; /* other: the signs are up. plain is latin for good */
     char      spell[SPELL_MAX + 1u];
     uint32_t  spelt;  /* letters in it */
     uint32_t  used;   /* of these for what is found */
@@ -196,8 +203,9 @@ static const key_t *key_at(const uil_input_t *in, uint32_t row, uint32_t col) /*
 {
     static const uint8_t cols[KEY_ROWS] = {10u, 9u, 9u, 6u};
     if (row == 0u || row > KEY_ROWS || col >= cols[row - 1u]) return NULL;
-    if (row == KEY_ROWS) return col == 0u && in->other ? &back_to_letters : &last[in->latin ? 1 : 0][col];
+    if (row == KEY_ROWS) return col == 0u && in->other ? &back_to_letters : &last[in->plain ? 2 : in->latin ? 1 : 0][col];
     if (!in->other) return &letters[row - 1u][col];
+    if (in->plain && row != 1u) return &plain_signs[row - 2u][col];
     return row == 2u && in->latin ? &latin_signs[col] : &signs[row - 1u][col];
 }
 
@@ -250,7 +258,8 @@ static const char *key_text(const uil_input_t *in, const key_t *k)
 
 static const char *choice_text(const uil_input_t *in, uint32_t col)
 {
-    if (in->spelt == 0u) return col < CHOICES ? usual[in->latin ? 1 : 0][col] : "";
+    if (in->spelt == 0u && col >= CHOICES) return "";
+    if (in->spelt == 0u) return in->plain ? plain_usual[in->other ? 1 : 0][col] : usual[in->latin ? 1 : 0][col];
     if (col < CHOICES) return in->choice[col];
     if (in->found_count <= CHOICES) return "";
     return col == CHOICES ? (in->page != 0u ? "<" : "") : in->page + CHOICES < in->found_count ? ">" : "";
@@ -436,6 +445,13 @@ void uil_input_set(uil_input_t *in, const uint8_t *text, size_t len)
     look_up(in);
     follow(in);
     redraw(in, 0u, 1u);
+}
+
+void uil_input_plain(uil_input_t *in, bool on)
+{
+    leave_spelling(in);
+    in->plain = in->latin = on;
+    redraw(in, 0u, KEY_ROWS + 1u);
 }
 
 /* What is being spelt counts as it stands. */

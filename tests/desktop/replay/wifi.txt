@@ -1,0 +1,90 @@
+# The networks in the settings.
+tap 设置
+app settings
+see 前光亮度
+see 需要时自动连接
+tap Wi-Fi
+see 正在查找附近的网络…
+see 办公室
+see 已保存 · 不在附近
+miss 家里的网
+wait 1100
+see 家里的网
+see 信号强
+see 咖啡馆
+see 不用密码
+see 楼上
+# a wrong key, and it can be put right
+tap 家里的网
+see 请输入这个网络的密码。
+tap a
+tap 连接
+see 密码至少有 8 个字符。
+tap 空格
+tap g
+tap o
+tap o
+tap d
+tap 空格
+tap k
+tap e
+tap y
+tap 连接
+see 正在连接 家里的网
+wait 1100
+see 密码不对，请检查后再试。
+tap !
+tap 连接
+wait 1100
+see 已连接 家里的网
+see 已连接
+key back
+app settings
+see 已连接 家里的网
+# kept now: forgotten again
+tap Wi-Fi
+wait 1100
+tap 家里的网
+see 忘记这个网络
+tap 忘记这个网络
+wait 1100
+miss 已连接 家里的网
+# an open one, and one that never answers
+tap 咖啡馆
+see 正在连接 咖啡馆
+wait 1100
+see 已连接 咖啡馆
+tap 楼上
+tap a
+tap 取消
+see 已连接 咖啡馆
+tap 楼上
+tap a
+tap b
+tap c
+tap d
+tap e
+tap f
+tap g
+tap h
+tap 连接
+wait 1100
+see 这个网络没有回应，请靠近一些再试
+# one that is kept and not near
+tap 办公室
+tap 连接
+wait 1100
+see 附近没有找到这个网络
+tap 重新查找
+see 正在查找附近的网络…
+# the answer comes while the settings are in front again
+key back
+see 需要时自动连接
+wait 1100
+tap Wi-Fi
+wait 1100
+# off
+mark
+key back
+key back
+app launcher

@@ -50,6 +50,8 @@ static int usage(const char *problem, const char *detail)
                 "  --weread FILE     with WeRead, which keeps its login in this file. \"pretend\" for a\n"
                 "                    made up account and server. Books go to the library\n"
 #endif
+                "  --wifi            with settings and made up networks; the home one has the key\n"
+                "                    \"a good key!\"\n"
                 "  --disk            with both of these: an application that lends the card to\n"
                 "                    a computer, which the script plays\n", problem ? stderr : stdout);
     return problem ? EXIT_USAGE : EXIT_FINE;
@@ -141,6 +143,10 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
             o->keep = true;
             continue;
         }
+        if (strcmp(a, "--wifi") == 0 && product->wifi_apps) {
+            o->desk.wifi = true;
+            continue;
+        }
         if (strcmp(a, "--disk") == 0 && product->disk_apps) {
             o->desk.disk = true;
             continue;
@@ -185,6 +191,7 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
         }
     }
     if (o->desk.disk && !(o->desk.player && o->replay)) return usage("--disk needs --player and a script", "");
+    if (o->desk.wifi && (o->desk.player || o->weread)) return usage("--wifi goes with neither --player nor --weread", "");
     if (o->weread && o->desk.player) return usage("no books with --player", "");
     if (o->weread && o->replay && !o->keep) return usage("--weread writes to the library: needs --keep", "");
     if (o->desk.player && !o->app && !o->command && !open_path) o->launcher = true;
@@ -387,7 +394,7 @@ int cartos_host_main(int argc, char **argv, const host_product_t *product)
     if (o.desk.font && strcmp(o.desk.font, "none") == 0) o.desk.font = NULL;
     else if (!o.desk.font && !o.command && !o.desk.player) o.desk.font = system_font();
     o.desk.apps = o.desk.disk ? product->disk_apps : o.desk.player ? product->player_apps
-                : o.weread ? product->weread_apps : product->apps;
+                : o.desk.wifi ? product->wifi_apps : o.weread ? product->weread_apps : product->apps;
     o.desk.max_alloc = product->max_alloc;
     if (!o.weread) return run(&o, product);
 #if CARTOS_WITH_WEREAD

@@ -16,7 +16,7 @@ endif()
 cartos_add_app(app_launcher_ref launcher/launcher.c)
 cartos_add_app(app_inkbook_reader inkbook_reader/inkbook_reader.c)
 cartos_add_app(app_music music/music.c)
-cartos_add_app(app_settings settings/settings.c)
+cartos_add_app(app_settings settings/settings.c settings/wifi_page.c)
 cartos_add_app(app_disk disk/disk.c)
 cartos_add_app(app_weread weread/weread.c)
 cartos_add_manifests(cartos_ref_manifests
@@ -40,5 +40,5 @@ if(CARTOS_RISCV_CC)
     cartos_add_cart(music_cart OUTPUT_DIR ${CMAKE_BINARY_DIR}/carts OUTPUT_NAME music
         ENTRY app_music MANIFEST music/music.json SOURCES music/music.c)
     cartos_add_cart(settings_cart OUTPUT_DIR ${CMAKE_BINARY_DIR}/carts OUTPUT_NAME settings
-        ENTRY app_settings MANIFEST settings/settings.json SOURCES settings/settings.c)
+        ENTRY app_settings MANIFEST settings/settings.json SOURCES settings/settings.c settings/wifi_page.c)
 endif()

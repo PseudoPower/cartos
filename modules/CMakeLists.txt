@@ -38,6 +38,11 @@ target_include_directories(cartos_mod_disk PUBLIC mod_disk)
 target_link_libraries(cartos_mod_disk PUBLIC cartos_core)
 cartos_apply_strict_warnings(cartos_mod_disk)
 
+add_library(cartos_mod_wifi STATIC mod_wifi/mod_wifi.c)
+target_include_directories(cartos_mod_wifi PUBLIC mod_wifi)
+target_link_libraries(cartos_mod_wifi PUBLIC cartos_core)
+cartos_apply_strict_warnings(cartos_mod_wifi)
+
 if(NOT CARTOS_BUILD_HEADLESS)
     add_library(cartos_mod_audio STATIC mod_audio/mod_audio.c mod_audio/decoder.c mod_audio/wav.c
         mod_audio/mp3.c mod_audio/mp3_dec.c)

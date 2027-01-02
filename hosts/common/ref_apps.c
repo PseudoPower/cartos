@@ -24,3 +24,4 @@ static const cart_static_app_t apps[] = {
 const cart_registry_t cart_ref_apps = {apps, 3u};
 const cart_registry_t cart_ref_player_apps = {&apps[1], 3u};
 const cart_registry_t cart_ref_player_disk_apps = {&apps[1], 4u};
+const cart_registry_t cart_ref_wifi_apps = {apps, 4u};
