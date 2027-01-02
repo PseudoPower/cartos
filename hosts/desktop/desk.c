@@ -292,6 +292,12 @@ static void apply_setting(void *ctx, uint32_t id, uint32_t value)
     if (id == CART_SETTING_VOLUME) mod_audio_set_volume(d->audio, d->host, (uint8_t)value);
 }
 
+static uint64_t unix_s(void)
+{
+    const time_t t = time(NULL);
+    return t > 0 ? (uint64_t)t : 0u;
+}
+
 static bool create_modules(desk_t *d)
 {
     const desk_cfg_t *c = &d->cfg;
@@ -321,7 +327,7 @@ static bool create_modules(desk_t *d)
     mod_ibreader_cfg_t reader = {
         .sys = &reader_sys, .files = cart_posix_files_interface(&d->files), .font = d->font,
         .store = c->untouched ? (cart_store_api_t){0} : cart_posix_store_interface(&d->files),
-        .dirs = cart_posix_dirs_interface(&d->files), .two_tone = ui.two_tone,
+        .dirs = cart_posix_dirs_interface(&d->files), .two_tone = ui.two_tone, .unix_s = unix_s,
         .doc_bytes = c->small ? SMALL_BOOK_BYTES : BOOK_BYTES
     };
     mod_audio_cfg_t audio = {

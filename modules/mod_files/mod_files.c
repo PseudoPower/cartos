@@ -18,6 +18,7 @@ struct mod_files {
     bool               opened, truncated;
     const char        *types; /* during OPEN */
     size_t             types_len;
+    bool               top; /* the directory is */
     bool               pending;
     uint32_t           req_id;
     uint16_t           req_len;
@@ -39,6 +40,7 @@ static bool add(void *to, const char *name, bool is_dir)
     mod_files_t *l = (mod_files_t *)to;
     const size_t len = strlen(name);
     if (!cart_name_ok(name, len) || (!is_dir && !cart_name_is(name, len, l->types, l->types_len))) return true;
+    if (is_dir && l->top && l->types_len != 0u && strcmp(name, CART_FILES_OWN) == 0) return true;
     if (l->used + len + 3u + (l->count + 1u) * 2u > l->bytes) {
         l->truncated = true;
         return false;
@@ -126,6 +128,7 @@ bool mod_files_tick(mod_files_t *l)
         l->truncated = false;
         l->types = types;
         l->types_len = types_len;
+        l->top = dir_len == 0u;
         err = l->dirs.scan(l->dirs.ctx, dir_len != 0u ? dir : "", dir_len, add, l);
         l->types = NULL;
         l->opened = err == CART_OK;

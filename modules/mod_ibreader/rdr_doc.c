@@ -1,5 +1,7 @@
 #include "rdr_priv.h"
 
+#include "ikb/ikb_codec.h"
+
 #include <string.h>
 
 /* ---- Budget ---- */
@@ -142,11 +144,13 @@ static ikb_err_t open_epub(rdr_doc_t *d)
     if (shelf) {
         rdr_zip_t zip;
         ikb_err_t err = rdr_zip_open(&zip, &d->io, &alloc);
-        if (err == IKB_OK) rdr_shelf_key(&zip, d->size, key);
+        if (err == IKB_OK) {
+            rdr_shelf_key(&zip, d->size, key);
+            d->left.book = rdr_book_id(&zip, d->size);
+        }
         rdr_zip_close(&zip);
         bool done = false;
         if (err == IKB_OK) err = open_finished(d, &cfg, key, &done);
-        if (err == IKB_OK) memcpy(d->key, key, sizeof(d->key));
         if (err != IKB_OK || done) return err;
     }
     d->is_epub = true;
@@ -161,22 +165,85 @@ static ikb_err_t open_epub(rdr_doc_t *d)
     return err;
 }
 
-/* A book that came as it is goes by the sums its header has of everything. */
-static void key_of_ikb(rdr_doc_t *d)
+/* A book that came as it is goes by the size and the sums its header has. */
+static uint64_t id_of_ikb(const ikb_header_t *h)
 {
-    const ikb_header_t *h = &d->ikb.book.hdr;
     const uint32_t all[6] = {(uint32_t)h->file_size, (uint32_t)(h->file_size >> 32), h->meta_crc32,
-                             h->toc_crc32, h->index_crc32, h->header_crc32};
-    rdr_key_text(rdr_hash(0u, all, sizeof(all)), d->key);
+                             h->cover_crc32, h->toc_crc32, h->index_crc32};
+    return rdr_hash(0u, all, sizeof(all));
 }
 
-static void find_last_place(rdr_doc_t *d)
+static uint32_t uid_of(const rdr_doc_t *d, uint32_t chapter)
 {
-    if (!d->is_epub && d->key[0] == '\0') key_of_ikb(d);
-    if (!rdr_place_load(&d->files, d->key, &d->place) || d->place.chapter >= d->chapters) {
-        d->place = (cart_reader_loc_t){0u, 0u};
+    return d->is_epub ? chapter : d->ikb.index.chapter_uids[chapter];
+}
+
+/* Which chapter it was; where in there is looked up with the first page. */
+static void find_chapter(rdr_doc_t *d)
+{
+    const uint64_t book = d->left.book != 0u ? d->left.book : d->is_epub ? 0u : id_of_ikb(&d->ikb.book.hdr);
+    if (book == 0u) return;
+    const cart_err_t err = rdr_place_load(&d->files, book, d->place_file, &d->left);
+    if (err != CART_OK) { /* and what cannot be read now is not written over */
+        d->left = d->now = (rdr_progress_t){.book = err == CART_ERR_NOT_FOUND ? book : 0u};
+        return;
     }
+    uint32_t ch = d->left.at.chapter;
+    if (ch >= d->chapters || uid_of(d, ch) != d->left.at.uid) {
+        for (uint32_t i = 0u; i < d->chapters; ++i) {
+            if (uid_of(d, i) != d->left.at.uid) continue;
+            ch = i;
+            break;
+        }
+    }
+    d->now = d->left;
+    d->place = (cart_reader_loc_t){ch < d->chapters ? ch : d->chapters - 1u, RDR_LEFT_PLACE};
     if (d->shelved) d->shelf.last = d->place.chapter; /* wanted first */
+}
+
+/* Where the book was left, in one chapter. */
+static ikb_err_t look_in(rdr_doc_t *d, uint32_t chapter, uint32_t near, uint32_t *offset, bool *found)
+{
+    const ikb_alloc_t alloc = allocator(d);
+    const rdr_anchor_t *a = &d->left.at;
+    ikc_reader_t reader;
+    ikc_chapter_view_t v;
+    void *owner = NULL;
+    ikb_err_t err = d->source.open_chapter(d->source.ctx, chapter, &reader);
+    if (err != IKB_OK) return err;
+    err = ikc_load_meta_and_text(&reader, &alloc, &alloc, &owner, &v);
+    if (err == IKB_OK) {
+        *found = a->offset <= v.text_size && v.text_size == a->text_size && ikb_crc32(v.text, v.text_size) == a->text_crc;
+        *offset = a->offset;
+        /* A word or two can stand in any chapter. */
+        if (!*found && (chapter == d->place.chapter || a->quote_len >= 12u)) {
+            *found = rdr_anchor_find(a, v.text, v.text_size, near, offset);
+        }
+        alloc.free(alloc.ctx, owner);
+    }
+    if (d->source.close_chapter) d->source.close_chapter(d->source.ctx, chapter, &reader);
+    return err;
+}
+
+/* The chapter itself, two on either side, or else about as far into the book. */
+static ikb_err_t find_left_place(rdr_doc_t *d, cart_reader_loc_t *at)
+{
+    static const int8_t order[] = {0, -1, 1, -2, 2};
+    const uint32_t home = d->place.chapter;
+    for (uint32_t i = 0u; i < sizeof(order); ++i) {
+        const int64_t k = (int64_t)home + order[i];
+        if (k < 0 || k >= (int64_t)d->chapters) continue;
+        uint32_t offset = 0u;
+        bool found = false;
+        const uint32_t near = order[i] == 0 ? d->left.at.offset : order[i] < 0 ? UINT32_MAX : 0u;
+        const ikb_err_t err = look_in(d, (uint32_t)k, near, &offset, &found);
+        if (err == IKB_ERR_NOMEM || err == IKB_ERR_ABORTED || err == IKB_ERR_IO) return err;
+        if (!found) continue; /* or that chapter cannot be read */
+        *at = (cart_reader_loc_t){(uint32_t)k, offset};
+        return IKB_OK;
+    }
+    *at = rdr_doc_resolve(d, d->left.at.parts);
+    return IKB_OK;
 }
 
 cart_err_t rdr_doc_open(rdr_doc_t *d)
@@ -190,7 +257,7 @@ cart_err_t rdr_doc_open(rdr_doc_t *d)
     }
     d->io = (ikb_io_t){.read_at = read_at, .get_size = get_size, .ctx = d};
     const cart_err_t err = explain(d, rdr_epub_is(&d->io) ? open_epub(d) : open_ikb(d));
-    if (err == CART_OK && !d->copy && d->store.create) find_last_place(d);
+    if (err == CART_OK && !d->copy && d->store.create) find_chapter(d);
     return err;
 }
 
@@ -253,18 +320,26 @@ static ikb_err_t find_place(rdr_epub_t *e, uint32_t toc, rdr_place_t *out)
     return IKB_OK;
 }
 
+static ikb_err_t locate(rdr_doc_t *d, uint32_t toc, cart_reader_loc_t *at)
+{
+    if (toc == RDR_NONE) return find_left_place(d, at);
+    rdr_place_t place = {0};
+    const ikb_err_t err = d->shelved ? rdr_shelf_place(&d->shelf, toc, &place) : find_place(&d->epub, toc, &place);
+    if (err == IKB_OK) *at = (cart_reader_loc_t){place.chapter, place.offset};
+    return err;
+}
+
 cart_err_t rdr_doc_locate(rdr_doc_t *d, cart_reader_loc_t *at)
 {
-    const uint32_t toc = at->offset - RDR_TOC_PLACE;
-    if (!d->is_epub || at->offset < RDR_TOC_PLACE || toc >= d->toc_entries) return CART_OK;
-    rdr_place_t place = {0};
-    ikb_err_t err = d->shelved ? rdr_shelf_place(&d->shelf, toc, &place) : find_place(&d->epub, toc, &place);
+    const bool left = at->offset == RDR_LEFT_PLACE && d->place.offset == RDR_LEFT_PLACE;
+    const uint32_t toc = left ? RDR_NONE : at->offset - RDR_TOC_PLACE;
+    if (!left && (!d->is_epub || at->offset < RDR_TOC_PLACE || toc >= d->toc_entries)) return CART_OK;
+    ikb_err_t err = locate(d, toc, at);
     if (err == IKB_ERR_NOMEM && d->in_session) { /* the page before takes up the room */
         end_session(d);
         d->budget.refused = false;
-        err = d->shelved ? rdr_shelf_place(&d->shelf, toc, &place) : find_place(&d->epub, toc, &place);
+        err = locate(d, toc, at);
     }
-    if (err == IKB_OK) *at = (cart_reader_loc_t){place.chapter, place.offset};
     return explain(d, err);
 }
 
@@ -314,8 +389,7 @@ static ikb_err_t start_session(rdr_doc_t *d, const rdr_view_t *v, cart_reader_lo
     cfg.image_decoder = &d->images;
     cfg.alloc = &alloc;
     cfg.layout_cfg = layout_cfg(d, v);
-    const uint32_t uid = d->is_epub ? at.chapter : d->ikb.index.chapter_uids[at.chapter];
-    const rd_position_t pos = {.chapter_uid = uid, .text_offset = at.offset};
+    const rd_position_t pos = {.chapter_uid = uid_of(d, at.chapter), .text_offset = at.offset};
     const ikb_err_t err = rd_session_open(&d->session, &cfg, &pos);
     d->in_session = err == IKB_OK;
     if (d->in_session) d->laid_out = *v;
@@ -352,7 +426,7 @@ static ikb_err_t seek(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at)
 
 /* A page that starts where its neighbour does could never be reached or left by
  * location. Such pages are passed over so that turning always makes progress. */
-static void describe(const rdr_doc_t *d, rdr_page_t *page)
+static void describe(rdr_doc_t *d, rdr_page_t *page)
 {
     const rd_session_t *s = &d->session;
     const uint32_t ch = s->cur.chapter_index, chapters = d->chapters;
@@ -375,6 +449,15 @@ static void describe(const rdr_doc_t *d, rdr_page_t *page)
     else m->flags |= CART_READER_PAGE_FIRST;
     page->from = has_prev ? start : 0u;
     page->last = next < pages ? m->next.offset - 1u : UINT32_MAX;
+
+    const char *text = s->cur.missing ? NULL : s->cur.view.text;
+    const uint32_t size = s->cur.missing ? 0u : s->cur.view.text_size;
+    if (d->summed != ch + 1u || size == 0u) d->sum = ikb_crc32(text, size);
+    d->summed = size != 0u ? ch + 1u : 0u;
+    page->anchor = (rdr_anchor_t){
+        .uid = uid_of(d, ch), .chapter = ch, .text_size = size, .text_crc = d->sum, .parts = rdr_doc_parts(d, m)
+    };
+    rdr_anchor_set(&page->anchor, text, size, start);
 }
 
 cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, rdr_page_t *page)

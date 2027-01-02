@@ -3,7 +3,7 @@
 #include <string.h>
 
 #define JOBS 16u
-#define PLACE_US 3000000u /* on one page, then it is worth writing down */
+#define PLACE_US 5000000u /* on one page, then it is worth writing down */
 
 typedef struct {
     uint16_t              op;
@@ -46,11 +46,11 @@ struct mod_ibreader {
     bool               untold;  /* worker: news the host had no room for */
     /* Where the book shown last is open. Under sys's lock; set by the worker. */
     struct {
-        char              key[RDR_KEY];
-        cart_reader_loc_t at;
-        bool              unsaved;
-        bool              writing;
-        uint64_t          due; /* 0 = at once, the book is closed */
+        rdr_progress_t now;
+        bool           unsaved;
+        bool           writing;
+        uint8_t        file[RDR_PLACE_FILE]; /* whoever set writing */
+        uint64_t       due; /* 0 = at once: in another chapter, or the book is closed */
     } place;
 };
 
@@ -64,39 +64,50 @@ static void unlock(mod_ibreader_t *m) { m->sys.unlock_fn(m->sys.ctx); }
 /* Any thread. What cannot be written is given up until the next page. */
 static void save_place(mod_ibreader_t *m)
 {
-    char key[RDR_KEY];
+    rdr_writer_t by = {.now = m->cfg.unix_s ? m->cfg.unix_s() : 0u};
+    memcpy(by.device, m->cfg.device_id, sizeof(by.device));
+    size_t n = 0u;
     lock(m);
-    const bool go = m->place.unsaved && !m->place.writing;
-    const cart_reader_loc_t at = m->place.at;
-    memcpy(key, m->place.key, sizeof(key));
-    if (go) {
+    const uint64_t book = m->place.now.book;
+    if (m->place.unsaved && !m->place.writing) {
+        n = rdr_place_encode(m->place.file, &m->place.now, &by);
         m->place.unsaved = false;
         m->place.writing = true;
     }
     unlock(m);
-    if (!go) return;
-    (void)rdr_place_save(&m->cfg.store, key, at);
+    if (n == 0u) return;
+    (void)rdr_place_save(&m->cfg.store, book, m->place.file, n);
     lock(m);
     m->place.writing = false;
     unlock(m);
 }
 
-/* Worker: this page is shown, or the book is opened there. */
-static void note_place(mod_ibreader_t *m, const rdr_doc_t *d, cart_reader_loc_t at, bool opened)
+/* Worker: this page is shown. */
+static void note_place(mod_ibreader_t *m, rdr_doc_t *d, const rdr_page_t *page)
 {
-    if (d->key[0] == '\0') return;
+    if (d->left.book == 0u) return;
+    const rdr_anchor_t *at = &page->anchor;
+    const bool finished = (page->meta.flags & CART_READER_PAGE_LAST) != 0u;
     lock(m);
-    const bool other = strcmp(m->place.key, d->key) != 0;
+    const bool other = m->place.now.book != d->left.book;
     unlock(m);
     if (other) save_place(m);
     lock(m);
-    const bool moved = other || m->place.at.chapter != at.chapter || m->place.at.offset != at.offset;
-    memcpy(m->place.key, d->key, sizeof(m->place.key));
-    m->place.at = at;
-    if (moved && !opened) {
+    rdr_progress_t *now = &m->place.now;
+    if (other) *now = d->now;
+    const bool turned = now->at.chapter != at->chapter;
+    /* A page that still shows the place, in another style for example, leaves it alone. */
+    const bool moved = turned || now->at.offset < page->from || now->at.offset > page->last ||
+                       (now->sequence != 0u && at->text_size != 0u && now->at.text_crc != at->text_crc);
+    if (moved || now->finished != finished) {
+        if (moved || now->sequence == 0u) now->at = *at;
+        now->finished = finished;
+        if (turned) m->place.due = 0u;
+        else if (!m->place.unsaved || m->place.due != 0u) m->place.due = m->sys.now_us(m->sys.ctx) + PLACE_US;
+        if (!m->place.unsaved) ++now->sequence;
         m->place.unsaved = true;
-        m->place.due = m->sys.now_us(m->sys.ctx) + PLACE_US;
     }
+    d->now = *now;
     unlock(m);
 }
 
@@ -227,7 +238,7 @@ static void doc_dtor(void *ptr, void *ctx)
     lock(d->m);
     mod_ibreader_t *m = d->m;
     if (m->shelving == d) m->shelving = NULL;
-    const bool left = m->place.unsaved && strcmp(m->place.key, d->key) == 0;
+    const bool left = m->place.unsaved && m->place.now.book == d->left.book;
     if (left) m->place.due = 0u;
     unlock(m);
     doc_drop(d);
@@ -338,7 +349,7 @@ static cart_err_t do_render(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_asyn
     d->last_view = j->view;
     d->last_meta = j->page->meta;
     unlock(m);
-    note_place(m, d, j->page->meta.start, false);
+    note_place(m, d, j->page);
     *res = (cart_async_resource_t){.type_id = CART_TYPE_SURFACE, .ptr = j->page, .dtor = page_dtor};
     j->page = NULL;
     return CART_OK;
@@ -377,7 +388,6 @@ static cart_err_t run(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_reso
         save_place(m); /* it may be this book's */
         err = rdr_doc_open(d);
         if (err != CART_OK) return err;
-        note_place(m, d, d->place, true);
         cart_reader_pair_encode(w, d->chapters, d->toc_entries);
         atomic_fetch_add_explicit(&d->refs, 1u, memory_order_relaxed);
         if (d->shelved) {

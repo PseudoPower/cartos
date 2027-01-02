@@ -71,6 +71,8 @@ typedef struct {
 
 /* The name a book in this archive has on the shelf. */
 void      rdr_shelf_key(const rdr_zip_t *zip, uint64_t size, char key[RDR_KEY]);
+/* The book itself, however it is converted. */
+uint64_t  rdr_book_id(const rdr_zip_t *zip, uint64_t size);
 void      rdr_key_text(uint64_t hash, char key[RDR_KEY]);
 /* The path of the finished book. */
 size_t    rdr_shelf_book(const char *key, char path[RDR_SHELF_PATH]);

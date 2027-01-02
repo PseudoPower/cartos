@@ -27,6 +27,8 @@ typedef struct {
                                     bitmaps, which look the same everywhere */
     bool                  two_tone; /* paper: letters without shades, which look pale there */
     cart_notify_t         notify; /* asks for mod_ibreader_work() */
+    uint64_t            (*unix_s)(void); /* any thread; 0 = not known, as without it */
+    uint8_t               device_id[16]; /* random, and always the same; all 0 = none */
     uint32_t              doc_bytes; /* budget of a document: indexes, one chapter with its
                                         layout, twice that while changing chapters if it
                                         fits, and image decoding. At least 128 KiB */

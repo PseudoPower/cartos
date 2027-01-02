@@ -34,8 +34,8 @@
  *   GET_STATE     doc:u32 chapter:u32 -> chapters:u32 ready:u32 failed:u32 parts:u32
  *                 state of that chapter:u32                              20 B
  *   GET_PLACE     doc:u32 -> location where this book was left, the beginning if
- *                 that is not known. The service keeps it by itself, for as long
- *                 as the content of the file stays the same
+ *                 that is not known. For RENDER: the offset may only stand for
+ *                 the place until then. The service keeps it by itself
  *
  * A book in another format is converted while it is open, chapter by chapter, and
  * the result is kept. RENDER of a chapter that is pending has it converted first;

@@ -51,6 +51,41 @@ void  rdr_budget_free(void *budget, void *p);
 /* ---- rdr_image.c: JPEG and PNG inside the budget ---- */
 rd_image_decoder_t rdr_image_decoder(rdr_budget_t *budget);
 
+/* ---- rdr_place.c: where a book was left ---- */
+/* A place that can be found again when the text has changed a little. */
+typedef struct {
+    uint32_t uid;       /* of the chapter */
+    uint32_t chapter;
+    uint32_t offset;
+    uint32_t text_size; /* of the chapter; these two tell whether it is the same */
+    uint32_t text_crc;
+    uint32_t parts;     /* of the book, as in reader v1 */
+    uint8_t  quote_len;
+    char     quote[96]; /* what the place starts with */
+} rdr_anchor_t;
+
+typedef struct {
+    uint64_t     book; /* 0 = its place is not kept */
+    rdr_anchor_t at;
+    bool         finished; /* the last page was shown */
+    uint32_t     sequence; /* counts how often it was written */
+} rdr_progress_t;
+
+typedef struct {
+    uint64_t now;        /* Unix seconds, 0 = not known */
+    uint8_t  device[16]; /* all 0 = has no name */
+} rdr_writer_t;
+
+/* A file, about 200 bytes now: there is room for fields to come. */
+#define RDR_PLACE_FILE 384u
+/* NOT_FOUND when there is none, or it is damaged: a new one may take its place.
+ * Any other error: there is one that must stay as it is. */
+cart_err_t rdr_place_load(const cart_file_api_t *files, uint64_t book, uint8_t buf[RDR_PLACE_FILE], rdr_progress_t *out);
+size_t     rdr_place_encode(uint8_t buf[RDR_PLACE_FILE], const rdr_progress_t *p, const rdr_writer_t *by);
+cart_err_t rdr_place_save(const cart_store_api_t *store, uint64_t book, const uint8_t *buf, size_t n);
+void       rdr_anchor_set(rdr_anchor_t *a, const char *text, uint32_t size, uint32_t offset); /* offset and quote */
+bool       rdr_anchor_find(const rdr_anchor_t *a, const char *text, uint32_t size, uint32_t near, uint32_t *out);
+
 /* ---- Pages ---- */
 typedef struct {
     uint16_t            width;
@@ -69,14 +104,11 @@ typedef struct {
     bool                drawn;   /* view, meta and the range below are valid */
     rdr_view_t          view;
     cart_reader_page_t  meta;
+    rdr_anchor_t        anchor;  /* of its start */
     uint32_t            from;    /* offsets of the chapter that lead to this page */
     uint32_t            last;
     uint8_t             rows[];
 } rdr_page_t;
-
-/* ---- rdr_place.c: where a book was left ---- */
-bool       rdr_place_load(const cart_file_api_t *files, const char *key, cart_reader_loc_t *out);
-cart_err_t rdr_place_save(const cart_store_api_t *store, const char *key, cart_reader_loc_t at);
 
 /* ---- rdr_doc.c ---- */
 typedef struct {
@@ -97,8 +129,12 @@ typedef struct {
     uint8_t            uri[CART_READER_URI_MAX];
     ikb_io_t           io;
     bool               is_epub;
-    char               key[RDR_KEY]; /* of the content, "" = its place is not kept */
-    cart_reader_loc_t  place;        /* where it was left; not changed after OPEN */
+    rdr_progress_t     left;   /* how it was left; not changed after OPEN */
+    rdr_progress_t     now;    /* worker: and how it is */
+    uint8_t            place_file[RDR_PLACE_FILE]; /* OPEN only */
+    cart_reader_loc_t  place;  /* and where, for RENDER: see RDR_LEFT_PLACE */
+    uint32_t           summed; /* worker: chapter + 1 of the sum below */
+    uint32_t           sum;
     union { /* immutable once OPEN has succeeded, but for lengths learnt later */
         struct {
             ikb_reader_t    book;
@@ -152,6 +188,7 @@ cart_err_t rdr_doc_toc(rdr_doc_t *d, const cart_reader_toc_req_t *q, cart_wr_t *
 /* Worker. The place an entry of an EPUB's contents stands for is looked up only
  * when it is asked for: until then its offset is RDR_TOC_PLACE + its number. */
 #define RDR_TOC_PLACE 0x80000000u
+#define RDR_LEFT_PLACE 0xFFFFFFFEu /* the same for the place where the book was left */
 cart_err_t rdr_doc_locate(rdr_doc_t *d, cart_reader_loc_t *at);
 /* Worker: a little more of the conversion. False when there is nothing left to do. */
 bool       rdr_doc_step(rdr_doc_t *d, bool *news);

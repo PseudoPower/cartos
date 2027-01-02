@@ -78,7 +78,7 @@ static cart_err_t c_finish(void *ctx, void *file, const char *name, size_t len)
     const cart_err_t err = card.to.finish(card.to.ctx, file, name, len);
     if (name && err == CART_OK && memcmp(name + len - 4u, ".ikc", 4u) == 0) ++card.chapters;
     if (name && err == CART_OK && memcmp(name + len - 4u, ".ikb", 4u) == 0) ++card.books;
-    if (name && err == CART_OK && memcmp(name, ".cartos/places/", 15u) == 0) ++card.places;
+    if (name && err == CART_OK && memcmp(name + len - 4u, ".ikp", 4u) == 0) ++card.places;
     return err;
 }
 static cart_err_t c_remove(void *ctx, const char *path, size_t len)
@@ -113,7 +113,11 @@ static void unlink_it(const char *path, bool dir, void *ctx)
     (void)ctx;
     assert((dir ? rmdir(path) : unlink(path)) == 0);
 }
-static void clear_shelf(void) { each_file("/.cartos", unlink_it, NULL); }
+static void clear_shelf(void)
+{
+    each_file("/.cartos", unlink_it, NULL);
+    each_file("/cartos", unlink_it, NULL);
+}
 
 typedef struct {
     uint32_t ikc, loc, ikb, tmp, dirs;
@@ -123,10 +127,6 @@ typedef struct {
 static void count_it(const char *path, bool dir, void *ctx)
 {
     count_t *c = (count_t *)ctx;
-    if (strstr(path, "/.cartos/places")) {
-        assert(!strstr(path, ".tmp"));
-        return;
-    }
     const char *end = path + strlen(path) - 4u;
     if (dir) ++c->dirs;
     else if (strcmp(end, ".ikc") == 0) ++c->ikc;
@@ -160,6 +160,8 @@ static void make_book(const char *name, gen_epub_t g)
 
 /* ---- Host ---- */
 
+static uint64_t unix_s(void) { return 1ull << 32 | 1800000000u; }
+
 static void boot_as(uint32_t doc_bytes, bool keep, cart_notify_t notify)
 {
     hl_init(&env, &drv_registry, "home", "home");
@@ -173,7 +175,8 @@ static void boot_as(uint32_t doc_bytes, bool keep, cart_notify_t notify)
     card.to = cart_posix_store_interface(&files);
     card.chapters = card.books = card.places = 0u;
     mod_ibreader_cfg_t cfg = {
-        .sys = &sys, .files = cart_posix_files_interface(&files), .notify = notify, .doc_bytes = doc_bytes
+        .sys = &sys, .files = cart_posix_files_interface(&files), .notify = notify, .doc_bytes = doc_bytes,
+        .unix_s = unix_s, .device_id = {0xA1u}
     };
     if (keep) {
         cfg.dirs = cart_posix_dirs_interface(&files);
@@ -248,11 +251,13 @@ typedef struct {
     uint32_t           dark;
 } shown_t;
 
+static uint16_t tall = H; /* of a page */
+
 static shown_t render(cart_handle_t doc, cart_reader_loc_t at)
 {
     uint8_t req[CART_READER_RENDER_SIZE];
     cart_wr_t w = cart_wr_init(req, sizeof(req));
-    const cart_reader_render_t q = {.doc = doc, .at = at, .width = W, .height = H, .format = CART_PIX_I4};
+    const cart_reader_render_t q = {.doc = doc, .at = at, .width = W, .height = tall, .format = CART_PIX_I4};
     cart_reader_render_encode(&w, &q);
     shown_t s = {.err = drv_start(1u, CART_READER_OP_RENDER, req, w.len)};
     if (s.err != CART_OK) return s;
@@ -505,17 +510,67 @@ static cart_reader_loc_t left_at(cart_handle_t doc)
 }
 static bool is_at(cart_handle_t doc, uint32_t chapter, uint32_t offset)
 {
-    const cart_reader_loc_t at = left_at(doc);
+    const cart_reader_loc_t left = left_at(doc), at = page(doc, left.chapter, left.offset).at.start;
     return at.chapter == chapter && at.offset == offset;
 }
 
-static void spoil(const char *path, bool dir, void *ctx)
+/* The one file about a place there is, as it is on the card. */
+typedef struct {
+    char     path[512];
+    uint8_t  data[512];
+    size_t   n;
+    uint32_t count;
+} progress_t;
+
+static void progress_it(const char *path, bool dir, void *ctx)
 {
+    progress_t *p = (progress_t *)ctx;
     if (dir) return;
-    FILE *f = fopen(path, "r+b");
-    assert(f && fseek(f, 5, SEEK_SET) == 0 && fputc(3, f) == 3 && fclose(f) == 0);
-    ++*(uint32_t *)ctx;
+    assert(strstr(path, "/cartos/user/") && strcmp(path + strlen(path) - 4u, ".ikp") == 0);
+    strcpy(p->path, path);
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    p->n = fread(p->data, 1u, sizeof(p->data), f);
+    assert(feof(f) && fclose(f) == 0);
+    ++p->count;
 }
+static progress_t *progress(void)
+{
+    static progress_t p;
+    p = (progress_t){0};
+    each_file("/cartos", progress_it, &p);
+    assert(p.count == 1u && p.n > 92u);
+    return &p;
+}
+static uint32_t le(const uint8_t *p, uint32_t n)
+{
+    uint32_t v = 0u;
+    while (n-- != 0u) v = v << 8 | p[n];
+    return v;
+}
+static void set32(uint8_t *p, uint32_t v)
+{
+    for (uint32_t i = 0u; i < 4u; ++i) p[i] = (uint8_t)(v >> 8u * i);
+}
+static uint32_t crc32_of(const uint8_t *p, size_t n)
+{
+    uint32_t c = UINT32_MAX;
+    for (; n != 0u; --n) {
+        c ^= *p++;
+        for (uint32_t i = 0u; i < 8u; ++i) c = c >> 1 ^ (c & 1u ? 0xEDB88320u : 0u);
+    }
+    return ~c;
+}
+static void rewrite(progress_t *p, bool right)
+{
+    set32(p->data + 0x10, (uint32_t)p->n - 32u);
+    set32(p->data + 0x14, crc32_of(p->data + 32u, p->n - 32u) + (right ? 0u : 1u));
+    FILE *f = fopen(p->path, "wb");
+    assert(f && fwrite(p->data, 1u, p->n, f) == p->n && fclose(f) == 0);
+}
+/* Where the numbers of the position are. */
+enum { AT_UID = 44, AT_CHAPTER = 52, AT_OFFSET = 60, AT_SIZE = 68, AT_CRC = 76, AT_PARTS = 84, AT_QUOTE = 92 };
+
 static void copy_it(const char *path, bool dir, void *ctx)
 {
     (void)ctx;
@@ -528,6 +583,29 @@ static void copy_it(const char *path, bool dir, void *ctx)
     put("plain.ikb", data, n);
 }
 
+/* The bytes of the file, as the format has them. */
+static void check_progress(cart_reader_page_t at, uint32_t sequence, bool finished)
+{
+    const progress_t *p = progress();
+    const uint8_t *d = p->data;
+    assert(memcmp(d, "IKU1", 4u) == 0 && le(d + 4, 2u) == 1u && le(d + 6, 2u) == 1u && le(d + 8, 4u) == 0u);
+    assert(le(d + 0xC, 4u) == 1u && le(d + 0x10, 4u) == p->n - 32u && le(d + 0x14, 4u) == crc32_of(d + 32, p->n - 32u));
+    char name[40];
+    (void)snprintf(name, sizeof(name), "/%08x%08x.ikp", le(d + 0x1C, 4u), le(d + 0x18, 4u));
+    assert(strcmp(p->path + strlen(p->path) - strlen(name), name) == 0);
+    assert(le(d + 32, 4u) == p->n - 36u && le(d + 36, 2u) == 1u);
+    for (uint32_t i = 0u; i < 6u; ++i) assert(le(d + 40 + 8u * i, 2u) == i + 1u && le(d + 42 + 8u * i, 2u) == 4u);
+    assert(le(d + AT_CHAPTER, 4u) == at.start.chapter && le(d + AT_OFFSET, 4u) == at.start.offset);
+    assert(le(d + AT_PARTS, 4u) <= CART_READER_PARTS && le(d + 88, 2u) == 7u);
+    const uint32_t quote = le(d + 90, 2u);
+    assert(quote > 80u && quote <= 96u && le(d + 38, 2u) == 52u + quote);
+    const uint8_t *more = d + AT_QUOTE + quote;
+    assert(le(more, 2u) == 2u && le(more + 2, 2u) == 1u && more[4] == (finished ? 1u : 0u));
+    assert(le(more + 5, 2u) == 3u && le(more + 7, 2u) == 8u && le(more + 9, 4u) == 1800000000u && le(more + 13, 4u) == 1u);
+    assert(le(more + 17, 2u) == 4u && le(more + 19, 2u) == 4u && le(more + 21, 4u) == sequence);
+    assert(le(more + 25, 2u) == 5u && le(more + 27, 2u) == 16u && more[29] == 0xA1u && more + 45 == d + p->n);
+}
+
 /* A book opens where it was left, whatever became of the device or the file's name. */
 static void test_place(void)
 {
@@ -537,30 +615,41 @@ static void test_place(void)
     cart_handle_t doc = open_book("book.epub");
     assert(is_at(doc, 0u, 0u));
     mod_ibreader_hold(mod, true); /* no conversion */
+    /* Another chapter is written down at once. */
     const cart_reader_loc_t there = page(doc, 3u, UINT32_MAX).at.start;
-    assert(there.chapter == 3u && there.offset != 0u);
-    /* Leafing on does not write every time, staying does. */
-    assert(mod_ibreader_work(mod) == 3000000u && card.places == 0u);
-    clock_us += 2999999u;
-    assert(mod_ibreader_work(mod) == 1u && card.places == 0u);
+    assert(there.chapter == 3u && there.offset != 0u && card.places == 0u);
+    assert(mod_ibreader_work(mod) == CART_WORK_IDLE && card.places == 1u);
+    /* Leafing on is not, staying is. */
+    (void)page(doc, 3u, 0u);
+    assert(mod_ibreader_work(mod) == 5000000u);
+    clock_us += 4000000u;
+    (void)page(doc, 3u, there.offset);
+    assert(mod_ibreader_work(mod) == 5000000u);
+    clock_us += 4999999u;
+    assert(mod_ibreader_work(mod) == 1u && card.places == 1u);
     clock_us += 1u;
-    assert(mod_ibreader_work(mod) == CART_WORK_IDLE && card.places == 1u);
-    (void)page(doc, 3u, there.offset); /* the same page again */
-    assert(mod_ibreader_work(mod) == CART_WORK_IDLE && card.places == 1u);
-    /* Closing does, and so does another book. */
-    (void)page(doc, 4u, 0u);
-    drv_drop(doc);
     assert(mod_ibreader_work(mod) == CART_WORK_IDLE && card.places == 2u);
+    const cart_reader_page_t same = page(doc, 3u, there.offset).at; /* the same page again */
+    assert(mod_ibreader_work(mod) == CART_WORK_IDLE && card.places == 2u);
+    check_progress(same, 2u, false);
+    /* Closing is, and so is another book. */
+    (void)page(doc, 3u, 0u);
+    drv_drop(doc);
+    assert(mod_ibreader_work(mod) == CART_WORK_IDLE && card.places == 3u);
     doc = open_book("book.epub");
-    assert(is_at(doc, 4u, 0u));
+    assert(is_at(doc, 3u, 0u));
     (void)page(doc, 3u, there.offset);
     const cart_handle_t other = open_book("short.epub");
-    assert(card.places == 3u && is_at(other, 0u, 0u));
+    assert(card.places == 4u && is_at(other, 0u, 0u));
     (void)page(other, 1u, 0u);
+    (void)page(doc, 3u, there.offset); /* in turns */
+    assert(card.places == 5u);
     drv_drop(other);
+    (void)page(doc, 3u, 0u);
+    (void)page(doc, 3u, there.offset);
     drv_drop(doc);
     mod_ibreader_hold(mod, true); /* about to sleep */
-    assert(card.places == 4u);
+    assert(card.places == 6u);
     finish();
 
     /* After a start: what is missing is converted from there on. Then from the whole. */
@@ -578,7 +667,7 @@ static void test_place(void)
         finish();
     }
 
-    /* A book that needs no conversion, and a place that cannot be read. */
+    /* A book that needs no conversion. Read to its end, and not any more. */
     clear_shelf();
     boot(true);
     doc = open_book("book.epub");
@@ -590,14 +679,121 @@ static void test_place(void)
     (void)page(doc, 2u, 0u);
     finish();
     boot(true);
-    assert(is_at(open_book("plain.ikb"), 2u, 0u));
+    doc = open_book("plain.ikb");
+    assert(is_at(doc, 2u, 0u));
+    (void)page(doc, 5u, UINT32_MAX);
     finish();
-    uint32_t spoilt = 0u;
-    each_file("/.cartos/places", spoil, &spoilt);
-    assert(spoilt == 1u);
+    const progress_t *p = progress();
+    assert(p->data[AT_QUOTE + le(p->data + 90, 2u) + 4u] == 1u);
     boot(true);
-    assert(is_at(open_book("plain.ikb"), 0u, 0u));
+    (void)page(open_book("plain.ikb"), 2u, 0u);
     finish();
+    p = progress();
+    assert(p->data[AT_QUOTE + le(p->data + 90, 2u) + 4u] == 0u);
+}
+
+/* The text is no longer what it was: what the page began with says where it is. */
+static void test_place_moved(void)
+{
+    clear_shelf();
+    boot(true);
+    cart_handle_t doc = open_book("book.epub");
+    const cart_reader_loc_t there = page(doc, 3u, UINT32_MAX).at.start;
+    finish();
+    const progress_t good = *progress();
+    static const struct {
+        uint32_t chapter;
+        int32_t  by; /* the offset is wrong by */
+        bool     found;
+    } c[] = {{3u, 0, true}, {3u, 40, true}, {3u, -700, true}, {2u, 9, true}, {4u, 0, true}, {5u, 0, true},
+             {1u, 0, true}, {0u, 0, false}, {99u, 0, false}};
+    for (uint32_t i = 0u; i < sizeof(c) / sizeof(c[0]); ++i) {
+        progress_t p = good;
+        set32(p.data + AT_UID, c[i].chapter);
+        set32(p.data + AT_CHAPTER, c[i].chapter);
+        set32(p.data + AT_OFFSET, there.offset + (uint32_t)c[i].by);
+        set32(p.data + AT_CRC, 1u);
+        set32(p.data + AT_PARTS, 3000u);
+        rewrite(&p, true);
+        boot(true);
+        doc = open_book("book.epub");
+        const cart_reader_loc_t at = left_at(doc);
+        const cart_reader_loc_t about = page(doc, at.chapter, at.offset).at.start;
+        const bool found = about.chapter == 3u && about.offset == there.offset;
+        if (c[i].found) assert(found);
+        else if (c[i].chapter == 0u) assert(!found && about.chapter != 0u); /* as far into the book */
+        finish();
+    }
+    /* A chapter that now has another number goes by its name, and fields to come do not matter. */
+    progress_t p = good;
+    set32(p.data + AT_CHAPTER, 1u);
+    p.data[p.n] = 77u;
+    p.data[p.n + 1u] = 0u;
+    p.data[p.n + 2u] = 3u;
+    p.data[p.n + 3u] = 0u;
+    p.n += 7u;
+    set32(p.data + 32, (uint32_t)p.n - 36u);
+    rewrite(&p, true);
+    boot(true);
+    assert(is_at(open_book("book.epub"), 3u, there.offset));
+    finish();
+    /* Of two fields with one tag the first counts. A number of another length is none. */
+    p = good;
+    memmove(p.data + 48, p.data + 40, p.n - 40u);
+    set32(p.data + 52, 1u); /* the second number of the chapter */
+    p.n += 8u;
+    set32(p.data + 32, (uint32_t)p.n - 36u);
+    p.data[38] = (uint8_t)(p.data[38] + 8u);
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        p.data[42] = (uint8_t)(4u + i);
+        rewrite(&p, true);
+        boot(true);
+        assert(is_at(open_book("book.epub"), i == 0u ? 3u : 0u, i == 0u ? there.offset : 0u));
+        finish();
+    }
+    /* What a later version has written stays as it is. */
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        p = good;
+        if (i == 0u) p.data[4] = 2u;
+        if (i == 1u) p.data[10] = 1u;
+        if (i == 2u) { /* more than can be read */
+            memset(p.data + p.n, 0, 500u - p.n);
+            p.n = 500u;
+        }
+        rewrite(&p, true);
+        boot(true);
+        doc = open_book("book.epub");
+        assert(is_at(doc, 0u, 0u));
+        (void)page(doc, 4u, 0u);
+        finish();
+        const progress_t *kept = progress();
+        assert(card.places == 0u && kept->n == p.n && memcmp(kept->data, p.data, p.n) == 0);
+    }
+    /* Another style shows the same place. Leafing on from there is what moves it. */
+    p = good;
+    rewrite(&p, true);
+    boot(true);
+    doc = open_book("book.epub");
+    assert(is_at(doc, 3u, there.offset));
+    tall = H * 2u;
+    assert(page(doc, 3u, there.offset).at.start.offset < there.offset);
+    tall = H;
+    drv_drop(doc);
+    all_work();
+    assert(card.places == 0u && is_at(open_book("book.epub"), 3u, there.offset));
+    finish();
+    /* What is damaged, or cut off anywhere, is not believed. */
+    for (size_t n = 0u; n <= good.n; n += n < good.n - 1u ? 9u : 1u) {
+        p = good;
+        p.n = n > 32u ? n : 33u;
+        if (n >= good.n) p.n = good.n;
+        rewrite(&p, n < good.n);
+        boot(true);
+        assert(is_at(open_book("book.epub"), 0u, 0u));
+        finish();
+        if (n >= good.n) break;
+        if (n + 9u > good.n) n = good.n - 1u;
+    }
 }
 
 static void test_broken_chapter(void)
@@ -812,6 +1008,7 @@ int main(int argc, char **argv)
         test_from_start_to_end();
         test_asked_for_first();
         test_place();
+    test_place_moved();
         test_broken_chapter();
         test_goes_on();
         test_card_failures();

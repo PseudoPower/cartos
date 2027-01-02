@@ -116,7 +116,7 @@ static void test_types(void)
 {
     static const char *const all[] = {
         "a.epub", "b.EPUB", "c.ikb", "d.epub.txt", "epub", ".epub", "x.pub", "e.mp3", "README", "sub/", "sub.epub/",
-        "System Volume Information/", "$RECYCLE.BIN/", NULL
+        "System Volume Information/", "$RECYCLE.BIN/", "cartos/", "cartos2/", NULL
     };
     names = all;
     char text[256];
@@ -124,13 +124,15 @@ static void test_types(void)
     cart_files_info_t info;
     types = "epub ikb";
     assert(open_dir("", &info) == CART_OK && list(0u, 100u, 512u, &h, text) == CART_OK);
-    assert(strcmp(text, "sub/|sub.epub/|a.epub|b.EPUB|c.ikb|") == 0);
+    assert(strcmp(text, "cartos2/|sub/|sub.epub/|a.epub|b.EPUB|c.ikb|") == 0);
     uint32_t at = 0u;
-    assert(find("b.EPUB", &at) == CART_OK && at == 3u && find("sub", &at) == CART_OK && at == 0u);
+    assert(find("b.EPUB", &at) == CART_OK && at == 4u && find("sub", &at) == CART_OK && at == 1u);
+    assert(open_dir("below", &info) == CART_OK && info.count == 7u && find("cartos", &at) == CART_OK);
+    assert(open_dir("", &info) == CART_OK && info.count == 6u && find("cartos", &at) == CART_ERR_NOT_FOUND);
     assert(find("b.epub", &at) == CART_ERR_NOT_FOUND && find("e.mp3", &at) == CART_ERR_NOT_FOUND);
     assert(find("", &at) == CART_ERR_INVALID);
     types = "";
-    assert(open_dir("", &info) == CART_OK && info.count == 10u); /* all but the hidden one */
+    assert(open_dir("", &info) == CART_OK && info.count == 12u); /* all but the hidden one */
     types = "mp3 wav";
     static const char *const bad[] = {" a", "a ", "a  b", ".mp3", "MP3", "a/b", "歌"};
     for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); ++i) {

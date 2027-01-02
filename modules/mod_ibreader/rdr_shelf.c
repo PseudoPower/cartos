@@ -48,16 +48,24 @@ void rdr_key_text(uint64_t hash, char key[RDR_KEY])
     key[16] = '\0';
 }
 
-void rdr_shelf_key(const rdr_zip_t *zip, uint64_t size, char key[RDR_KEY])
+static uint64_t hash_of(uint64_t h, const rdr_zip_t *zip, uint64_t size)
 {
-    const uint32_t all[3] = {VERSION, (uint32_t)size, (uint32_t)(size >> 32)};
-    uint64_t h = rdr_hash(0u, all, sizeof(all));
+    const uint32_t all[2] = {(uint32_t)size, (uint32_t)(size >> 32)};
+    h = rdr_hash(h, all, sizeof(all));
     for (uint32_t i = 0u; i < zip->count; ++i) {
         const rdr_entry_t *e = &zip->entry[i];
         const uint32_t one[6] = {(uint32_t)e->name, (uint32_t)(e->name >> 32), e->size, e->packed, e->crc, e->method};
         h = rdr_hash(h, one, sizeof(one));
     }
-    rdr_key_text(h, key);
+    return h;
+}
+
+uint64_t rdr_book_id(const rdr_zip_t *zip, uint64_t size) { return hash_of(0u, zip, size); }
+
+void rdr_shelf_key(const rdr_zip_t *zip, uint64_t size, char key[RDR_KEY])
+{
+    const uint32_t version = VERSION;
+    rdr_key_text(hash_of(rdr_hash(0u, &version, sizeof(version)), zip, size), key);
 }
 
 static void remove_file(const rdr_shelf_cfg_t *c, const char *path, size_t len)
