@@ -44,10 +44,17 @@
 #define LV_ASSERT_HANDLER_INCLUDE <stdlib.h>
 #define LV_ASSERT_HANDLER abort();
 
-/* The fallback when no font file is found: common characters only. */
+/* The fallback when no font file is found: common characters only. Devices have
+ * cart_pixel_12 for that and save the 190 KB, see cmake/CartosEsp.cmake. */
 #define LV_FONT_MONTSERRAT_14 0
+#ifdef CARTOS_PIXEL_FONT
+#define LV_FONT_SOURCE_HAN_SANS_SC_16_CJK 0
+#define LV_FONT_CUSTOM_DECLARE LV_FONT_DECLARE(cart_pixel_12)
+#define LV_FONT_DEFAULT &cart_pixel_12
+#else
 #define LV_FONT_SOURCE_HAN_SANS_SC_16_CJK 1
 #define LV_FONT_DEFAULT &lv_font_source_han_sans_sc_16_cjk
+#endif
 #define LV_USE_FONT_PLACEHOLDER 1
 
 #define LV_WIDGETS_HAS_DEFAULT_VALUE 0
