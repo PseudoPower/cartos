@@ -103,6 +103,9 @@ void cart_ui_lvgl_notice(cart_ui_lvgl_t *ui, const char *title, const char *text
 /* Whether the Screen in front asked for the host's page keys, see CART_UI_PROP_PAGE_KEYS. */
 bool cart_ui_lvgl_page_keys(const cart_ui_lvgl_t *ui);
 
+/* CART_UI_PROP_CLEAR_EVERY of the Screen in front, for the host of electronic paper. */
+uint32_t cart_ui_lvgl_clear_every(const cart_ui_lvgl_t *ui);
+
 /* ---- For replay and tests ---- */
 /* Centre of the first visible text that contains needle, notice included. */
 bool cart_ui_lvgl_find(cart_ui_lvgl_t *ui, const char *needle, int32_t *out_x, int32_t *out_y);

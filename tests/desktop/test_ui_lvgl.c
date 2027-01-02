@@ -1579,6 +1579,13 @@ static void test_page_keys(void)
     cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 0u);
     assert(send() == CART_OK && !cart_ui_lvgl_page_keys(ui));
 
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_CLEAR_EVERY, 30u);
+    assert(send() == CART_OK && cart_ui_lvgl_clear_every(ui) == 30u);
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_CLEAR_EVERY, 256u);
+    assert(send() == CART_ERR_INVALID && cart_ui_lvgl_clear_every(ui) == 30u);
+
     /* Screen replacement resets PAGE_KEYS to 0. */
     begin();
     cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 1u);

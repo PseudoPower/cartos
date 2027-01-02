@@ -4,7 +4,7 @@
 #include <string.h>
 
 #define NO_NODE UINT32_MAX
-enum { FONT_BODY = 0, FONT_TITLE = 1, FONT_CAPTION = 2, FONT_COUNT = 3 };
+enum { FONT_BODY = 0, FONT_TITLE = 1, FONT_CAPTION = 2, FONT_NAME = 3 /* of an icon, and the status bar */, FONT_COUNT = 4 };
 enum { LONG_PRESS_MS = 500, LEVEL_MS = 1200, PICTURE_MS = 40, LOOK_MS = 200 };
 
 typedef struct {
@@ -23,6 +23,7 @@ typedef struct {
     bool     tiles;     /* list of tiles */
     bool     tile;      /* a button made for one */
     bool     page_keys; /* Screen: host page keys turn the view in front */
+    uint8_t  clear_every; /* Screen */
     uint8_t  key;       /* CART_KEY_* it stands for, 0 = none */
     uint16_t pills;
     uint16_t text_len[3]; /* TEXT, DETAIL, OPTIONS */
@@ -407,9 +408,9 @@ static void make_tile(cart_ui_lvgl_t *ui, node_t *n)
     n->letter = label(ui, n->extra, FONT_TITLE);
     lv_obj_set_width(n->letter, LV_SIZE_CONTENT);
     lv_obj_center(n->letter);
-    n->label = label(ui, n->obj, FONT_CAPTION);
+    n->label = label(ui, n->obj, FONT_NAME);
     lv_label_set_long_mode(n->label, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(n->label, ui->font[FONT_CAPTION].lv.line_height);
+    lv_obj_set_height(n->label, ui->font[FONT_NAME].lv.line_height);
     lv_obj_set_style_text_align(n->label, LV_TEXT_ALIGN_CENTER, 0);
 }
 
@@ -869,6 +870,7 @@ static cart_err_t set_prop(cart_ui_lvgl_t *ui, tree_t *t, const cart_ui_cmd_t *c
         /* fall through */
     case CART_UI_PROP_VALUE:      n->value = (uint8_t)c->value; break;
     case CART_UI_PROP_PAGE_KEYS:  n->page_keys = c->value != 0u; break;
+    case CART_UI_PROP_CLEAR_EVERY: n->clear_every = (uint8_t)c->value; break;
     case CART_UI_PROP_ITEM_COUNT: n->item_count = c->value; break;
     case CART_UI_PROP_PAGE_SIZE:  n->page_size = (uint8_t)c->value; break;
     case CART_UI_PROP_ITEM_INDEX:
@@ -1016,7 +1018,7 @@ static uint32_t count_tiles(const cart_ui_lvgl_t *ui, node_t *list)
 {
     const int32_t width = lv_obj_get_width(list->body), height = lv_obj_get_height(list->body);
     const int32_t gap = ui->compact ? ui->pad / 2 : ui->pad * 2;
-    const int32_t each = ui->tile + ui->pad / 2 + ui->font[FONT_CAPTION].lv.line_height + gap;
+    const int32_t each = ui->tile + ui->pad / 2 + ui->font[FONT_NAME].lv.line_height + gap;
     const int32_t cols = LV_MAX(width / (ui->tile * 5 / 4), 1), lines = LV_MAX(height / each, 1);
     list->cols = (uint32_t)cols;
     return (uint32_t)(cols * lines);
@@ -1028,7 +1030,7 @@ static void place_tile(const cart_ui_lvgl_t *ui, const node_t *list, const node_
     const int32_t w = lv_obj_get_width(list->body) / cols, h = lv_obj_get_height(list->body) / lines;
     /* A few on a single line stand in the middle. */
     const int32_t from = lines == 1 && total < list->cols ? (cols - (int32_t)total) * w / 2 : 0;
-    const int32_t name = ui->font[FONT_CAPTION].lv.line_height, gap = ui->pad / 2;
+    const int32_t name = ui->font[FONT_NAME].lv.line_height, gap = ui->pad / 2;
     const int32_t top = LV_MAX((h - ui->tile - gap - name) / 2, 0);
     lv_obj_set_pos(n->obj, from + (int32_t)nth % cols * w, (int32_t)nth / cols * h);
     lv_obj_set_size(n->obj, w, h);
@@ -1821,6 +1823,12 @@ bool cart_ui_lvgl_page_keys(const cart_ui_lvgl_t *ui)
     return screen && screen->page_keys;
 }
 
+uint32_t cart_ui_lvgl_clear_every(const cart_ui_lvgl_t *ui)
+{
+    const node_t *screen = screen_of(&ui->tree);
+    return screen ? screen->clear_every : CART_UI_CLEAR_AUTO;
+}
+
 bool cart_ui_lvgl_focused(const cart_ui_lvgl_t *ui, const char *needle)
 {
     const uint32_t i = ui->focus.node != 0u ? find(&ui->tree, ui->focus.node) : NO_NODE;
@@ -2048,10 +2056,10 @@ void cart_ui_lvgl_battery(cart_ui_lvgl_t *ui, uint32_t percent, const char *note
         lv_obj_set_style_pad_hor(o, ui->pad, 0);
         fill(o, WHITE);
     }
-    lv_obj_t *l = label(ui, o, FONT_CAPTION);
+    lv_obj_t *l = label(ui, o, FONT_NAME);
     lv_obj_set_width(l, LV_SIZE_CONTENT);
     lv_label_set_text_fmt(l, "%s%s%" LV_PRIu32 "%%", note ? note : "", note ? " " : "", percent);
-    const int32_t h = ui->font[FONT_CAPTION].lv.line_height * 3 / 5, w = h * 2, gap = ui->line + 1;
+    const int32_t h = ui->font[FONT_NAME].lv.line_height * 3 / 5, w = h * 2, gap = ui->line + 1;
     lv_obj_t *cell = box(o, 0u);
     lv_obj_set_size(cell, w, h);
     lv_obj_set_style_margin_left(cell, ui->bar ? ui->pad / 2 : ui->pad, 0);
@@ -2082,7 +2090,7 @@ static void draw_play(lv_event_t *e)
 /* Time, what plays and the battery. */
 static void make_bar(cart_ui_lvgl_t *ui)
 {
-    const int32_t high = ui->font[FONT_CAPTION].lv.line_height;
+    const int32_t high = ui->font[FONT_NAME].lv.line_height;
     lv_obj_t *o = flex(lv_display_get_layer_top(ui->display), 0u, LV_FLEX_FLOW_ROW);
     ui->bar = o;
     ui->bar_h = high + ui->pad / 2;
@@ -2093,7 +2101,7 @@ static void make_bar(cart_ui_lvgl_t *ui)
     lv_obj_set_style_pad_column(o, ui->pad / 2, 0);
     fill(o, WHITE);
     border(o, 1, LV_BORDER_SIDE_BOTTOM);
-    ui->clock = label(ui, o, FONT_CAPTION);
+    ui->clock = label(ui, o, FONT_NAME);
     lv_obj_set_width(ui->clock, LV_SIZE_CONTENT);
     lv_obj_set_style_margin_right(ui->clock, ui->pad / 2, 0);
     set_hidden(ui->clock, true);
@@ -2101,7 +2109,7 @@ static void make_bar(cart_ui_lvgl_t *ui)
     lv_obj_set_size(ui->play, high * 2 / 5, high / 2);
     lv_obj_add_event_cb(ui->play, draw_play, LV_EVENT_DRAW_MAIN, NULL);
     set_hidden(ui->play, true);
-    ui->playing = label(ui, o, FONT_CAPTION);
+    ui->playing = label(ui, o, FONT_NAME);
     lv_label_set_long_mode(ui->playing, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(ui->playing, high);
     lv_obj_set_flex_grow(ui->playing, 1);
@@ -2221,11 +2229,13 @@ cart_err_t cart_ui_lvgl_create(const cart_ui_lvgl_cfg_t *cfg, cart_ui_lvgl_t **o
         return CART_ERR_NOMEM;
     }
     const uint16_t body = ui->compact ? 12u : (uint16_t)(p->dpi / 10u);
-    const uint16_t title = ui->compact ? body : (uint16_t)(body * 6u / 5u);
+    const uint16_t title = ui->compact ? body : (uint16_t)(body * 3u / 2u);
+    const uint16_t name = ui->compact ? body : (uint16_t)(body * 6u / 5u);
     const uint16_t caption = ui->compact ? body : (uint16_t)(body * 4u / 5u);
     uil_font_init(&ui->font[FONT_BODY], cfg->font, body, ui->cfg.fallback);
     uil_font_init(&ui->font[FONT_TITLE], cfg->font, title, ui->cfg.fallback);
     uil_font_init(&ui->font[FONT_CAPTION], cfg->font, caption, ui->cfg.fallback);
+    uil_font_init(&ui->font[FONT_NAME], cfg->font, name, ui->cfg.fallback);
     const int32_t line = ui->font[FONT_BODY].lv.line_height, small = ui->font[FONT_CAPTION].lv.line_height;
     ui->pad = ui->compact ? line / 4 : line / 2;
     ui->text_h = ui->compact ? line : line + small + ui->pad;

@@ -140,6 +140,7 @@ static void read_input(void)
 {
     cart_eink_event_t e;
     while (cart_eink_input_take(&d.input, &e)) {
+        cart_eink_used(&d.eink);
         if (e.touch) {
             cart_ui_lvgl_pointer(d.ui, e.x, e.y, e.pressed);
             continue;
@@ -159,7 +160,7 @@ void app_main(void)
 {
     const TaskHandle_t self = xTaskGetCurrentTaskHandle();
     init_board(self);
-    const cart_panel_t panel = cart_eink_panel(&d.eink, (uint32_t)CART_UI_CAP_GRAY);
+    const cart_panel_t panel = cart_eink_panel(&d.eink, CART_UI_CAP_GRAY | CART_UI_CAP_SLOW);
     chart(&panel);
     wait_for_panel();
     vTaskDelay(pdMS_TO_TICKS(CHART_MS));
@@ -179,6 +180,7 @@ void app_main(void)
             }
         }
         if (running && cart_eink_ready(&d.eink)) {
+            cart_eink_policy(&d.eink, cart_ui_lvgl_clear_every(d.ui));
             const uint32_t ui = cart_ui_lvgl_tick(d.ui);
             if (ui < wait) wait = ui;
         }

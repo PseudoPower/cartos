@@ -28,7 +28,8 @@ typedef struct {
     cart_notify_t  work;     /* wakes the task with cart_eink_work */
     cart_notify_t  done;     /* wakes the host: ready again */
     cart_guard_t   guard;    /* held while refreshing */
-    uint16_t       clear_every; /* every nth picture clears the traces of those before, 0 = never by itself */
+    uint16_t       clear_every; /* after so many pictures the next one that follows a
+                                cart_eink_used() clears the traces of those before, 0 = never by itself */
 } cart_eink_cfg_t;
 
 typedef struct {
@@ -38,6 +39,8 @@ typedef struct {
     bsp_pixel_format_t fmt;
     bsp_refresh_mode_t mode;
     uint16_t           since_clear;
+    uint8_t            every; /* what the application wants, see cart_eink_policy */
+    bool               used;
     uint8_t            tries;
     bool               unsure; /* what the panel shows, after a failure */
     atomic_bool        busy;
@@ -48,6 +51,12 @@ cart_err_t   cart_eink_init(cart_eink_t *e, const cart_eink_cfg_t *cfg);
 cart_panel_t cart_eink_panel(cart_eink_t *e, uint32_t caps); /* without what the bezel covers */
 bool         cart_eink_ready(const cart_eink_t *e);
 uint32_t     cart_eink_work(void *eink); /* see cart_work.h */
+
+/* CART_UI_PROP_CLEAR_EVERY of the application in front. Whatever it is, no more than
+ * CART_EINK_MOST pictures follow each other without clearing, unless clear_every is 0. */
+#define CART_EINK_MOST 120u
+void         cart_eink_policy(cart_eink_t *e, uint32_t every);
+void         cart_eink_used(cart_eink_t *e); /* the person did something: now it may blink */
 
 /* A picture of the host's own in the middle of an otherwise white panel, for
  * when there is no application and maybe no ui_lvgl. 1 bit per pixel, MSB left,

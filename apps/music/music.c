@@ -13,6 +13,7 @@
 #define KEYS        5u
 #define STEP_MS     10000u
 #define STEP_VOLUME 10u
+#define SLOW_MS     30000u /* on electronic paper the time goes on in such steps */
 #define PATH_CAP    (CART_AUDIO_URI_MAX + 1u)
 
 typedef struct {
@@ -31,6 +32,8 @@ typedef struct {
     bool               listed;  /* the list was made for the track that is current */
     uint32_t           track;   /* path belongs to */
     cart_audio_state_t now;
+    bool               slow;    /* electronic paper */
+    cart_audio_state_t shown;
     cart_ui_t          ui;
     cart_picker_t      files;   /* svc_id 0 = none */
     char               path[PATH_CAP]; /* playing, or to be played */
@@ -161,6 +164,7 @@ static cart_err_t show(state_t *s)
     else if (s->renamed) cart_ui_text(ui, s->title, CART_UI_PROP_TEXT, s->compact ? "音乐" : "");
     if (s->renamed) cart_picker_mark(&s->files, ui, s->path);
     s->renamed = false;
+    s->shown = *a;
     cart_text_t t = cart_text(s->line, sizeof(s->line));
     cart_text_add(&t, status_text(s));
     if (a->skipped != 0u) {
@@ -309,6 +313,7 @@ static cart_err_t start(state_t *s, const cart_event_t *ev)
     if (err != CART_OK) return err;
     s->compact = m.height <= CART_UI_COMPACT_HEIGHT;
     if (s->compact) s->files.rows = SMALL_ROWS;
+    s->slow = (m.caps & (uint32_t)CART_UI_CAP_SLOW) != 0u;
     s->moves = (m.caps & (uint32_t)CART_UI_CAP_VISUAL) != 0u;
     s->browsing = s->compact && s->files.svc_id != 0u && s->now.status == CART_AUDIO_IDLE && s->now.position_ms == 0u &&
                   ev->payload_len == 0u;
@@ -427,6 +432,13 @@ static void pressed(state_t *s, uint32_t node)
     else if (s->compact && node == s->key[KEYS - 1u]) last_key(s);
 }
 
+static bool only_later(const cart_audio_state_t *was, const cart_audio_state_t *now)
+{
+    return was->status == now->status && was->error == now->error && was->track == now->track &&
+           was->volume == now->volume && was->skipped == now->skipped && was->duration_ms == now->duration_ms &&
+           now->position_ms >= was->position_ms && now->position_ms - was->position_ms < SLOW_MS;
+}
+
 /* False if nothing can have changed. */
 static bool handled(state_t *s, const cart_event_t *ev, cart_picker_result_t list)
 {
@@ -441,6 +453,7 @@ static bool handled(state_t *s, const cart_event_t *ev, cart_picker_result_t lis
     cart_audio_state_t told;
     if (cart_audio_event_decode(ev, s->audio, &kind, &told)) { /* now may be newer than the event */
         if (s->now.track != s->track) (void)recall(s);
+        else if (s->slow && only_later(&s->shown, &s->now)) return false;
     } else if (ev->type == CART_EV_KEY && ev->arg0 == CART_KEY_BACK) {
         go_back(s);
     } else if (ev->type == CART_EV_KEY && ev->arg0 == CART_KEY_MENU) {

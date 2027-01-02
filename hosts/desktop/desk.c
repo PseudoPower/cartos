@@ -305,7 +305,8 @@ static bool create_modules(desk_t *d)
     err = cart_soft_panel_init(&d->panel, c->width, c->height, c->fmt);
     if (err != CART_OK) return complain("cannot create the panel", err);
     const uint32_t caps = (uint32_t)(c->player ? CART_UI_CAP_KEYS : CART_UI_CAP_TOUCH) |
-                          (c->fmt != CART_PIX_I1 ? (uint32_t)CART_UI_CAP_GRAY : 0u);
+                          (c->fmt != CART_PIX_I1 ? (uint32_t)CART_UI_CAP_GRAY : 0u) |
+                          (c->fmt != CART_PIX_L8 ? (uint32_t)CART_UI_CAP_SLOW : 0u);
     const cart_ui_lvgl_cfg_t ui = {
         .sys = sys_of(d, DESK_SYS_HOST), .panel = cart_soft_panel_interface(&d->panel, c->dpi, caps), .font = d->font,
         .fallback = c->player ? &cart_pixel_12 : NULL, .app_bytes = c->player ? ui_bytes(&cart_profile_player) : 0u,

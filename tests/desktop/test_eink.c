@@ -1,5 +1,6 @@
 /* The port to electronic paper on a display that is none. */
 #include "cart_eink.h"
+#include "cart_ui_v1.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -107,9 +108,27 @@ static void frame(bool lends, bsp_pixel_format_t fmt)
     assert(x.mode == BSP_REFRESH_BALANCED);
     dot(&p, 1u, 1u, 0u, CART_REFRESH_AUTO);
     (void)cart_eink_work(&e);
+    dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST); /* nobody is there: it does not blink */
+    (void)cart_eink_work(&e);
+    assert(x.mode == BSP_REFRESH_FAST);
+    cart_eink_used(&e);
     dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
     (void)cart_eink_work(&e);
     assert(x.mode == BSP_REFRESH_CLEAR && x.whole);
+    cart_eink_policy(&e, 2u); /* as the application wants it */
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
+        (void)cart_eink_work(&e);
+        assert(x.mode == (i % 2u != 0u ? BSP_REFRESH_CLEAR : BSP_REFRESH_FAST));
+    }
+    cart_eink_policy(&e, CART_UI_CLEAR_ASKED);
+    for (uint32_t i = 1u; i <= CART_EINK_MOST; ++i) {
+        cart_eink_used(&e);
+        dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
+        (void)cart_eink_work(&e);
+        assert((x.mode == BSP_REFRESH_CLEAR) == (i == CART_EINK_MOST));
+    }
+    cart_eink_policy(&e, CART_UI_CLEAR_AUTO);
     dot(&p, 1u, 1u, 0u, CART_REFRESH_QUALITY);
     (void)cart_eink_work(&e);
     assert(x.mode == BSP_REFRESH_CLEAR);
@@ -123,10 +142,10 @@ static void frame(bool lends, bsp_pixel_format_t fmt)
     x.fails = 3u;
     dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
     for (uint32_t i = 0u; i < 3u; ++i) (void)cart_eink_work(&e);
-    assert(cart_eink_ready(&e) && atomic_load(&e.failed) == 1u && atomic_load(&e.shown) == 7u);
+    assert(cart_eink_ready(&e) && atomic_load(&e.failed) == 1u && atomic_load(&e.shown) == 12u + CART_EINK_MOST);
     dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
     (void)cart_eink_work(&e);
-    assert(x.mode == BSP_REFRESH_FULL && atomic_load(&e.shown) == 8u);
+    assert(x.mode == BSP_REFRESH_FULL && atomic_load(&e.shown) == 13u + CART_EINK_MOST);
 
     /* The host's own picture, in the middle of the whole panel. */
     static const uint8_t picture[4] = {0x7Fu, 0xC0u, 0xFFu, 0x80u}; /* 10 by 2 */

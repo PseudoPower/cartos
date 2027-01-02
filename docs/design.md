@@ -598,6 +598,7 @@ Phase 0 的账户先限制字节数。句柄、异步槽和页面数量仍有独
   - 虚拟化列表：`ListView(item_count, page_size)` —— **严禁一次性创建数百上千个节点**；宿主按当前可见窗口向卡带发 `CART_EV_UI(LIST_REQUEST_RANGE, start, count)` 按需填充可见项。
 - **口袋设备增补**：`KeyBar`（屏幕下沿最多五个按钮，对应其下方的实体键，可代表某个 `CART_KEY_*`）、`StepRow`（左右调节的一行，回投 `STEP`）、`Visual`（宿主绘制的声音画面，能力位 `CART_UI_CAP_VISUAL`）。
 - **上边栏与全屏**：宿主可在所有应用之上保留一条上边栏（能力位 `CART_UI_CAP_STATUS_BAR`），内容由宿主提供，Core 不知道它。应用用 Screen 的 `FULL_SCREEN` 属性声明始终保留、默认全屏或可选全屏，用 `OP_FULL_SCREEN` 转达用户的选择，宿主按应用记住。`GET_METRICS` 返回去掉上边栏后的尺寸；尺寸变化时宿主重排控件并发 `RESIZED`，自己作画的应用据此重画。弹出菜单时上边栏只覆盖画面，不改变尺寸。
+- **残影清理**：墨水屏的宿主提供能力位 `CART_UI_CAP_SLOW`，应用据此少画自己会变的内容，例如音乐每 30 秒更新一次进度。清理时屏幕会闪，时机由 Screen 的 `CLEAR_EVERY` 声明：默认由系统决定，攒够张数后等用户下一次操作才清；也可以指定每几张清一次，或只在应用提交 `QUALITY`、`FULL` 时清。无论怎样声明，连续 120 张没有清理时系统会清一次。
 - **按键尺寸**：触屏设备上能按的控件至少高 9 毫米，按面板 dpi 换算，紧凑屏幕除外；按下时反色。
 - **图标桌面**：`ListView` 的 `STYLE` 设为 1 时，其中的 `RowBtn` 画成图标加名称，每行几个由宿主按屏幕决定，超出一屏时分页并画圆点。属性 `ICON` 是应用 ID，图标由宿主查找，应用不接触像素。
 - **回投事件（`CART_EV_UI`，`target_app_gen = current_app_gen`）**：`CLICK`、`LONG_PRESS`、`TOGGLE_CHANGED`、`PILL_SELECTED`、`SWIPE_PAGE(dir)`、`SHEET_DISMISSED`、`LIST_REQUEST_RANGE`。

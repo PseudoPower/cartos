@@ -60,10 +60,11 @@ tap 播放
 audio playing
 see 正在播放
 wait 3000
-see 0:03 / 0:30
+# paper does not follow every second
+see 0:00 / 0:30
 tap 前进 10 秒
+see 0:13
 wait 1000
-see 0:14
 tap 增大音量
 see 音量 80
 tap 暂停

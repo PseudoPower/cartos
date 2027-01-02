@@ -56,7 +56,11 @@
  * and GET_SIZE of the Screen tell the room that is left. When it changes, the host
  * lays its own widgets out again and sends RESIZED: whoever draws into a Canvas or
  * an Image asks for the size and draws again. While a sheet is open the bar may
- * cover the upper edge of a full screen; nothing changes its size for that. */
+ * cover the upper edge of a full screen; nothing changes its size for that.
+ *
+ * Electronic paper keeps traces of earlier pictures, and clearing them blinks.
+ * CLEAR_EVERY says when that suits the application. The host sees to it that it
+ * happens now and then whatever was asked for. Elsewhere it means nothing. */
 #include "cart_abi_wire.h"
 
 #define CART_UI_SERVICE "ui.tree"
@@ -140,7 +144,8 @@ typedef enum {
     CART_UI_PROP_KEY        = 17, /* button in a key bar: CART_KEY_*, 0 = an ordinary CLICK */
     CART_UI_PROP_ICON       = 18, /* ID of the application whose icon a tile shows */
     CART_UI_PROP_FULL_SCREEN = 19, /* Screen: cart_ui_full_t, default CART_UI_FULL_NEVER */
-    CART_UI_PROP_PAGE_KEYS   = 20  /* Screen: 0/1, default 0; host page keys turn the view in front */
+    CART_UI_PROP_PAGE_KEYS   = 20, /* Screen: 0/1, default 0; host page keys turn the view in front */
+    CART_UI_PROP_CLEAR_EVERY = 21  /* Screen: pictures, or CART_UI_CLEAR_*, default CART_UI_CLEAR_AUTO */
 } cart_ui_prop_t;
 
 typedef enum {
@@ -148,6 +153,11 @@ typedef enum {
     CART_UI_FULL_FIRST = 1, /* full until the person chooses otherwise */
     CART_UI_FULL_LATER = 2  /* not before the person chooses it */
 } cart_ui_full_t;
+
+enum { /* or every nth picture, 1..254 */
+    CART_UI_CLEAR_AUTO  = 0u,  /* after some, and then not before the person does something */
+    CART_UI_CLEAR_ASKED = 255u /* with CART_REFRESH_QUALITY and CART_REFRESH_FULL alone */
+};
 
 /* One decoded record. Unused fields are zero. */
 typedef struct {
@@ -173,6 +183,7 @@ static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
     case CART_UI_PROP_VALUE:
     case CART_UI_PROP_GAP:
     case CART_UI_PROP_PADDING:
+    case CART_UI_PROP_CLEAR_EVERY:
     case CART_UI_PROP_WEIGHT:     return value <= 255u;
     case CART_UI_PROP_SURFACE:
     case CART_UI_PROP_BLOB:
@@ -221,6 +232,7 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
         return cart_ui_is_container(kind) || kind == CART_UI_TEXT;
     case CART_UI_PROP_STYLE:      return kind == CART_UI_TEXT || kind == CART_UI_LIST_VIEW;
     case CART_UI_PROP_FULL_SCREEN:
+    case CART_UI_PROP_CLEAR_EVERY:
     case CART_UI_PROP_PAGE_KEYS:   return kind == CART_UI_SCREEN;
     case CART_UI_PROP_ITEM_INDEX:
     case CART_UI_PROP_VISIBLE:
@@ -401,7 +413,8 @@ static inline cart_err_t cart_ui_batch_check(const uint8_t *buf, size_t len)
 enum { /* neither GRAY nor COLOR: monochrome */
     CART_UI_CAP_GRAY = 1u << 0, CART_UI_CAP_COLOR = 1u << 1, CART_UI_CAP_TOUCH = 1u << 2,
     CART_UI_CAP_KEYS = 1u << 3, CART_UI_CAP_FRONTLIGHT = 1u << 4, CART_UI_CAP_HAPTIC = 1u << 5,
-    CART_UI_CAP_VISUAL = 1u << 6, CART_UI_CAP_STATUS_BAR = 1u << 7
+    CART_UI_CAP_VISUAL = 1u << 6, CART_UI_CAP_STATUS_BAR = 1u << 7,
+    CART_UI_CAP_SLOW = 1u << 8 /* electronic paper: show what changes by itself rarely */
 };
 
 typedef struct {

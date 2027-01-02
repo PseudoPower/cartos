@@ -1,5 +1,7 @@
 #include "cart_eink.h"
 
+#include "cart_ui_v1.h"
+
 #include <string.h>
 
 #define TRIES    3u
@@ -15,6 +17,18 @@ static void hand_over(cart_eink_t *e, bsp_refresh_mode_t mode)
     cart_notify(&e->cfg.work);
 }
 
+void cart_eink_policy(cart_eink_t *e, uint32_t every) { e->every = (uint8_t)every; }
+void cart_eink_used(cart_eink_t *e) { e->used = true; }
+
+static bool clear_due(const cart_eink_t *e)
+{
+    const uint32_t n = e->since_clear + 1u;
+    if (e->cfg.clear_every == 0u) return false;
+    if (n >= CART_EINK_MOST) return true;
+    if (e->every == CART_UI_CLEAR_AUTO) return e->used && n >= e->cfg.clear_every;
+    return e->every != CART_UI_CLEAR_ASKED && n >= e->every;
+}
+
 static void flush(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint8_t *grey, size_t stride,
                   bool last, cart_refresh_hint_t hint)
 {
@@ -28,9 +42,8 @@ static void flush(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h, con
     if (!last) return;
     bsp_refresh_mode_t m = mode[hint];
     if (e->unsure) m = BSP_REFRESH_FULL;
-    else if (m < BSP_REFRESH_CLEAR && e->cfg.clear_every != 0u && e->since_clear + 1u >= e->cfg.clear_every) {
-        m = BSP_REFRESH_CLEAR;
-    }
+    else if (m < BSP_REFRESH_CLEAR && clear_due(e)) m = BSP_REFRESH_CLEAR;
+    e->used = false;
     e->since_clear = m < BSP_REFRESH_CLEAR ? (uint16_t)(e->since_clear + 1u) : 0u;
     hand_over(e, m);
 }
