@@ -257,7 +257,8 @@ static void create_host(const cart_sys_hal_t *sys)
         .supported_abi_ver = CART_GUEST_ABI_VERSION, .memory = cart_profile_player.memory,
         .max_app_ram_bytes = CART_RAM, .max_app_image_bytes = CART_IMAGE,
         .authorize_svc = authorize,
-        .event_exec_timeout_ms = 200u, .event_wall_timeout_ms = 1000u,
+        /* Against an application that hangs. On the 4.7 a start was measured at 570 ms. */
+        .event_exec_timeout_ms = 5000u, .event_wall_timeout_ms = 10000u,
         .pause_budget_insns = 20000u, .pause_wall_timeout_ms = 500u, .log_fn = log_line
     };
     cfg.runners[CART_ARCH_NATIVE] = cart_native_runner_interface(&d.runner);
