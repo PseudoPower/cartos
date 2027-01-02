@@ -20,8 +20,9 @@ typedef enum {
 typedef struct {
     cart_sdl_kind_t kind;
     int32_t         x, y; /* POINTER, in pixels of the panel */
-    bool            pressed;
-    int32_t         key;  /* KEY: an SDL_Keycode */
+    bool            pressed; /* KEY too */
+    bool            again;   /* KEY: has been down for a while */
+    int32_t         key;     /* KEY: an SDL_Keycode */
 } cart_sdl_event_t;
 
 /* NULL after an explanation on stderr. Without a sound device only playing fails. */

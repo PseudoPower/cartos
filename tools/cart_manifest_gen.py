@@ -23,6 +23,11 @@ APP_NAME_MAX = 48  # CART_APP_NAME_MAX, including NUL
 SVC_NAME_MAX = 24  # CART_SVC_NAME_MAX, including NUL
 MAX_DEPS = 16      # CART_MANIFEST_MAX_REQ / _OPT
 ICON_SIDE = 96     # CART_ICON_SIDE
+SCENE_ID_MAX = 16    # CART_SCENE_ID_MAX, including NUL
+SCENE_NAME_MAX = 24  # CART_SCENE_NAME_MAX, including NUL
+SCENE_ACTIONS = 8    # CART_SCENE_ACTIONS
+APP_SCENES = 4       # CART_APP_SCENES
+ACTIONS = (64, 127)  # CART_ACTION_SCENE_FIRST, _LAST
 ARCHES = {"native": "CART_ARCH_NATIVE", "rv32im": "CART_ARCH_RV32IM"}
 
 
@@ -158,6 +163,41 @@ def dependencies(root, key):
     return out
 
 
+def entries(obj, key, where, limit, allowed):
+    """A list of objects, each with no other fields than those allowed."""
+    value = obj.get(key, [])
+    if not isinstance(value, list):
+        raise ManifestError(f"{where}{key}: expected a list")
+    if len(value) > limit:
+        raise ManifestError(f"{where}{key}: {len(value)} entries, at most {limit}")
+    for i, entry in enumerate(value):
+        if not isinstance(entry, dict):
+            raise ManifestError(f"{where}{key}[{i}]: expected an object")
+        unknown = sorted(set(entry) - set(allowed))
+        if unknown:
+            raise ManifestError(f"{where}{key}[{i}]: unknown field {unknown[0]!r}")
+    return value
+
+
+def scenes(root):
+    """Situations in which the keys may do something else, and what only they can do."""
+    out = []
+    for i, s in enumerate(entries(root, "scenes", "", APP_SCENES, ("id", "name", "actions"))):
+        where = f"scenes[{i}]."
+        ident = text(s.get("id"), f"{where}id", SCENE_ID_MAX, r"[A-Za-z0-9][A-Za-z0-9._-]*")
+        if ident in (o[0] for o in out):
+            raise ManifestError(f"{where}id: {ident!r} is there twice")
+        acts = []
+        for k, a in enumerate(entries(s, "actions", where, SCENE_ACTIONS, ("id", "name"))):
+            at = f"{where}actions[{k}]."
+            number = integer(a, "id", at, *ACTIONS)
+            if number in (n for n, _ in acts):
+                raise ManifestError(f"{at}id: {number} is there twice")
+            acts.append((number, text(a.get("name"), f"{at}name", SCENE_NAME_MAX)))
+        out.append((ident, text(s.get("name"), f"{where}name", SCENE_NAME_MAX), acts))
+    return out
+
+
 def parse(source, arch, image_bytes):
     try:
         root = json.loads(source, object_pairs_hook=unique_object, parse_constant=no_constant)
@@ -165,7 +205,7 @@ def parse(source, arch, image_bytes):
         raise ManifestError(f"invalid JSON: {exc}") from None
     if not isinstance(root, dict):
         raise ManifestError("expected a JSON object")
-    known = {"id", "name", "icon", "version", "runtime", "resources", "requires", "optional"}
+    known = {"id", "name", "icon", "version", "runtime", "resources", "requires", "optional", "scenes"}
     unknown = sorted(set(root) - known)
     if unknown:
         raise ManifestError(f"unknown field {unknown[0]!r}")
@@ -195,6 +235,7 @@ def parse(source, arch, image_bytes):
     both = sorted({n for n, _ in m["requires"]} & {n for n, _ in m["optional"]})
     if both:
         raise ManifestError(f"{both[0]!r} is both required and optional")
+    m["scenes"] = scenes(root)
     return m
 
 
@@ -218,14 +259,26 @@ def c_bytes(symbol, data):
     return f"\nconst uint8_t {symbol}_icon[{len(data)}] = {{\n{rows}}};\n"
 
 
+def c_scenes(symbol, scenes):
+    rows = ""
+    for ident, name, acts in scenes:
+        rows += f"    {{{c_string(ident)}, {c_string(name)}, {len(acts)}u, {{\n"
+        rows += "".join(f"        {{{n}u, {c_string(t)}}},\n" for n, t in acts) or "        {0u, {0}}\n"
+        rows += "    }},\n"
+    return (f"\nstatic const cart_scene_t scenes[] = {{\n{rows}}};\n"
+            f"const cart_scene_list_t {symbol}_scenes = {{scenes, {len(scenes)}u}};\n")
+
+
 def emit(m, symbol, header_name, origin, pixels=None):
     guard = f"{symbol.upper()}_MANIFEST_H"
     note = f"/* Generated from {origin} by cart_manifest_gen.py. Do not edit. */\n"
     header = (
-        f"{note}#ifndef {guard}\n#define {guard}\n\n#include \"cart_host.h\"\n\n"
+        f"{note}#ifndef {guard}\n#define {guard}\n\n#include \"cart_host.h\"\n"
+        + ("#include \"cart_scene.h\"\n" if m["scenes"] else "") + "\n"
         f"extern const cart_manifest_t {symbol}_manifest;\n"
         f"extern const char {symbol}_name[];\n"
         + (f"extern const uint8_t {symbol}_icon[{len(pixels)}]; /* as in cart_icon.h */\n" if pixels else "")
+        + (f"extern const cart_scene_list_t {symbol}_scenes;\n" if m["scenes"] else "")
         + "\n#endif\n"
     )
     source = (
@@ -244,7 +297,7 @@ def emit(m, symbol, header_name, origin, pixels=None):
         f"    .resources = {{\n"
         f"        .host_memory_min_bytes = {m['min']}u,\n"
         f"        .host_memory_preferred_bytes = {m['pref']}u\n    }}\n}};\n"
-    ) + (c_bytes(symbol, pixels) if pixels else "")
+    ) + (c_scenes(symbol, m["scenes"]) if m["scenes"] else "") + (c_bytes(symbol, pixels) if pixels else "")
     return header, source
 
 

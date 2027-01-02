@@ -1,6 +1,28 @@
 #include "window.h"
 
+#include "paper_keys.h"
+
 #include <SDL_keycode.h>
+
+/* A keyboard has no long presses; holding a key is the business of the computer, which
+ * then says again that it went down. */
+#define KEY(k)     ((uint16_t)((uint32_t)(k) | (uint32_t)(k) >> 16)) /* arrows and the like have high bits */
+#define MEANS(k, a) {KEY(k), NULL, CART_KEYS_KEYBOARD, 0u, {(a), CART_ACTION_NONE}}
+
+static const mod_keys_key_t keys[] = {
+    MEANS(SDLK_3, CART_ACTION_SOFT), MEANS(SDLK_4, CART_ACTION_SOFT + 1), MEANS(SDLK_5, CART_ACTION_SOFT + 2),
+    MEANS(SDLK_6, CART_ACTION_SOFT + 3), MEANS(SDLK_7, CART_ACTION_SOFT + 4),
+    MEANS(SDLK_ESCAPE, CART_KEY_BACK), MEANS(SDLK_BACKSPACE, CART_KEY_BACK),
+    MEANS(SDLK_m, CART_KEY_MENU), MEANS(SDLK_TAB, CART_KEY_MENU),
+    MEANS(SDLK_RETURN, CART_KEY_SELECT), MEANS(SDLK_KP_ENTER, CART_KEY_SELECT), MEANS(SDLK_SPACE, CART_KEY_SELECT),
+    MEANS(SDLK_PAGEUP, CART_KEY_PREV), MEANS(SDLK_PAGEDOWN, CART_KEY_NEXT),
+    MEANS(SDLK_LEFT, CART_KEY_LEFT), MEANS(SDLK_a, CART_KEY_LEFT),
+    MEANS(SDLK_RIGHT, CART_KEY_RIGHT), MEANS(SDLK_d, CART_KEY_RIGHT),
+    MEANS(SDLK_UP, CART_KEY_UP), MEANS(SDLK_w, CART_KEY_UP), MEANS(SDLK_DOWN, CART_KEY_DOWN), MEANS(SDLK_s, CART_KEY_DOWN),
+    MEANS(SDLK_h, CART_ACTION_HOME), MEANS(SDLK_HOME, CART_ACTION_HOME),
+    MEANS(SDLK_MINUS, CART_ACTION_VOLUME_DOWN), MEANS(SDLK_EQUALS, CART_ACTION_VOLUME_UP)
+};
+static const mod_keys_device_t keyboard = {.key = keys, .count = sizeof(keys) / sizeof(keys[0])};
 
 cart_sdl_t *window_open(desk_cfg_t *cfg)
 {
@@ -10,36 +32,30 @@ cart_sdl_t *window_open(desk_cfg_t *cfg)
     cfg->listen = cart_sdl_listen(w);
     cfg->wake = cart_sdl_wake;
     cfg->ctx = w;
+    if (!cfg->keys) cfg->keys = &keyboard;
     return w;
 }
 
-static uint32_t key_of(int32_t key)
+/* One finger on a keyboard for each key a 4.7 has. */
+static uint16_t on_paper(int32_t key)
 {
-    if (key >= SDLK_3 && key <= SDLK_7) return DESK_KEY_SOFT + (uint32_t)(key - SDLK_3);
     switch (key) {
-    case SDLK_ESCAPE:
-    case SDLK_BACKSPACE: return CART_KEY_BACK;
-    case SDLK_m:
-    case SDLK_TAB:       return CART_KEY_MENU;
-    case SDLK_RETURN:
-    case SDLK_KP_ENTER:
-    case SDLK_SPACE:     return CART_KEY_SELECT;
-    case SDLK_PAGEUP:    return CART_KEY_PREV;
-    case SDLK_PAGEDOWN:  return CART_KEY_NEXT;
-    case SDLK_LEFT:
-    case SDLK_a:         return CART_KEY_LEFT;
-    case SDLK_RIGHT:
-    case SDLK_d:         return CART_KEY_RIGHT;
-    case SDLK_UP:
-    case SDLK_w:         return CART_KEY_UP;
-    case SDLK_DOWN:
-    case SDLK_s:         return CART_KEY_DOWN;
-    case SDLK_h:
-    case SDLK_HOME:      return DESK_KEY_HOME;
-    case SDLK_MINUS:     return DESK_KEY_VOLUME_DOWN;
-    case SDLK_EQUALS:    return DESK_KEY_VOLUME_UP;
-    default:             return 0u;
+    case SDLK_LEFT:   return PAPER_KEY_COVER_PREV;
+    case SDLK_DOWN:   return PAPER_KEY_COVER_HOME;
+    case SDLK_RIGHT:  return PAPER_KEY_COVER_NEXT;
+    case SDLK_EQUALS: return PAPER_KEY_VOLUME_UP;
+    case SDLK_MINUS:  return PAPER_KEY_VOLUME_DOWN;
+    case SDLK_h:      return PAPER_KEY_BOOT;
+    default:          return UINT16_MAX;
     }
+}
+
+static void press(const desk_t *d, const cart_sdl_event_t *e)
+{
+    const bool own = d->cfg.keys == &keyboard;
+    const uint16_t key = own ? KEY(e->key) : on_paper(e->key);
+    if (!e->pressed) mod_keys_up(d->keys, key, 0u);
+    else if (own || !e->again) mod_keys_down(d->keys, key, 0u);
 }
 
 void window_run(cart_sdl_t *w, desk_t *d)
@@ -54,7 +70,7 @@ void window_run(cart_sdl_t *w, desk_t *d)
             wait = 0u;
             if (e.kind == CART_SDL_CLOSE) return;
             if (e.kind == CART_SDL_POINTER) cart_ui_lvgl_pointer(d->ui, e.x, e.y, e.pressed);
-            if (e.kind == CART_SDL_KEY && key_of(e.key) != 0u) desk_key(d, key_of(e.key));
+            if (e.kind == CART_SDL_KEY) press(d, &e);
             if (e.kind == CART_SDL_NONE) break;
         }
     }

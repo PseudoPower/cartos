@@ -12,6 +12,7 @@ enum {
     TAG_REQUIRES = 7, TAG_OPTIONAL = 8
 };
 #define TAG_IGNORABLE   0x8000u
+#define TAG_SCENE       (TAG_IGNORABLE | 9u) /* an older host runs the application all the same */
 #define APP_VERSION_MAX 64u
 
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (uint32_t)p[1] << 8); }
@@ -198,4 +199,51 @@ cart_err_t cart_image_manifest(const uint8_t *tlv, size_t len, const cart_image_
     if ((seen & needed) != needed) return CART_ERR_INVALID;
     if (out_name) memcpy(out_name, name, sizeof(name));
     return CART_OK;
+}
+
+/* Text up to its NUL. */
+static bool take_string(char *dst, size_t cap, const uint8_t **p, size_t *len, bool identifier)
+{
+    const uint8_t *end = *len != 0u ? (const uint8_t *)memchr(*p, 0, *len) : NULL;
+    if (!end) return false;
+    const size_t n = (size_t)(end - *p);
+    if (!take_text(dst, cap, *p, n, identifier)) return false;
+    *p += n + 1u;
+    *len -= n + 1u;
+    return true;
+}
+
+static bool take_scene(cart_scene_t *out, const uint8_t *p, size_t len)
+{
+    memset(out, 0, sizeof(*out));
+    if (!take_string(out->id, sizeof(out->id), &p, &len, true) ||
+        !take_string(out->name, sizeof(out->name), &p, &len, false)) {
+        return false;
+    }
+    while (len != 0u) {
+        if (out->count == CART_SCENE_ACTIONS) return false;
+        cart_scene_action_t *a = &out->action[out->count++];
+        a->id = *p++;
+        --len;
+        if (a->id < CART_ACTION_SCENE_FIRST || a->id > CART_ACTION_SCENE_LAST ||
+            !take_string(a->name, sizeof(a->name), &p, &len, false)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint32_t cart_image_scenes(const uint8_t *tlv, size_t len, cart_scene_t *out, uint32_t cap)
+{
+    uint32_t count = 0u;
+    size_t at = 0u;
+    while (count < cap && len - at >= 4u) {
+        const uint16_t tag = le16(tlv + at);
+        const size_t n = le16(tlv + at + 2u), room = (n + 3u) & ~(size_t)3u;
+        at += 4u;
+        if (room > len - at) break;
+        if (tag == TAG_SCENE && take_scene(&out[count], tlv + at, n)) ++count;
+        at += room;
+    }
+    return count;
 }

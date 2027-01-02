@@ -178,6 +178,7 @@ void cart_eink_input_put(const bsp_input_event_t *event, void *input)
     } else {
         e.pressed = event->u.key.pressed;
         e.key = event->u.key.key;
+        e.at_us = event->timestamp_us > 0 ? (uint64_t)event->timestamp_us : 0u;
     }
     in->sys.lock_fn(in->sys.ctx);
     const cart_eink_event_t *tail = &in->event[(in->first + in->count - 1u) % CART_EINK_EVENTS];
@@ -203,19 +204,4 @@ bool cart_eink_input_take(cart_eink_input_t *in, cart_eink_event_t *out)
     }
     in->sys.unlock_fn(in->sys.ctx);
     return any;
-}
-
-uint32_t cart_eink_key(bsp_key_t key)
-{
-    switch (key) {
-    case BSP_KEY_BACK:       return CART_KEY_BACK;
-    case BSP_KEY_CONFIRM:    return CART_KEY_SELECT;
-    case BSP_KEY_PAGE_PREV:
-    case BSP_KEY_COVER_PREV: return CART_KEY_PREV;
-    case BSP_KEY_PAGE_NEXT:
-    case BSP_KEY_COVER_NEXT: return CART_KEY_NEXT;
-    case BSP_KEY_POWER: case BSP_KEY_BOOT: case BSP_KEY_VOL_UP: case BSP_KEY_VOL_DOWN:
-    case BSP_KEY_HOME: case BSP_KEY_COVER_HOME: case BSP_KEY_MAX: break;
-    }
-    return 0u;
 }

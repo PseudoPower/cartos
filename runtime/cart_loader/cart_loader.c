@@ -62,7 +62,13 @@ static cart_err_t begin_inspect(void *ctx, const char *app_id, uint32_t load_id)
     return open_location(l, s, &at, load_id);
 }
 
-static cart_err_t inspect(cart_loader_t *l, cart_loader_slot_t *s, cart_manifest_t *out, char *name)
+static void take_scenes(const uint8_t *tlv, size_t len, cart_ext_scenes_t *out)
+{
+    if (out) out->count = (uint8_t)cart_image_scenes(tlv, len, out->scene, CART_APP_SCENES);
+}
+
+static cart_err_t inspect(cart_loader_t *l, cart_loader_slot_t *s, cart_manifest_t *out, char *name,
+                          cart_ext_scenes_t *scenes)
 {
     const uint32_t n = s->available < sizeof(s->head) ? s->available : (uint32_t)sizeof(s->head);
     cart_err_t err = read_at(l, s, 0u, s->head, n);
@@ -74,25 +80,29 @@ static cart_err_t inspect(cart_loader_t *l, cart_loader_slot_t *s, cart_manifest
     const cart_image_part_t *m = &s->info.manifest;
     if (s->mapped) {
         if (cart_crc32(0u, s->mapped + m->offset, m->length) != m->crc) return CART_ERR_INVALID;
-        return cart_image_manifest(s->mapped + m->offset, m->length, &s->info, false, out, name);
+        err = cart_image_manifest(s->mapped + m->offset, m->length, &s->info, false, out, name);
+        if (err == CART_OK) take_scenes(s->mapped + m->offset, m->length, scenes);
+        return err;
     }
     uint8_t *tlv = (uint8_t *)l->cfg.sys.alloc_fn(l->cfg.sys.ctx, m->length);
     if (!tlv) return CART_ERR_NOMEM;
     err = read_at(l, s, m->offset, tlv, m->length);
     if (err == CART_OK && cart_crc32(0u, tlv, m->length) != m->crc) err = CART_ERR_INVALID;
     if (err == CART_OK) err = cart_image_manifest(tlv, m->length, &s->info, true, out, name);
+    if (err == CART_OK) take_scenes(tlv, m->length, scenes);
     l->cfg.sys.free_fn(l->cfg.sys.ctx, tlv);
     return err;
 }
 
-cart_err_t cart_loader_read_manifest(cart_loader_t *l, const char *uri, cart_manifest_t *out, char *name)
+cart_err_t cart_loader_read_manifest(cart_loader_t *l, const char *uri, cart_manifest_t *out, char *name,
+                                     cart_ext_scenes_t *scenes)
 {
     cart_loader_slot_t *s = find_slot(l, 0u);
     if (!s) return CART_ERR_BUSY;
     const cart_location_t at = {.uri = uri};
     cart_err_t err = open_location(l, s, &at, 0u);
     if (err != CART_OK) return err;
-    err = inspect(l, s, out, name);
+    err = inspect(l, s, out, name, scenes);
     close_file(l, s);
     return err;
 }
@@ -151,7 +161,7 @@ static cart_load_status_t poll_inspect(void *ctx, uint32_t load_id, cart_manifes
 {
     cart_loader_t *l = (cart_loader_t *)ctx;
     cart_loader_slot_t *s = load_id ? find_slot(l, load_id) : NULL;
-    *out_err = s ? inspect(l, s, out_manifest, NULL) : CART_ERR_NOT_FOUND;
+    *out_err = s ? inspect(l, s, out_manifest, NULL, NULL) : CART_ERR_NOT_FOUND;
     if (*out_err != CART_OK) return CART_LOAD_ERROR;
     memcpy(s->app_id, out_manifest->id, sizeof(s->app_id));
     s->inspected = true;

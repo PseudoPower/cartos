@@ -25,6 +25,7 @@
 #include "mod_disk.h"
 #include "pretend_wifi.h"
 #include "mod_files.h"
+#include "mod_keys.h"
 #include "mod_power.h"
 #include "mod_settings.h"
 #include "mod_timer.h"
@@ -35,14 +36,14 @@
 #include <stdatomic.h>
 
 #define DESK_IDLE UINT32_MAX
-#define DESK_SERVICES 9u
+#define DESK_SERVICES 10u
 #define DESK_MAX_CARTS 64u
 #define DESK_WORKERS 3u
 
-/* CART_KEY_* and the keys that stay with the host. */
-enum { DESK_KEY_HOME = 100, DESK_KEY_VOLUME_UP = 101, DESK_KEY_VOLUME_DOWN = 102, DESK_KEY_BRIGHTER = 103,
-       DESK_KEY_DIMMER = 104, DESK_KEY_SOFT = 110 /* to 114: below the buttons of a key bar */ };
-#define DESK_SOFT_KEYS 5u
+/* Next to CART_KEY_*. */
+enum { DESK_KEY_HOME = CART_ACTION_HOME, DESK_KEY_VOLUME_UP = CART_ACTION_VOLUME_UP,
+       DESK_KEY_VOLUME_DOWN = CART_ACTION_VOLUME_DOWN, DESK_KEY_BRIGHTER = CART_ACTION_LIGHT_UP,
+       DESK_KEY_DIMMER = CART_ACTION_LIGHT_DOWN, DESK_KEY_SOFT = CART_ACTION_SOFT };
 
 typedef struct {
     const cart_registry_t *apps;
@@ -64,6 +65,9 @@ typedef struct {
     bool                   small;    /* services and memory of a reading device, without audio */
     bool                   disk;     /* the card can be lent, to a computer desk_computer() plays. For tests. */
     bool                   wifi;     /* with settings, and networks that are made up */
+    const mod_keys_device_t *keys;   /* of the device, NULL = none or those of a window */
+    uint32_t               keys_missing;
+    const char            *keys_file; /* with settings: the person can change them, kept there */
     bool                   battery;  /* pretends to have one, see desk_battery(). A computer shows its own. */
     bool                   status_bar; /* as on a device that has no other place for time and battery */
     bool                   player;   /* a pocket player: keys, a bitmap font, its memory, no books */
@@ -113,9 +117,10 @@ struct desk {
     mod_audio_t         *audio;
     mod_timer_t         *timer;
     mod_files_t         *names;
-    mod_settings_t      *settings; /* in a player or with wifi; nothing outlives the process */
+    mod_settings_t      *settings; /* in a player, with wifi or keys_file; nothing outlives the process */
     mod_disk_t           disk;
     mod_wifi_t           wifi;
+    mod_keys_t          *keys;    /* NULL = none */
     pretend_wifi_t       networks;
     mod_power_t          power;
     cart_power_state_t   supply;      /* pretended */
@@ -155,6 +160,7 @@ cart_err_t desk_start(desk_t *d, const char *app_id, const char *args);
 /* One round: events, drawing and, without threads, the work behind them.
  * Returns milliseconds until the next is due, 0 for at once. */
 uint32_t desk_step(desk_t *d);
+/* What a key stands for: CART_KEY_* or cart_action_t. Real ones go to d->keys. */
 void desk_key(desk_t *d, uint32_t key);
 /* "" while none is loaded. */
 const char *desk_foreground(const desk_t *d);

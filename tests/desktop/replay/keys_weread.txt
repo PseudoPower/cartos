@@ -1,0 +1,50 @@
+# The same keys in the other application that reads.
+tap 微信读书
+tap 用微信登录
+wait 7000
+tap 渡口夜话
+wait 1500
+mark
+press volume-down
+wait 300
+changed
+press volume-up
+wait 300
+same
+press volume-down 800
+see 音量
+wait 3000
+tap 340 700
+wait 300
+see 字号
+press middle
+miss 字号
+app weread
+same
+press middle
+wait 300
+see 佚名
+app weread
+tap 渡口夜话
+wait 1500
+tap 340 700
+tap 更多
+tap 按键
+app settings
+tap 音量 +
+tap 短按
+press right
+tap 刷新屏幕
+see 刷新屏幕
+press boot
+tap 微信读书
+wait 1500
+tap 渡口夜话
+wait 1500
+mark
+press volume-up
+same
+press middle 800
+app launcher
+press middle
+app launcher

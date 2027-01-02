@@ -3,5 +3,10 @@
   "runtime": { "abi": 1, "ram_bytes": 24576 },
   "resources": { "host_memory_min_bytes": 1048576, "host_memory_preferred_bytes": 4194304 },
   "requires": { "ui.tree": 1, "reader": 1 },
-  "optional": { "files": 1 }
+  "optional": { "files": 1, "keys": 1 },
+  "scenes": [
+    { "id": "reading", "name": "阅读", "actions": [
+      { "id": 64, "name": "目录" }, { "id": 65, "name": "笔记" },
+      { "id": 66, "name": "书签" }, { "id": 67, "name": "刷新屏幕" } ] }
+  ]
 }

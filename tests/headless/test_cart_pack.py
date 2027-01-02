@@ -181,6 +181,17 @@ class Refusals(unittest.TestCase):
         with self.assertRaises(cart_manifest_gen.ManifestError):
             pack(manifest={**MANIFEST, "id": "a/b"})
 
+    def test_scenes(self):
+        """In a field that hosts from before there were any step over."""
+        plain = pack()
+        cart = pack(manifest={**MANIFEST, "scenes": [
+            {"id": "reading", "name": "阅读", "actions": [{"id": 64, "name": "目录"}, {"id": 67, "name": "x"}]}]})
+        value = b"reading\0" + "阅读".encode() + b"\0@" + "目录".encode() + b"\0Cx\0"
+        field = struct.pack("<HH", 0x8009, len(value)) + value
+        self.assertIn(field, cart)
+        self.assertNotIn(b"reading", plain)
+        self.assertEqual(cart[:8], plain[:8])  # magic and version of the format
+
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)

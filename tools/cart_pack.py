@@ -24,6 +24,7 @@ MANIFEST_MAX = 4096
 ISA_RVC = 1
 S_MANIFEST, S_RO, S_DATA, S_ICON = 1, 2, 3, 4
 T_ID, T_NAME, T_VERSION, T_ABI, T_MIN, T_PREF, T_REQ, T_OPT = range(1, 9)
+T_SCENE = 0x8009  # a host that does not know it runs the application all the same
 
 # zicsr and zifencei come from the flags libgcc is built with. If an application
 # does use such an instruction, the VM stops it there.
@@ -221,6 +222,9 @@ def encode_manifest(m):
     for tag, key in ((T_REQ, "requires"), (T_OPT, "optional")):
         for name, major in m[key]:
             out += field(tag, struct.pack("<H", major) + name.encode())
+    for ident, name, actions in m["scenes"]:
+        value = ident.encode() + b"\0" + name.encode() + b"\0"
+        out += field(T_SCENE, value + b"".join(bytes((n,)) + t.encode() + b"\0" for n, t in actions))
     return out
 
 

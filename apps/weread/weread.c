@@ -639,7 +639,7 @@ static cart_err_t open_view(state_t *s)
 static void set_reading(state_t *s, bool on)
 {
     if (s->bar) cart_ui_set(&s->ui, s->screen, CART_UI_PROP_FULL_SCREEN, on ? CART_UI_FULL_FIRST : CART_UI_FULL_NEVER);
-    cart_ui_set(&s->ui, s->screen, CART_UI_PROP_PAGE_KEYS, on ? 1u : 0u);
+    cart_ui_text(&s->ui, s->screen, CART_UI_PROP_SCENE, on ? "reading" : "");
 }
 
 static cart_err_t open_book(state_t *s)

@@ -19,6 +19,7 @@ cmake -S . -B build-cart -DCARTOS_BUILD_HEADLESS=ON -DCARTOS_WITH_VM=ON -DCARTOS
 ```
 
 - **图标**：清单里写 `"icon": "weread.png"`，文件与清单放在一起，96 × 96，每通道 8 位，白底黑色图形。
+- **场景**：页面上的按键需要特别的作用时，在清单里写 `scenes`，并把 Screen 的 `SCENE` 属性设为场景的 `id`。用户可以在设置里把键改成场景的动作，动作以 `CART_EV_KEY` 到达，编号就是清单里写的。见[设计文档 §6.6](../../docs/design.md#66-按键)。
 - **清单中的 `ram_bytes` 要算上栈。** 它至少为栈、96 B 事件区和应用状态之和。填小了打包器会报错并给出所需值，省略则自动计算。
 - **可变数据放在应用状态里。** 打包器默认拒绝可写的全局变量，因为原生应用重新启动时不会重置它们。只以 `.cart` 发布的应用可以加 `ALLOW_DATA`。`state_bytes` 为 0 时，`on_event` 收到的 `state` 是空指针，与原生形态相同。
 - **`<string.h>` 只有 8 个函数**：`memcpy`、`memmove`、`memset`、`memcmp`、`memchr`、`strlen`、`strcmp`、`strncmp`。没有堆和 `printf`。

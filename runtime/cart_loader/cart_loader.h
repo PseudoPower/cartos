@@ -51,9 +51,15 @@ typedef struct {
 void              cart_loader_init(cart_loader_t *l, const cart_loader_cfg_t *cfg);
 cart_app_loader_t cart_loader_interface(cart_loader_t *l);
 
+typedef struct {
+    cart_scene_t scene[CART_APP_SCENES];
+    uint8_t      count;
+} cart_ext_scenes_t;
+
 /* Read only the header and manifest using a free slot as scratch space.
- * Uses the same checks and file API as a launch. Keeps no open file. */
-cart_err_t cart_loader_read_manifest(cart_loader_t *l, const char *uri, cart_manifest_t *out, char *name);
+ * Uses the same checks and file API as a launch. Keeps no open file. scenes may be NULL. */
+cart_err_t cart_loader_read_manifest(cart_loader_t *l, const char *uri, cart_manifest_t *out, char *name,
+                                     cart_ext_scenes_t *scenes);
 
 /* The icon of an image file, at CART_ICON_SIDE or half of it. CART_ERR_NOT_FOUND
  * if it has none. out holds side * side / 2 bytes, undefined after an error. */

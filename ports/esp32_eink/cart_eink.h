@@ -69,6 +69,7 @@ typedef struct {
     bool      pressed;
     int16_t   x, y; /* touch: on the canvas */
     bsp_key_t key;
+    uint64_t  at_us; /* key: when, 0 = unknown */
 } cart_eink_event_t;
 
 #define CART_EINK_EVENTS 32u
@@ -83,9 +84,5 @@ void cart_eink_input_init(cart_eink_input_t *in, const cart_sys_hal_t *sys, cons
 /* A bsp_input_event_cb_t with the cart_eink_input_t as its context. */
 void cart_eink_input_put(const bsp_input_event_t *event, void *input);
 bool cart_eink_input_take(cart_eink_input_t *in, cart_eink_event_t *out);
-
-/* CART_KEY_* for an application, 0 for keys that are the host's: power, boot,
- * volume and home. */
-uint32_t cart_eink_key(bsp_key_t key);
 
 #endif /* CARTOS_EINK_H */

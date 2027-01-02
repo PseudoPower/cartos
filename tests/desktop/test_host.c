@@ -28,11 +28,11 @@ static const cart_manifest_t m_needy = {
     .requires_svc = {{"ui.tree", 1u}, {"http", 1u}}
 };
 static const cart_static_app_t apps[] = {
-    {"launcher", "Desktop", &launcher_manifest, &app_desktop, false, NULL},
-    {"crash", "Crash", &m_crash, &app_crash, true, NULL},
-    {"quits", "Quits", &m_quits, &app_quits, true, NULL},
-    {"huge", "Huge", &m_huge, &app_huge, true, NULL},
-    {"needy", "Needy", &m_needy, &app_quits, true, NULL}
+    {"launcher", "Desktop", &launcher_manifest, &app_desktop, false, NULL, NULL},
+    {"crash", "Crash", &m_crash, &app_crash, true, NULL, NULL},
+    {"quits", "Quits", &m_quits, &app_quits, true, NULL, NULL},
+    {"huge", "Huge", &m_huge, &app_huge, true, NULL, NULL},
+    {"needy", "Needy", &m_needy, &app_quits, true, NULL, NULL}
 };
 static const cart_registry_t registry = {apps, 5u};
 

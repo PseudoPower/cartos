@@ -4,7 +4,7 @@
 
 static const cart_manifest_t m_zero = {.id = "zero", .abi_ver = 1u, .arch = CART_ARCH_NATIVE,
     .ram_bytes = 1024u, .req_count = 1u, .requires_svc = {{"probe", 1u}}};
-static const cart_static_app_t apps[] = {{"zero", "Zero", &m_zero, &app_zero, true, NULL}};
+static const cart_static_app_t apps[] = {{"zero", "Zero", &m_zero, &app_zero, true, NULL, NULL}};
 static const cart_registry_t reg = {apps, 1u};
 
 static hl_env_t   env;

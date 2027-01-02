@@ -105,8 +105,9 @@ void cart_ui_lvgl_battery(cart_ui_lvgl_t *ui, uint32_t percent, const char *note
  * NULL title removes it. */
 void cart_ui_lvgl_notice(cart_ui_lvgl_t *ui, const char *title, const char *text);
 
-/* Whether the Screen in front asked for the host's page keys, see CART_UI_PROP_PAGE_KEYS. */
-bool cart_ui_lvgl_page_keys(const cart_ui_lvgl_t *ui);
+/* CART_UI_PROP_SCENE of the Screen in front, for the keys. "" while anything lies over
+ * it: a sheet, a panel, a card or the notice of the host. */
+const char *cart_ui_lvgl_scene(const cart_ui_lvgl_t *ui);
 
 /* CART_UI_PROP_CLEAR_EVERY of the Screen in front, for the host of electronic paper. */
 uint32_t cart_ui_lvgl_clear_every(const cart_ui_lvgl_t *ui);

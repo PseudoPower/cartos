@@ -1,7 +1,8 @@
 # CartOS as one ESP-IDF component, for the CMakeLists.txt of that component:
 #   include(.../cmake/CartosEsp.cmake)
 #   cartos_esp_component(MODULES mod_audio ... APPS launcher ... [SRCS more.c])
-# Always there: Core, the runtimes, ui_lvgl, the catalogue, timer and settings.
+# Always there: Core, the runtimes, ui_lvgl, the catalogue, timer, settings and
+# keys.
 # An outline font (mod_font) is a module like others; without it a few empty
 # functions take its place. LVGL comes along, downloaded unless CARTOS_LVGL_DIR
 # is given; so do minimp3 for mod_audio, stb headers for mod_font/mod_ibreader
@@ -12,7 +13,7 @@ get_filename_component(cartos_root ${CMAKE_CURRENT_LIST_DIR}/.. ABSOLUTE)
 
 macro(cartos_esp_component)
     cmake_parse_arguments(CE "" "" "MODULES;APPS;SRCS" ${ARGN})
-    set(ce_modules mod_catalog mod_settings mod_timer ui_surface ui_lvgl ${CE_MODULES})
+    set(ce_modules mod_catalog mod_keys mod_settings mod_timer ui_surface ui_lvgl ${CE_MODULES})
     set(ce_srcs ${CE_SRCS})
     set(ce_incs abi/include core/include modules/include modules/mod_font modules/ui_lvgl/conf modules/ui_lvgl/font
         runtime/native runtime/static_loader runtime/cart_loader runtime/runners/rv32vm profiles hosts/common)

@@ -22,7 +22,6 @@ typedef struct {
     bool     in_bar;    /* a button made for a key bar */
     bool     tiles;     /* list of tiles */
     bool     tile;      /* a button made for one */
-    bool     page_keys; /* Screen: host page keys turn the view in front */
     uint8_t  clear_every; /* Screen */
     uint8_t  key;       /* CART_KEY_* it stands for, 0 = none */
     uint8_t  touch;     /* Canvas, CART_UI_PROP_TOUCH */
@@ -57,6 +56,7 @@ typedef struct {
     node_t   node[CART_UI_LVGL_NODES]; /* siblings keep their display order */
     uint32_t count;
     size_t   estimate;
+    char     scene[CART_SCENE_ID_MAX]; /* of the Screen */
 } tree_t;
 
 /* Where the keys go. In a list it is an item, whose row may still be on its way. */
@@ -821,6 +821,7 @@ static cart_err_t create(cart_ui_lvgl_t *ui, tree_t *t, const cart_ui_cmd_t *c, 
         for (uint32_t i = 0u; i < t->count; ++i) {
             if (t->node[i].kind == CART_UI_SCREEN) return CART_ERR_INVALID;
         }
+        memset(t->scene, 0, sizeof(t->scene));
     } else {
         const cart_err_t err = parent_of(t, c->parent_id);
         if (err != CART_OK) return err;
@@ -943,7 +944,11 @@ static cart_err_t set_prop(cart_ui_lvgl_t *ui, tree_t *t, const cart_ui_cmd_t *c
         if (!ui->bar) return CART_ERR_INVALID;
         /* fall through */
     case CART_UI_PROP_VALUE:      n->value = (uint8_t)c->value; break;
-    case CART_UI_PROP_PAGE_KEYS:  n->page_keys = c->value != 0u; break;
+    case CART_UI_PROP_SCENE:
+        if (c->text_len >= sizeof(t->scene)) return CART_ERR_INVALID;
+        memset(t->scene, 0, sizeof(t->scene));
+        if (c->text_len != 0u) memcpy(t->scene, c->text, c->text_len);
+        break;
     case CART_UI_PROP_CLEAR_EVERY: n->clear_every = (uint8_t)c->value; break;
     case CART_UI_PROP_ITEM_COUNT: n->item_count = c->value; break;
     case CART_UI_PROP_PAGE_SIZE:  n->page_size = (uint8_t)c->value; break;
@@ -1959,10 +1964,14 @@ bool cart_ui_lvgl_soft_key(cart_ui_lvgl_t *ui, uint32_t nth)
     return true;
 }
 
-bool cart_ui_lvgl_page_keys(const cart_ui_lvgl_t *ui)
+const char *cart_ui_lvgl_scene(const cart_ui_lvgl_t *ui)
 {
-    const node_t *screen = ui ? screen_of(&ui->tree) : NULL;
-    return screen && screen->page_keys;
+    const tree_t *t = &ui->tree;
+    if (ui->notice) return "";
+    for (uint32_t i = 0u; i < t->count; ++i) {
+        if (is_sheet(t->node[i].kind) && all_up(t, &t->node[i], false)) return "";
+    }
+    return screen_of(t) ? t->scene : "";
 }
 
 uint32_t cart_ui_lvgl_clear_every(const cart_ui_lvgl_t *ui)

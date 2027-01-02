@@ -200,6 +200,8 @@ static void test_metrics(void)
            !cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_PAGE_KEYS, 2u) &&
            !cart_ui_prop_allowed(CART_UI_COLUMN, CART_UI_PROP_PAGE_KEYS) &&
            !cart_ui_prop_allowed(CART_UI_CANVAS, CART_UI_PROP_PAGE_KEYS));
+    assert(cart_ui_prop_is_text(CART_UI_PROP_SCENE) && cart_ui_prop_allowed(CART_UI_SCREEN, CART_UI_PROP_SCENE) &&
+           !cart_ui_prop_allowed(CART_UI_CANVAS, CART_UI_PROP_SCENE));
     uint8_t pbuf[64];
     w = cart_wr_init(pbuf, sizeof(pbuf));
     cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);

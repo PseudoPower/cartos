@@ -5,7 +5,8 @@
 
 /* Settings, full screen where the host has a status bar, and table of contents over a cart_reader_ui_t, one sheet at a time.
  * More settings, and what a tap on each ninth of the page does, have sheets of their
- * own. An app with rows for the former takes the click on more itself: then
+ * own. Where keys can be changed there is a way to the settings of those, which ends
+ * the app. An app with rows for the former takes the click on more itself: then
  * cart_reader_menu_more(), its rows, and a commit. A tap beside a sheet closes it.
  * Lives in the app's state, zeroed at first. Give every event to
  * cart_reader_menu_event() before cart_reader_ui_event(). Needs 1.5 KiB in the
@@ -21,7 +22,7 @@ typedef struct {
     uint32_t          more;     /* button that opens more settings */
     bool              in_more;  /* those are shown */
     uint32_t          size, line, margin, words, before, after; /* the last two: chapters */
-    uint32_t          gap, indent, justify, pictures, full, areas;
+    uint32_t          gap, indent, justify, pictures, full, areas, keys;
     uint32_t          area[CART_READER_TAPS]; /* buttons: the ninths, or what to choose from */
     uint32_t          usual;    /* button: as it was at first */
     uint8_t           chosen;   /* ninth + 1 to choose for, 0 = none yet */

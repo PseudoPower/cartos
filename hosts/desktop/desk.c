@@ -192,6 +192,9 @@ static bool authorize(void *ctx, const char *app_id, const char *service, uint16
     (void)version;
     if (strcmp(service, CART_DISK_SERVICE) == 0) return strcmp(app_id, "disk") == 0;
     if (strcmp(service, CART_WIFI_SERVICE) == 0) return strcmp(app_id, "settings") == 0;
+    if (strcmp(service, CART_KEYS_SERVICE) == 0) { /* the two that read only want to know whether there is one */
+        return strcmp(app_id, "settings") == 0 || strcmp(app_id, "weread") == 0 || strcmp(app_id, "inkbook_reader") == 0;
+    }
     if (strcmp(service, "weread") == 0) return strcmp(app_id, "weread") == 0;
     return strcmp(service, CART_FILES_SERVICE) != 0 || strcmp(app_id, "music") == 0 ||
            strcmp(app_id, "inkbook_reader") == 0;
@@ -271,6 +274,40 @@ static uint32_t tick_status(desk_t *d)
     }
     cart_ui_lvgl_clock(d->ui, (int32_t)(s / 60u % 1440u));
     return (uint32_t)(60u - s % 60u) * 1000u;
+}
+
+/* ---- Keys ---- */
+
+static const char *scene_in_front(void *ctx) { return cart_ui_lvgl_scene(((desk_t *)ctx)->ui); }
+static void act(void *ctx, uint32_t action) { desk_key((desk_t *)ctx, action); }
+
+static size_t load_keys(void *ctx, uint8_t *buf, size_t cap)
+{
+    FILE *f = fopen(((desk_t *)ctx)->cfg.keys_file, "rb");
+    if (!f) return 0u;
+    const size_t n = fread(buf, 1u, cap, f);
+    (void)fclose(f);
+    return n;
+}
+
+static void save_keys(void *ctx, const uint8_t *buf, size_t len)
+{
+    const char *path = ((desk_t *)ctx)->cfg.keys_file;
+    FILE *f = fopen(path, "wb");
+    const bool ok = f && fwrite(buf, 1u, len, f) == len;
+    if ((f && fclose(f) != 0) || !ok) (void)fprintf(stderr, "cartos-host: cannot write %s\n", path);
+}
+
+static cart_err_t create_keys(desk_t *d)
+{
+    const desk_cfg_t *c = &d->cfg;
+    const cart_sys_hal_t sys = sys_of(d, DESK_SYS_HOST);
+    if (!c->keys) return CART_OK;
+    return mod_keys_create(&(mod_keys_cfg_t){
+        .sys = &sys, .device = c->keys, .missing = c->keys_missing, .changeable = c->keys_file != NULL,
+        .light = true, .scenes = cart_source_scenes(&d->source), .ctx = d, .scene = scene_in_front, .act = act,
+        .load = load_keys, .save = save_keys
+    }, &d->keys);
 }
 
 static cart_disk_state_t disk_state(void *ctx) { return ((desk_t *)ctx)->disk_state; }
@@ -392,7 +429,9 @@ static bool create_modules(desk_t *d)
     if (err != CART_OK) return complain("cannot start the reader", err);
     err = mod_audio_create(&audio, &d->audio);
     if (err != CART_OK) return complain("cannot start the player", err);
-    if (!c->player && !c->wifi) return true;
+    err = create_keys(d);
+    if (err != CART_OK) return complain("cannot start the keys", err);
+    if (!c->player && !c->wifi && !c->keys_file) return true;
     const mod_settings_cfg_t settings = {
         .sys = &ui.sys, .ctx = d, .apply = apply_setting,
         .offered = !c->player ? 1u << CART_SETTING_LIGHT | 1u << CART_SETTING_WARMTH | 1u << CART_SETTING_SLEEP :
@@ -417,6 +456,10 @@ static bool mount_carts(desk_t *d, cart_host_cfg_t *cfg)
     d->source.icon_side = (uint16_t)(c->player ? CART_ICON_SIDE / 2u : CART_ICON_SIDE);
     d->source.icons = (uint8_t *)sys_alloc(cfg->sys.ctx, (size_t)cap * d->source.icon_side * d->source.icon_side / 2u);
     if (!d->source.icons) return complain("icons", CART_ERR_NOMEM);
+    if (c->keys_file) {
+        d->source.scenes = (cart_ext_scenes_t *)sys_alloc(cfg->sys.ctx, cap * sizeof(*d->source.scenes));
+        if (!d->source.scenes) return complain("scenes", CART_ERR_NOMEM);
+    }
     const cart_loader_cfg_t lc = {
         .sys = cfg->sys, .files = cart_posix_files_interface(&d->cart_files),
         .isa_flags = cart_rv32vm_isa_flags(), .find = cart_source_find_location, .find_ctx = &d->source
@@ -518,6 +561,7 @@ static bool create_host(desk_t *d)
         mod_wifi_init(&d->wifi, &port);
         impls[d->services++] = mod_wifi_service(&d->wifi);
     }
+    if (c->keys_file) impls[d->services++] = mod_keys_service(d->keys);
     impls[d->services++] = mod_files_service(d->names);
     if (!c->small) impls[d->services++] = mod_audio_service(d->audio);
     if (err == CART_OK) {
@@ -598,6 +642,7 @@ bool desk_destroy(desk_t *d)
     mod_timer_destroy(d->timer);
     mod_files_destroy(d->names);
     mod_settings_destroy(d->settings);
+    mod_keys_destroy(d->keys);
     mod_audio_destroy(d->audio);
     if (d->reader) {
         const cart_err_t err = mod_ibreader_destroy(d->reader);
@@ -619,6 +664,7 @@ bool desk_destroy(desk_t *d)
     cart_posix_files_deinit(&d->cart_files);
     sys_free(&d->sys[DESK_SYS_HOST], d->source.ext);
     sys_free(&d->sys[DESK_SYS_HOST], d->source.icons);
+    sys_free(&d->sys[DESK_SYS_HOST], d->source.scenes);
 #endif
     if (d->files.root >= 0) cart_posix_files_deinit(&d->files);
     for (uint32_t i = 0u; i < DESK_SYS_COUNT; ++i) {
@@ -701,6 +747,8 @@ uint32_t desk_step(desk_t *d)
     if (status < wait) wait = status;
     const uint32_t timer = mod_timer_tick(d->timer);
     if (timer < wait) wait = timer;
+    const uint32_t keys = d->keys ? mod_keys_tick(d->keys) : UINT32_MAX;
+    if (keys < wait) wait = keys;
     const uint32_t power = d->cfg.battery && d->host ? tick_power(d) : UINT32_MAX;
     if (power < wait) wait = power;
     const uint32_t disk = d->cfg.disk && d->host ? mod_disk_tick(&d->disk, d->host) : UINT32_MAX;
@@ -744,24 +792,26 @@ static void change_volume(desk_t *d, int way)
 {
     if (d->cfg.small) return;
     const int v = mod_audio_volume(d->audio);
-    if (d->settings) {
+    if (d->cfg.player) {
         mod_settings_note(d->settings, d->host, CART_SETTING_VOLUME, (uint32_t)v);
         cart_ui_lvgl_level(d->ui, "音量", mod_settings_step(d->settings, d->host, CART_SETTING_VOLUME, way));
         return;
     }
     const int to = v + way * VOLUME_STEP;
     mod_audio_set_volume(d->audio, d->host, (uint8_t)(to < 0 ? 0 : to > 100 ? 100 : to));
+    if (d->cfg.keys_file) cart_ui_lvgl_level(d->ui, "音量", mod_audio_volume(d->audio));
 }
 
 static void change_light(desk_t *d, int way)
 {
     if (!d->settings) return;
-    cart_ui_lvgl_level(d->ui, "亮度", mod_settings_step(d->settings, d->host, CART_SETTING_BRIGHTNESS, way));
+    const uint32_t id = d->cfg.player ? CART_SETTING_BRIGHTNESS : CART_SETTING_LIGHT;
+    cart_ui_lvgl_level(d->ui, d->cfg.player ? "亮度" : "前光", mod_settings_step(d->settings, d->host, id, way));
 }
 
 void desk_key(desk_t *d, uint32_t key)
 {
-    if (d->stop != CART_STOP_NONE) return;
+    if (d->stop != CART_STOP_NONE || key == CART_ACTION_NONE) return;
     if (key == DESK_KEY_HOME) {
         /* Busy means a switch is under way; the next press will do. */
         const char *front = cart_host_app_id(d->host);
@@ -778,11 +828,11 @@ void desk_key(desk_t *d, uint32_t key)
         change_light(d, key == DESK_KEY_BRIGHTER ? 1 : -1);
         return;
     }
-    if (key >= DESK_KEY_SOFT && key < DESK_KEY_SOFT + DESK_SOFT_KEYS) {
+    if (key >= DESK_KEY_SOFT && key < DESK_KEY_SOFT + CART_ACTION_SOFT_KEYS) {
         (void)cart_ui_lvgl_soft_key(d->ui, key - DESK_KEY_SOFT);
         return;
     }
-    if (cart_ui_lvgl_key(d->ui, key)) return;
+    if (key > CART_ACTION_SCENE_LAST || cart_ui_lvgl_key(d->ui, key)) return;
     if ((key == CART_KEY_PREV || key == CART_KEY_LEFT || key == CART_KEY_UP) &&
          cart_ui_lvgl_turn(d->ui, -1)) return;
     if ((key == CART_KEY_NEXT || key == CART_KEY_RIGHT || key == CART_KEY_DOWN) &&

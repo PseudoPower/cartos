@@ -1,0 +1,28 @@
+# After a start the keys are as they were left, until they are as they came.
+tap 阅读
+tap book
+press volume-up 800
+see 第二章
+press middle
+press boot
+tap 设置
+tap 按键
+press right
+see 电源键
+see 固定
+tap 电源键
+see 恢复默认
+tap 恢复默认
+tap 取消
+tap 恢复默认
+tap 全部恢复
+see 屏幕下方左键
+press middle
+press middle
+tap 阅读
+tap book
+press volume-up 800
+miss 第二章
+see 音量
+press middle 800
+app launcher

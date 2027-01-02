@@ -14,7 +14,8 @@ typedef struct {
     const cart_registry_t *player_apps; /* with --player, NULL = not offered */
     const cart_registry_t *disk_apps;   /* with --player --disk */
     const cart_registry_t *weread_apps; /* with --weread */
-    const cart_registry_t *wifi_apps;   /* with --wifi */
+    const cart_registry_t *weread_keys_apps; /* with --weread --keys */
+    const cart_registry_t *wifi_apps;   /* with --wifi or --keys */
     const char            *home;
     const char            *reader;    /* opens what --open names */
     size_t                 max_alloc; /* tests, 0 = no limit */

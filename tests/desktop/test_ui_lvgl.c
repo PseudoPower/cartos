@@ -15,7 +15,7 @@ static const cart_manifest_t m_home = {.id = "home", .abi_ver = 1u, .arch = CART
 static const cart_manifest_t m_b = {.id = "b", .abi_ver = 1u, .arch = CART_ARCH_NATIVE,
     .ram_bytes = 1024u, .req_count = 1u, .requires_svc = {{"probe", 1u}}};
 static const cart_static_app_t apps[] = {
-    {"home", "Home", &m_home, &app_echo, true, NULL}, {"b", "B", &m_b, &app_echo, true, NULL}
+    {"home", "Home", &m_home, &app_echo, true, NULL, NULL}, {"b", "B", &m_b, &app_echo, true, NULL, NULL}
 };
 static const cart_registry_t reg = {apps, 2u};
 
@@ -1610,32 +1610,57 @@ static void test_status_bar(void)
     finish();
 }
 
-static void test_page_keys(void)
+static bool in(const char *scene) { return strcmp(cart_ui_lvgl_scene(ui), scene) == 0; }
+
+static cart_err_t name_scene(uint32_t node, const char *scene)
 {
-    assert(!cart_ui_lvgl_page_keys(NULL));
+    begin();
+    cart_ui_put_text(&w, node, CART_UI_PROP_SCENE, scene, strlen(scene));
+    return send();
+}
+
+static void test_scene(void)
+{
     boot(CART_PIX_L8);
-    assert(!cart_ui_lvgl_page_keys(ui));
+    assert(in(""));
     begin();
     cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
     cart_ui_put_create(&w, 2u, CART_UI_CANVAS, 1u);
-    assert(send() == CART_OK && !cart_ui_lvgl_page_keys(ui));
+    assert(send() == CART_OK && in(""));
+    assert(name_scene(1u, "reading") == CART_OK && in("reading"));
 
+    /* All or nothing. */
+    begin();
+    cart_ui_put_text(&w, 1u, CART_UI_PROP_SCENE, "playing", 7u);
+    cart_ui_put_text(&w, 2u, CART_UI_PROP_SCENE, "playing", 7u);
+    assert(send() == CART_ERR_INVALID && in("reading"));
+    assert(name_scene(1u, "0123456789abcdef") == CART_ERR_INVALID && in("reading"));
+    assert(name_scene(1u, "0123456789abcde") == CART_OK && in("0123456789abcde"));
+    assert(name_scene(1u, "") == CART_OK && in(""));
+
+    /* Nothing may lie over it, wherever that is. */
+    assert(name_scene(1u, "reading") == CART_OK);
+    for (uint32_t style = 0u; style < 4u; ++style) {
+        begin();
+        cart_ui_put_create(&w, 3u, style < 3u ? CART_UI_BOTTOM_SHEET : CART_UI_MODAL_CARD, 1u);
+        if (style != 0u && style < 3u) cart_ui_put_value(&w, 3u, CART_UI_PROP_STYLE, style);
+        assert(send() == CART_OK && in(""));
+        begin();
+        cart_ui_put_value(&w, 3u, CART_UI_PROP_VISIBLE, 0u);
+        assert(send() == CART_OK && in("reading"));
+        begin();
+        cart_ui_put_remove(&w, 3u);
+        assert(send() == CART_OK && in("reading"));
+    }
+    cart_ui_lvgl_notice(ui, "x", "y");
+    assert(in(""));
+    cart_ui_lvgl_notice(ui, NULL, NULL);
+    assert(in("reading"));
+
+    /* What took its place means nothing, and may still be said. */
     begin();
     cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 1u);
-    assert(send() == CART_OK && cart_ui_lvgl_page_keys(ui));
-
-    /* Atomic rollback leaves page_keys unchanged, and invalid targets/values fail. */
-    begin();
-    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 0u);
-    cart_ui_put_value(&w, 2u, CART_UI_PROP_PAGE_KEYS, 1u);
-    assert(send() == CART_ERR_INVALID && cart_ui_lvgl_page_keys(ui));
-    begin();
-    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 2u);
-    assert(send() == CART_ERR_INVALID && cart_ui_lvgl_page_keys(ui));
-
-    begin();
-    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 0u);
-    assert(send() == CART_OK && !cart_ui_lvgl_page_keys(ui));
+    assert(send() == CART_OK && in("reading"));
 
     begin();
     cart_ui_put_value(&w, 1u, CART_UI_PROP_CLEAR_EVERY, 30u);
@@ -1644,22 +1669,15 @@ static void test_page_keys(void)
     cart_ui_put_value(&w, 1u, CART_UI_PROP_CLEAR_EVERY, 256u);
     assert(send() == CART_ERR_INVALID && cart_ui_lvgl_clear_every(ui) == 30u);
 
-    /* Screen replacement resets PAGE_KEYS to 0. */
-    begin();
-    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 1u);
-    assert(send() == CART_OK && cart_ui_lvgl_page_keys(ui));
+    /* A new Screen has none, and neither has a new application. */
     begin();
     cart_ui_put_remove(&w, 1u);
     cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
-    assert(send() == CART_OK && !cart_ui_lvgl_page_keys(ui));
-
-    /* App unload resets PAGE_KEYS to 0. */
-    begin();
-    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 1u);
-    assert(send() == CART_OK && cart_ui_lvgl_page_keys(ui));
+    assert(send() == CART_OK && in(""));
+    assert(name_scene(1u, "reading") == CART_OK && in("reading"));
     hl_post(&env, CART_EV_KEY, ECHO_LAUNCH_B, 0);
     (void)hl_settle(&env);
-    assert(!cart_ui_lvgl_page_keys(ui));
+    assert(in(""));
     finish();
 }
 
@@ -1885,7 +1903,7 @@ int main(void)
 {
     test_follow();
     test_input();
-    test_page_keys();
+    test_scene();
     test_fingers();
     test_status_bar();
     test_two_tones();

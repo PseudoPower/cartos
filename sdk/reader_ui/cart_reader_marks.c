@@ -369,10 +369,11 @@ static void switch_bookmark(cart_reader_marks_t *m, const cart_reader_ui_t *r)
     if (m->request == 0u) (void)start_pair(m, r, BOOKMARK, CART_READER_OP_BOOKMARK, m->marked ? 0u : 1u);
 }
 
-static cart_reader_marks_result_t plain_tap(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r,
-                                            cart_reader_menu_t *menu, uint32_t screen)
+/* What a tap stands for, or a key. */
+static cart_reader_marks_result_t do_action(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r,
+                                            cart_reader_menu_t *menu, uint32_t screen, uint32_t action)
 {
-    switch (cart_reader_menu_tap(r, m->x0, m->y0)) {
+    switch (action) {
     case CART_READER_TAP_PREV:     cart_reader_ui_turn(r, -1); break;
     case CART_READER_TAP_NEXT:     cart_reader_ui_turn(r, 1); break;
     case CART_READER_TAP_MENU:     return CART_READER_MARKS_MIDDLE;
@@ -394,7 +395,7 @@ static cart_reader_marks_result_t looked(cart_reader_marks_t *m, cart_ui_t *ui, 
 {
     cart_reader_selection_t s;
     if (ev->arg1 != CART_OK || !cart_reader_selection_decode(ev->payload, ev->payload_len, &s) || s.length == 0u) {
-        return plain_tap(m, ui, r, menu, screen);
+        return do_action(m, ui, r, menu, screen, cart_reader_menu_tap(r, m->x0, m->y0));
     }
     m->top = s.top;
     m->bottom = s.bottom;
@@ -586,7 +587,7 @@ static cart_reader_marks_result_t touched(cart_reader_marks_t *m, cart_ui_t *ui,
             start_select(m, r, LOOK, CART_READER_SELECT_LOOK, m->x, m->y) == CART_OK) {
             return CART_READER_MARKS_DONE;
         }
-        return plain_tap(m, ui, r, menu, screen);
+        return do_action(m, ui, r, menu, screen, cart_reader_menu_tap(r, m->x0, m->y0));
     case CART_UI_TOUCH_HOLD:
         put_away(m, ui);
         m->mode = HOLDING;
@@ -734,6 +735,11 @@ cart_reader_marks_result_t cart_reader_marks_event(cart_reader_marks_t *m, cart_
     } else if (ev->type == CART_EV_KEY && (ev->arg0 == CART_KEY_BACK || ev->arg0 == CART_KEY_MENU) && m->mode != IDLE) {
         put_away(m, ui);
         result = CART_READER_MARKS_DONE;
+    } else if (ev->type == CART_EV_KEY && ev->arg0 >= CART_READER_TAP_CONTENTS && ev->arg0 <= CART_READER_TAP_CLEAN) {
+        result = CART_READER_MARKS_DONE;
+        if (m->mode == IDLE && menu->sheet == 0u && r->status == CART_READER_UI_READY) {
+            result = do_action(m, ui, r, menu, screen, ev->arg0);
+        }
     } else if (cart_ui_event_decode(ev, ui->svc_id, &e)) {
         if (e.node_id == m->canvas && e.kind == CART_UI_EV_TOUCH) {
             result = touched(m, ui, r, menu, screen, &e);

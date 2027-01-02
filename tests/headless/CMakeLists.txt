@@ -110,6 +110,8 @@ if(HL_CARTS)
     add_dependencies(test_cart_mixed headless_carts)
 endif()
 
+cartos_headless_test(test_keys cartos_key_tables)
+
 # ---- .cart format, loaders and the VM runner ----
 add_library(cartos_headless_cart_build STATIC cart_build.c)
 target_include_directories(cartos_headless_cart_build PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

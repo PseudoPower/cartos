@@ -9,8 +9,8 @@
 #include "weread_sample_manifest.h"
 
 static const cart_static_app_t table[] = {
-    {"launcher", launcher_name, &launcher_manifest, &app_launcher, false, NULL},
-    {"weread", weread_sample_name, &weread_sample_manifest, &app_target, true, NULL}
+    {"launcher", launcher_name, &launcher_manifest, &app_launcher, false, NULL, NULL},
+    {"weread", weread_sample_name, &weread_sample_manifest, &app_target, true, NULL, NULL}
 };
 static const cart_registry_t reg = {table, 2u};
 
@@ -162,7 +162,7 @@ static void test_presets(void)
         &cart_profile_minimal, &cart_profile_standard, &cart_profile_reader,
         &cart_profile_audio, &cart_profile_desktop, &cart_profile_player, &cart_profile_paper
     };
-    static const uint8_t counts[] = {0u, 6u, 11u, 8u, 14u, 7u, 15u};
+    static const uint8_t counts[] = {0u, 6u, 11u, 8u, 15u, 7u, 16u};
     for (size_t i = 0u; i < 7u; ++i) {
         const cart_profile_t *p = all[i];
         assert(p->count == counts[i]);

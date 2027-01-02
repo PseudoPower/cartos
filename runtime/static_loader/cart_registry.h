@@ -3,6 +3,7 @@
 
 #include "cart_guest.h"
 #include "cart_host.h"
+#include "cart_scene.h"
 
 /* Built-in native applications, shared read-only by the loader and the catalog.
  * Keep the table and everything it points to unchanged while a host uses it. */
@@ -13,6 +14,7 @@ typedef struct {
     const cart_app_entry_t *entry;
     bool                           listed;   /* visible through catalog.v1 */
     const uint8_t                 *icon;     /* CART_ICON_BYTES as in cart_icon.h, NULL = none */
+    const cart_scene_list_t       *scenes;   /* from the manifest, NULL = none */
 } cart_static_app_t;
 
 typedef struct {

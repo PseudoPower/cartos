@@ -1,6 +1,7 @@
 #include "host_main.h"
 
 #include "desk.h"
+#include "paper_keys.h"
 #include "replay.h"
 #if CARTOS_WITH_WEREAD
 #include "pretend_weread.h"
@@ -52,6 +53,10 @@ static int usage(const char *problem, const char *detail)
 #endif
                 "  --wifi            with settings and made up networks; the home one has the key\n"
                 "                    \"a good key!\"\n"
+                "  --keys FILE       with settings and the keys of a Wuming 4.7, which the person can\n"
+                "                    change; that is kept in this file. In a window the arrows left,\n"
+                "                    down and right are those below the screen, - and = volume,\n"
+                "                    h is BOOT\n"
                 "  --disk            with both of these: an application that lends the card to\n"
                 "                    a computer, which the script plays\n", problem ? stderr : stdout);
     return problem ? EXIT_USAGE : EXIT_FINE;
@@ -176,6 +181,10 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
             o->desk.battery = true;
         } else if (strcmp(a, "--weread") == 0 && CARTOS_WITH_WEREAD && product->weread_apps) {
             o->weread = v;
+        } else if (strcmp(a, "--keys") == 0 && product->wifi_apps) {
+            o->desk.keys = &paper_keys;
+            o->desk.keys_missing = paper_keys_missing(PAPER_KEYS_470);
+            o->desk.keys_file = v;
         } else if (strcmp(a, "--font") == 0) {
             o->desk.font = v;
         } else if (strcmp(a, "--headless-replay") == 0) {
@@ -192,6 +201,7 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
     }
     if (o->desk.disk && !(o->desk.player && o->replay)) return usage("--disk needs --player and a script", "");
     if (o->desk.wifi && (o->desk.player || o->weread)) return usage("--wifi goes with neither --player nor --weread", "");
+    if (o->desk.keys_file && o->desk.player) return usage("--keys does not go with --player", "");
     if (o->weread && o->desk.player) return usage("no books with --player", "");
     if (o->weread && o->replay && !o->keep) return usage("--weread writes to the library: needs --keep", "");
     if (o->desk.player && !o->app && !o->command && !open_path) o->launcher = true;
@@ -394,7 +404,8 @@ int cartos_host_main(int argc, char **argv, const host_product_t *product)
     if (o.desk.font && strcmp(o.desk.font, "none") == 0) o.desk.font = NULL;
     else if (!o.desk.font && !o.command && !o.desk.player) o.desk.font = system_font();
     o.desk.apps = o.desk.disk ? product->disk_apps : o.desk.player ? product->player_apps
-                : o.desk.wifi ? product->wifi_apps : o.weread ? product->weread_apps : product->apps;
+                : o.weread ? (o.desk.keys_file ? product->weread_keys_apps : product->weread_apps)
+                : o.desk.wifi || o.desk.keys_file ? product->wifi_apps : product->apps;
     o.desk.max_alloc = product->max_alloc;
     if (!o.weread) return run(&o, product);
 #if CARTOS_WITH_WEREAD

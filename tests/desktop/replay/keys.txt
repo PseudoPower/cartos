@@ -1,0 +1,106 @@
+# The keys of a Wuming 4.7 in a book, and what becomes of them.
+tap 阅读
+tap book
+mark
+press right
+changed
+press left
+same
+# short turns the page, long is the volume, again and again while it is down
+press volume-down
+changed
+miss 音量
+press volume-up
+same
+press volume-up 2000
+see 音量
+wait 3000
+same
+# the middle one closes the menu first, then the book, then the application
+press middle
+see 当前
+app inkbook_reader
+tap book
+tap 340 700
+see 字号
+press middle
+miss 字号
+app inkbook_reader
+same
+press middle
+see 当前
+press middle
+app launcher
+press middle
+app launcher
+# and held it goes home from anywhere, before it is let go
+tap 阅读
+tap book
+press middle 900
+app launcher
+tap 阅读
+press boot
+app launcher
+# outside a book the volume keys are only that
+press volume-up
+see 音量
+
+# From the book to its keys.
+tap 阅读
+tap book
+tap 340 700
+tap 更多
+tap 按键
+app settings
+see 菜单打开时除外
+see 屏幕下方中间键
+see 返回 · 长按 回桌面
+tap 音量 +
+see 上一页 · 未单独设置
+tap 长按
+see 长按时做什么？
+see 不单独设置
+tap 目录
+see 目录
+press middle
+see 上一页 · 长按 目录
+# the last key for going back stays
+tap 屏幕下方中间键
+tap 短按
+tap 菜单
+see 里就没有“返回”键了
+press middle
+see 返回 · 未单独设置
+tap 长按
+tap 下一页
+press middle
+see 返回 · 长按 下一页
+# BOOT still goes home, so now it has to
+tap BOOT 键
+tap 短按
+tap 菜单
+see 里就没有“回桌面”键了
+press middle
+press middle
+press middle
+see 前光亮度
+press middle
+app launcher
+
+# Both hold in the book at once; the volume stays where it was not changed.
+tap 阅读
+tap book
+press volume-up 800
+see 第二章
+press middle
+miss 第二章
+mark
+press middle 800
+app inkbook_reader
+changed
+press left
+same
+press volume-down 800
+see 音量
+press boot
+app launcher

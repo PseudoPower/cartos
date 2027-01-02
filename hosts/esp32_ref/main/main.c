@@ -7,8 +7,10 @@
 #include "cart_ui_lvgl.h"
 #include "launcher_manifest.h"
 #include "mod_catalog.h"
+#include "mod_keys.h"
 #include "mod_settings.h"
 #include "native_runner.h"
+#include "paper_keys.h"
 #include "settings_manifest.h"
 #include "static_loader.h"
 
@@ -26,8 +28,8 @@ static const char TAG[] = "ref";
 extern const cart_app_entry_t app_desktop;
 extern const cart_app_entry_t app_settings;
 static const cart_static_app_t apps[] = {
-    {"launcher", launcher_name, &launcher_manifest, &app_desktop, false, NULL},
-    {"settings", settings_name, &settings_manifest, &app_settings, true, settings_icon}
+    {"launcher", launcher_name, &launcher_manifest, &app_desktop, false, NULL, NULL},
+    {"settings", settings_name, &settings_manifest, &app_settings, true, settings_icon, NULL}
 };
 static const cart_registry_t registry = {apps, 2u};
 
@@ -38,6 +40,7 @@ static struct {
     cart_eink_input_t    input;
     cart_ui_lvgl_t      *ui;
     mod_settings_t      *settings;
+    mod_keys_t          *keys;
     cart_source_t        source;
     cart_native_runner_t runner;
     cart_static_loader_t loader;
@@ -54,6 +57,18 @@ static void must(bool ok, const char *what)
 
 static void wake_host(void *task) { xTaskNotifyGive((TaskHandle_t)task); }
 static void apply(void *ctx, uint32_t id, uint32_t value) { (void)ctx; (void)id; (void)value; }
+
+static const char *scene(void *ctx) { (void)ctx; return cart_ui_lvgl_scene(d.ui); }
+
+static void key_means(void *ctx, uint32_t action)
+{
+    (void)ctx;
+    if (action == CART_ACTION_HOME) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
+    if (action == CART_ACTION_NONE || action > CART_ACTION_SCENE_LAST) return; /* neither sound nor light */
+    if ((action == CART_KEY_PREV || action == CART_KEY_NEXT) && cart_ui_lvgl_turn(d.ui, action == CART_KEY_NEXT ? 1 : -1)) return;
+    const cart_event_t ev = {.type = CART_EV_KEY, .target_app_gen = cart_host_app_gen(d.host), .arg0 = action};
+    if (ev.target_app_gen != 0u) (void)cart_post_event(d.host, &ev);
+}
 
 static void wait_for_panel(void)
 {
@@ -115,6 +130,11 @@ static void start(const cart_panel_t *panel)
         .sys = &sys, .apply = apply, .offered = 1u << CART_SETTING_SCREEN_OFF | 1u << CART_SETTING_SLEEP
     };
     must(mod_settings_create(&settings, &d.settings) == CART_OK, "settings");
+    const mod_keys_cfg_t keys = {
+        .sys = &sys, .device = &paper_keys, .missing = paper_keys_missing(bsp_board_get_profile()->key_mask),
+        .scene = scene, .act = key_means
+    };
+    must(mod_keys_create(&keys, &d.keys) == CART_OK, "keys");
 
     cart_native_runner_init(&d.runner, &large, &registry);
     cart_static_loader_init(&d.loader, &registry);
@@ -136,7 +156,8 @@ static void start(const cart_panel_t *panel)
     must(cart_host_start(d.host, HOME, NULL, 0u) == CART_OK, "start");
 }
 
-static void read_input(void)
+/* Milliseconds until a key that is held means something. */
+static uint32_t read_input(void)
 {
     cart_eink_event_t e;
     while (cart_eink_input_take(&d.input, &e)) {
@@ -145,15 +166,11 @@ static void read_input(void)
             cart_ui_lvgl_pointer(d.ui, e.x, e.y, e.pressed);
             continue;
         }
-        if (!e.pressed) continue;
-        const uint32_t key = cart_eink_key(e.key);
-        if (key == 0u) {
-            if (e.key == BSP_KEY_HOME || e.key == BSP_KEY_COVER_HOME) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
-        } else if ((key != CART_KEY_PREV && key != CART_KEY_NEXT) || !cart_ui_lvgl_turn(d.ui, key == CART_KEY_NEXT ? 1 : -1)) {
-            const cart_event_t ev = {.type = CART_EV_KEY, .target_app_gen = cart_host_app_gen(d.host), .arg0 = key};
-            if (ev.target_app_gen != 0u) (void)cart_post_event(d.host, &ev);
-        }
+        if (e.key == BSP_KEY_POWER) continue; /* nothing sleeps here */
+        if (e.pressed) mod_keys_down(d.keys, (uint16_t)e.key, e.at_us);
+        else mod_keys_up(d.keys, (uint16_t)e.key, e.at_us);
     }
+    return mod_keys_tick(d.keys);
 }
 
 void app_main(void)
@@ -167,7 +184,7 @@ void app_main(void)
     start(&panel);
     bool running = true;
     for (;;) {
-        read_input();
+        const uint32_t held = read_input();
         uint32_t wait = CART_UI_LVGL_IDLE;
         if (running) {
             const cart_pump_result_t r = cart_host_pump(d.host, 50000u, 4000u);
@@ -186,6 +203,7 @@ void app_main(void)
         }
         const uint32_t settings = mod_settings_tick(d.settings);
         if (settings < wait) wait = settings;
+        if (held < wait) wait = held;
         if (wait > 1000u) wait = 1000u;
         (void)ulTaskNotifyTake(pdTRUE, wait != 0u ? pdMS_TO_TICKS(wait) + 1u : 1u);
     }

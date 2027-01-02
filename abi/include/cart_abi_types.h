@@ -108,8 +108,9 @@ typedef enum {
     CART_EV_LAUNCH_FAILED = 8  /* synthesized to caller when async preflight fails */
 } cart_event_type_t;
 
-/* CART_EV_KEY arg0. Home, volume and power stay with the host and never reach an
- * app. Page keys reach it only when the UI backend has nothing to turn. */
+/* CART_EV_KEY arg0: what a key means, never which one it was. 64 to 127 are actions of
+ * the app's own, see cart_scene.h. Home, volume and power stay with the host and never
+ * reach an app. Page keys reach it only when the UI backend has nothing to turn. */
 typedef enum {
     CART_KEY_BACK = 1, CART_KEY_MENU = 2, CART_KEY_SELECT = 3, CART_KEY_PREV = 4, CART_KEY_NEXT = 5,
     CART_KEY_UP = 6, CART_KEY_DOWN = 7, CART_KEY_LEFT = 8, CART_KEY_RIGHT = 9

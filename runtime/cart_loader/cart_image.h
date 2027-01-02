@@ -5,6 +5,7 @@
  * no I/O. Nothing in a file is trusted, and no check relies on arithmetic that
  * could wrap. Layout: docs/2026-12-31-cartvm-design.md section 7, in cartvm. */
 #include "cart_host.h"
+#include "cart_scene.h"
 
 #define CART_IMAGE_FORMAT       1u
 #define CART_IMAGE_HEADER       64u
@@ -59,5 +60,9 @@ cart_err_t cart_image_parse(const uint8_t *head, size_t len, uint32_t isa_flags,
  * out_name (optional) has room for CART_APP_NAME_MAX bytes. */
 cart_err_t cart_image_manifest(const uint8_t *tlv, size_t len, const cart_image_info_t *info,
                                bool copied, cart_manifest_t *out, char *out_name);
+
+/* The scenes in a MANIFEST section that cart_image_manifest() has accepted, cap of them
+ * at most. One that is damaged is left out: the application runs without. */
+uint32_t cart_image_scenes(const uint8_t *tlv, size_t len, cart_scene_t *out, uint32_t cap);
 
 #endif /* CARTOS_IMAGE_H */

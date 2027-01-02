@@ -145,6 +145,24 @@ class ManifestGen(unittest.TestCase):
         self.rejects(changed(["optional"], {"ui.tree": 1}), "both required and optional")
         self.rejects(changed(["resources", "host_memory_preferred_bytes"], 9), "is below")
 
+    def test_scenes(self):
+        good = [{"id": "reading", "name": "阅读", "actions": [{"id": 64, "name": "目录"}, {"id": 127, "name": "书签"}]},
+                {"id": "playing", "name": "播放"}]
+        self.assertNotIn("scene", run(json.dumps(BASE))[1])
+        text = run(changed(["scenes"], good))[1]
+        self.assertIn("const cart_scene_list_t m_scenes = {scenes, 2u};", text)
+        self.assertIn("{64u, ", text)
+        self.assertIn("{127u, ", text)
+        for bad, why in (({}, "expected a list"), ([1], "expected an object"), (good * 2, "twice"), (good * 3, "at most 4"),
+                         ([{"id": "a", "name": "A", "keys": 1}], "unknown field 'keys'"), ([{"id": "a"}], "scenes[0].name"),
+                         ([{"id": "a/b", "name": "A"}], "may use only"), ([{"id": "a" * 16, "name": "A"}], "at most 15"),
+                         ([{"id": "a", "name": "字" * 8}], "at most 23")):
+            self.rejects(changed(["scenes"], bad), why)
+        for bad, why in (([{"id": 63, "name": "A"}], "scenes[0].actions[0]"), ([{"id": 128, "name": "A"}], "id"),
+                         ([{"id": 64, "name": ""}], "name"), ([{"id": 64, "name": "A"}] * 2, "twice"),
+                         ([{"id": 64 + i, "name": "A"} for i in range(9)], "at most 8")):
+            self.rejects(changed(["scenes"], [{"id": "a", "name": "A", "actions": bad}]), why)
+
     def test_build_options(self):
         # One file serves every target; only the build knows these two values.
         source = json.dumps(BASE)

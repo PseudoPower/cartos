@@ -1,5 +1,7 @@
 #include "replay.h"
 
+#include "paper_keys.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,6 +140,24 @@ static bool key(run_t *x, const char *arg)
     return true;
 }
 
+/* A key of the device, for some milliseconds: "press middle 800". */
+static bool press_key(run_t *x, const char *arg)
+{
+    static const char *const names[] = {"left", "middle", "right", "volume-up", "volume-down", "boot"};
+    static const uint16_t keys[] = {PAPER_KEY_COVER_PREV, PAPER_KEY_COVER_HOME, PAPER_KEY_COVER_NEXT,
+                                    PAPER_KEY_VOLUME_UP, PAPER_KEY_VOLUME_DOWN, PAPER_KEY_BOOT};
+    char name[16];
+    const size_t n = strcspn(arg, " ");
+    (void)snprintf(name, sizeof(name), "%.*s", (int)(n < sizeof(name) ? n : 0u), arg);
+    const int i = pick(name, names, (int)(sizeof(keys) / sizeof(keys[0])));
+    if (i < 0 || x->d->cfg.keys != &paper_keys) return fail(x, "this device has no such key: ", arg);
+    const unsigned long ms = arg[n] == ' ' ? strtoul(arg + n + 1u, NULL, 10) : 60u;
+    mod_keys_down(x->d->keys, keys[i], 0u);
+    pass(x, (uint32_t)ms);
+    mod_keys_up(x->d->keys, keys[i], 0u);
+    return true;
+}
+
 /* The most the whole host ever had from the heap, in KiB. */
 static bool memory(run_t *x, const char *arg)
 {
@@ -216,6 +236,7 @@ static bool command(run_t *x, const char *cmd, const char *arg)
     if (strcmp(cmd, "lift") == 0) return finger(x, arg, false);
     if (strcmp(cmd, "swipe") == 0) return swipe(x, arg);
     if (strcmp(cmd, "key") == 0) return key(x, arg);
+    if (strcmp(cmd, "press") == 0) return press_key(x, arg);
     if (strcmp(cmd, "audio") == 0) return audio(x, arg);
     if (strcmp(cmd, "battery") == 0) return battery(x, arg);
     if (strcmp(cmd, "computer") == 0) return computer(x, arg);

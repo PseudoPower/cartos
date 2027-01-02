@@ -57,7 +57,6 @@ static void remove_card(state_t *s)
 static cart_err_t show_card(state_t *s, const char *text)
 {
     cart_ui_t *ui = &s->ui;
-    cart_ui_set(ui, s->screen, CART_UI_PROP_PAGE_KEYS, 0u);
     remove_card(s);
     s->shows = CARD_FAILED;
     s->card = cart_ui_add(ui, CART_UI_MODAL_CARD, s->screen);
@@ -156,7 +155,7 @@ static void set_full(state_t *s, cart_ui_full_t full)
 static cart_err_t open_book(state_t *s)
 {
     set_full(s, CART_UI_FULL_FIRST);
-    cart_ui_set(&s->ui, s->screen, CART_UI_PROP_PAGE_KEYS, 1u);
+    cart_ui_text(&s->ui, s->screen, CART_UI_PROP_SCENE, "reading");
     cart_picker_remove(&s->files, &s->ui);
     s->canvas = cart_ui_add(&s->ui, CART_UI_CANVAS, s->screen);
     cart_reader_marks_attach(&s->marks, &s->ui, s->canvas);
@@ -175,7 +174,7 @@ static cart_err_t show_files(state_t *s)
     s->canvas = 0u;
     s->waiting = false;
     set_full(s, CART_UI_FULL_NEVER);
-    cart_ui_set(&s->ui, s->screen, CART_UI_PROP_PAGE_KEYS, 0u);
+    cart_ui_text(&s->ui, s->screen, CART_UI_PROP_SCENE, "");
     cart_picker_mark(&s->files, &s->ui, s->path);
     cart_picker_open(&s->files, s->path);
     cart_picker_page(&s->files, &s->ui, s->screen, "阅读");

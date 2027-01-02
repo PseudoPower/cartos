@@ -68,7 +68,7 @@ static cart_app_result_t on_event(void *state, const cart_event_t *ev)
 static const cart_app_entry_t entry = {sizeof(uint16_t), on_event};
 static const cart_manifest_t m_home = {.id = "home", .abi_ver = 1u, .arch = CART_ARCH_NATIVE, .ram_bytes = 1024u};
 static const cart_manifest_t m_b = {.id = "b", .abi_ver = 1u, .arch = CART_ARCH_NATIVE, .ram_bytes = 1024u};
-static const cart_static_app_t apps[] = {{"home", "Home", &m_home, &entry, true, NULL}, {"b", "B", &m_b, &entry, true, NULL}};
+static const cart_static_app_t apps[] = {{"home", "Home", &m_home, &entry, true, NULL, NULL}, {"b", "B", &m_b, &entry, true, NULL, NULL}};
 const cart_registry_t drv_registry = {apps, 2u};
 
 void drv_begin(hl_env_t *env, const char *service)

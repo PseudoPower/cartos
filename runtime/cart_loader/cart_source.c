@@ -36,7 +36,8 @@ cart_err_t cart_source_add_file(cart_source_t *src, cart_loader_t *loader, const
     /* Decode directly into the next unused slot. A failed read has no
      * trustworthy ID and must never shadow a later valid application. */
     cart_ext_app_t *e = &src->ext[src->count];
-    cart_err_t err = cart_loader_read_manifest(loader, uri, &e->manifest, e->name);
+    cart_err_t err = cart_loader_read_manifest(loader, uri, &e->manifest, e->name,
+                                               src->scenes ? &src->scenes[src->count] : NULL);
     if (err != CART_OK) return err;
     if (e->manifest.arch != CART_ARCH_RV32IM) return CART_ERR_INVALID;
     if (cart_source_manifest(src, e->manifest.id, NULL)) return CART_ERR_BUSY;
@@ -145,6 +146,24 @@ static bool find_icon(void *ctx, const char *id, cart_icon_t *out)
 }
 
 cart_icons_t cart_source_icons(cart_source_t *src) { return (cart_icons_t){src, find_icon}; }
+
+static const cart_scene_t *nth_scene(void *ctx, uint32_t index)
+{
+    const cart_source_t *src = (const cart_source_t *)ctx;
+    for (uint32_t i = 0u; src->builtin && i < src->builtin->count; ++i) {
+        const cart_scene_list_t *l = src->builtin->apps[i].scenes;
+        if (!l) continue;
+        if (index < l->count) return &l->scene[index];
+        index -= l->count;
+    }
+    for (uint32_t i = 0u; src->scenes && i < src->count; ++i) {
+        if (index < src->scenes[i].count) return &src->scenes[i].scene[index];
+        index -= src->scenes[i].count;
+    }
+    return NULL;
+}
+
+cart_scenes_t cart_source_scenes(cart_source_t *src) { return (cart_scenes_t){src, nth_scene}; }
 
 cart_err_t cart_source_find_location(void *ctx, const char *id, cart_location_t *out)
 {

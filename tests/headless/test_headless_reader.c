@@ -8,7 +8,7 @@
 #include "stub_ui.h"
 
 static const cart_static_app_t apps[] = {
-    {"reading", reading_name, &reading_manifest, &app_reader, true, NULL}
+    {"reading", reading_name, &reading_manifest, &app_reader, true, NULL, NULL}
 };
 static const cart_registry_t reg = {apps, 1u};
 

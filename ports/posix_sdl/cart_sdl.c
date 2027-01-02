@@ -136,7 +136,10 @@ static cart_sdl_event_t translate(cart_sdl_t *s, const SDL_Event *e)
         }
         break;
     case SDL_KEYDOWN:
-        out = (cart_sdl_event_t){.kind = CART_SDL_KEY, .key = e->key.keysym.sym};
+    case SDL_KEYUP:
+        out = (cart_sdl_event_t){
+            .kind = CART_SDL_KEY, .pressed = e->type == SDL_KEYDOWN, .again = e->key.repeat != 0u, .key = e->key.keysym.sym
+        };
         break;
     case SDL_WINDOWEVENT:
         s->exposed = true;

@@ -78,10 +78,14 @@
  * an Image asks for the size and draws again. While a sheet is open the bar may
  * cover the upper edge of a full screen; nothing changes its size for that.
  *
+ * SCENE says what the person is doing there, such as reading, for which a device may
+ * have other uses for its keys. While a sheet or a card is open it does not count.
+ *
  * Electronic paper keeps traces of earlier pictures, and clearing them blinks.
  * CLEAR_EVERY says when that suits the application. The host sees to it that it
  * happens now and then whatever was asked for. Elsewhere it means nothing. */
 #include "cart_abi_wire.h"
+#include "cart_scene.h"
 
 #define CART_UI_SERVICE "ui.tree"
 #define CART_UI_VERSION 1u
@@ -168,10 +172,11 @@ typedef enum {
     CART_UI_PROP_KEY        = 17, /* button in a key bar: CART_KEY_*, 0 = an ordinary CLICK */
     CART_UI_PROP_ICON       = 18, /* ID of the application whose icon a tile shows */
     CART_UI_PROP_FULL_SCREEN = 19, /* Screen: cart_ui_full_t, default CART_UI_FULL_NEVER */
-    CART_UI_PROP_PAGE_KEYS   = 20, /* Screen: 0/1, default 0; host page keys turn the view in front */
+    CART_UI_PROP_PAGE_KEYS   = 20, /* Screen: 0/1, means nothing any more: see SCENE */
     CART_UI_PROP_CLEAR_EVERY = 21, /* Screen: pictures, or CART_UI_CLEAR_*, default CART_UI_CLEAR_AUTO */
     CART_UI_PROP_TOUCH       = 22, /* Canvas: 0..2, see above, default 0 */
-    CART_UI_PROP_FONT_PX     = 23  /* Text: 8..96, in place of the font of its STYLE */
+    CART_UI_PROP_FONT_PX     = 23, /* Text: 8..96, in place of the font of its STYLE */
+    CART_UI_PROP_SCENE       = 24  /* Screen: ID of one of the scenes in the manifest, "" = none */
 } cart_ui_prop_t;
 
 typedef enum {
@@ -200,7 +205,8 @@ typedef struct {
 
 static inline bool cart_ui_prop_is_text(uint32_t prop)
 {
-    return (prop >= CART_UI_PROP_TEXT && prop <= CART_UI_PROP_OPTIONS) || prop == CART_UI_PROP_ICON;
+    return (prop >= CART_UI_PROP_TEXT && prop <= CART_UI_PROP_OPTIONS) || prop == CART_UI_PROP_ICON ||
+           prop == CART_UI_PROP_SCENE;
 }
 
 static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
@@ -266,7 +272,8 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     case CART_UI_PROP_FONT_PX:    return kind == CART_UI_TEXT;
     case CART_UI_PROP_FULL_SCREEN:
     case CART_UI_PROP_CLEAR_EVERY:
-    case CART_UI_PROP_PAGE_KEYS:   return kind == CART_UI_SCREEN;
+    case CART_UI_PROP_PAGE_KEYS:
+    case CART_UI_PROP_SCENE:      return kind == CART_UI_SCREEN;
     case CART_UI_PROP_ITEM_INDEX:
     case CART_UI_PROP_VISIBLE:
     case CART_UI_PROP_ENABLED:

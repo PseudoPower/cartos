@@ -1,5 +1,6 @@
 #include "cart_reader_menu.h"
 
+#include "cart_keys_v1.h"
 #include "cart_text.h"
 
 #define NOT_LOADED UINT32_MAX
@@ -127,7 +128,7 @@ static void progress(const cart_reader_ui_t *r, cart_text_t *t)
 static void forget(cart_reader_menu_t *m)
 {
     m->list = m->actions = m->contents = m->more = m->size = m->line = m->margin = m->words = m->before = m->after = 0u;
-    m->rows = m->gap = m->indent = m->justify = m->pictures = m->full = m->areas = m->usual = 0u;
+    m->rows = m->gap = m->indent = m->justify = m->pictures = m->full = m->areas = m->keys = m->usual = 0u;
     for (uint32_t i = 0u; i < CART_READER_TAPS; ++i) m->area[i] = 0u;
     m->in_more = false;
 }
@@ -216,6 +217,8 @@ cart_err_t cart_reader_menu_more(cart_reader_menu_t *m, cart_ui_t *ui, const car
     if (cart_ui_metrics(ui, &metrics) == CART_OK && (metrics.caps & (uint32_t)CART_UI_CAP_TOUCH) != 0u) {
         m->areas = button(ui, m->actions, "九宫格");
     }
+    uint16_t keys; /* there only where keys can be changed, which the settings do */
+    if (cart_svc_bind(CART_KEYS_SERVICE, CART_KEYS_VERSION, &keys) == CART_OK) m->keys = button(ui, m->actions, "按键");
     const cart_err_t err = finish_sheet(m, ui, before);
     m->in_more = err == CART_OK;
     return err;
@@ -396,6 +399,10 @@ static bool choose(cart_reader_menu_t *m, cart_ui_t *ui, cart_reader_ui_t *r, ui
             ask_taps(r, m->taps);
             (void)show_areas(m, ui, screen, 0u);
         }
+        return true;
+    }
+    if (e->node_id == m->keys) {
+        if (click) m->err = cart_launch_app("settings", (const uint8_t *)"keys reading", 12u);
         return true;
     }
     if (e->node_id == m->usual) {

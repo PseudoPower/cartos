@@ -10,6 +10,7 @@
  *   swipe left|right|up|down  across the middle
  *   finger X Y | TEXT   down, or there if it is down already; stays
  *   lift X Y | TEXT     there, and up
+ *   press KEY [MS]           a key of the device: left, middle, right, volume-up, volume-down, boot
  *   key back|menu|select|prev|next|home
  *   wait MS                   lets time pass
  *   shot FILE.png

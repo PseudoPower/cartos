@@ -1,5 +1,6 @@
 /* The port to electronic paper on a display that is none. */
 #include "cart_eink.h"
+#include "paper_keys.h"
 #include "cart_ui_v1.h"
 
 #include <stdlib.h>
@@ -185,13 +186,19 @@ static void input(void)
     for (int16_t i = 6; i < 60; ++i) touch(true, i, 6);
     touch(false, 0, 0);
     cart_eink_input_put(&(bsp_input_event_t){
-        .type = BSP_INPUT_EVENT_KEY, .u.key = {.key = BSP_KEY_PAGE_NEXT, .pressed = true}}, &in);
+        .type = BSP_INPUT_EVENT_KEY, .timestamp_us = 7, .u.key = {.key = BSP_KEY_PAGE_NEXT, .pressed = true}}, &in);
     assert(cart_eink_input_take(&in, &e) && e.touch && e.pressed && e.x == 3 && e.y == 2);
     assert(cart_eink_input_take(&in, &e) && e.touch && e.pressed && e.x == 16 && e.y == 3);
     assert(cart_eink_input_take(&in, &e) && e.touch && !e.pressed && e.x == 0 && e.y == 0);
-    assert(cart_eink_input_take(&in, &e) && !e.touch && e.pressed && cart_eink_key(e.key) == CART_KEY_NEXT);
+    assert(cart_eink_input_take(&in, &e) && !e.touch && e.pressed && e.key == BSP_KEY_PAGE_NEXT && e.at_us == 7u);
     assert(!cart_eink_input_take(&in, &e));
-    assert(cart_eink_key(BSP_KEY_POWER) == 0u && cart_eink_key(BSP_KEY_BACK) == CART_KEY_BACK);
+    /* The table of keys goes by the numbers of the boards. */
+    assert((int)PAPER_KEY_POWER == BSP_KEY_POWER && (int)PAPER_KEY_BOOT == BSP_KEY_BOOT &&
+           (int)PAPER_KEY_VOLUME_UP == BSP_KEY_VOL_UP && (int)PAPER_KEY_VOLUME_DOWN == BSP_KEY_VOL_DOWN &&
+           (int)PAPER_KEY_PAGE_PREV == BSP_KEY_PAGE_PREV && (int)PAPER_KEY_PAGE_NEXT == BSP_KEY_PAGE_NEXT &&
+           (int)PAPER_KEY_BACK == BSP_KEY_BACK && (int)PAPER_KEY_CONFIRM == BSP_KEY_CONFIRM &&
+           (int)PAPER_KEY_HOME == BSP_KEY_HOME && (int)PAPER_KEY_COVER_HOME == BSP_KEY_COVER_HOME &&
+           (int)PAPER_KEY_COVER_PREV == BSP_KEY_COVER_PREV && (int)PAPER_KEY_COVER_NEXT == BSP_KEY_COVER_NEXT);
 
     /* Nobody takes anything for long: the end is right. */
     for (uint32_t i = 0u; i < 50u; ++i) {

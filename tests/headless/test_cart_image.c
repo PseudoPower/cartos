@@ -297,6 +297,47 @@ static void test_manifest(void)
     assert(t[6] == 'p' && decode(t, n, &m, NULL) == CART_ERR_INVALID);
 }
 
+/* What keys can do in an application: one that is damaged is left out, and the
+ * application runs all the same. */
+static void test_scenes(void)
+{
+    static cart_manifest_t m;
+    static uint8_t t[2048];
+    static cart_scene_t s[CART_APP_SCENES + 1u];
+#define SCENE(text, ok) {text, sizeof(text) - 1u, ok}
+    static const struct { const char *v; size_t len; bool ok; } one[] = {
+        SCENE("reading\0阅读\0", true), SCENE("reading\0阅读\0@目录\0C刷新屏幕\0", true),
+        SCENE("reading\0阅读", false), SCENE("reading", false), SCENE("", false), SCENE("\0x\0", false),
+        SCENE("reading\0\0", false), SCENE("rea/ding\0x\0", false), SCENE("reading\0x\0@", false),
+        SCENE("reading\0x\0?a\0", false), SCENE("reading\0x\0\x80" "a\0", false), SCENE("reading\0x\0@\0", false),
+        SCENE("0123456789abcdef\0x\0", false), SCENE("0123456789abcde\0x\0", true),
+        SCENE("r\0x\0@a\0Aa\0Ba\0Ca\0Da\0Ea\0Fa\0Ga\0", true),
+        SCENE("r\0x\0@a\0Aa\0Ba\0Ca\0Da\0Ea\0Fa\0Ga\0Ha\0", false)
+    };
+#undef SCENE
+    for (size_t i = 0u; i < sizeof(one) / sizeof(one[0]); ++i) {
+        const size_t n = cart_tlv(t, cart_tlv_minimal(t, "app"), 0x8009u, one[i].v, one[i].len);
+        assert(decode(t, n, &m, NULL) == CART_OK);
+        assert(cart_image_scenes(t, n, s, CART_APP_SCENES) == (one[i].ok ? 1u : 0u));
+    }
+    size_t n = cart_tlv(t, cart_tlv_minimal(t, "app"), 0x8009u, one[2].v, one[2].len);
+    n = cart_tlv(t, n, 0x8009u, one[1].v, one[1].len);
+    assert(cart_image_scenes(t, n, s, CART_APP_SCENES) == 1u && strcmp(s[0].id, "reading") == 0 &&
+           strcmp(s[0].name, "阅读") == 0 && s[0].count == 2u && s[0].action[0].id == 64u &&
+           strcmp(s[0].action[1].name, "刷新屏幕") == 0 && s[0].action[1].id == 67u);
+    for (size_t cut = 0u; cut < n; ++cut) { /* never reads past */
+        uint8_t *p = (uint8_t *)malloc(cut ? cut : 1u);
+        assert(p);
+        memcpy(p, t, cut);
+        (void)cart_image_scenes(p, cut, s, CART_APP_SCENES);
+        free(p);
+    }
+    n = cart_tlv_minimal(t, "app");
+    assert(cart_image_scenes(t, n, s, CART_APP_SCENES) == 0u); /* as files were before */
+    for (uint32_t i = 0u; i < 6u; ++i) n = cart_tlv(t, n, 0x8009u, one[0].v, one[0].len);
+    assert(cart_image_scenes(t, n, s, CART_APP_SCENES) == CART_APP_SCENES);
+}
+
 /* ---- Loader over a file in memory that can fail or change. ---- */
 static struct {
     uint8_t  bytes[48000];
@@ -677,6 +718,7 @@ int main(void)
     test_section_lists();
     test_huge_claims();
     test_manifest();
+    test_scenes();
     test_loader();
     test_pair();
     test_icon();

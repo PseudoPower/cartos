@@ -4,7 +4,7 @@
 #include "stub_ui.h"
 
 extern const cart_app_entry_t app_starsand;
-static const cart_static_app_t apps[] = {{"starsand", starsand_name, &starsand_manifest, &app_starsand, true, NULL}};
+static const cart_static_app_t apps[] = {{"starsand", starsand_name, &starsand_manifest, &app_starsand, true, NULL, NULL}};
 static const cart_registry_t registry = {apps, 1u};
 static hl_env_t env;
 static stub_ui_t ui;

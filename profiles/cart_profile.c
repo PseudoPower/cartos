@@ -37,6 +37,7 @@ static const cart_profile_service_t audio_services[] = {
 static const cart_profile_service_t desktop_services[] = {
     STANDARD_SERVICES, READER_SERVICES(6144), HTTP_SERVICE, AUDIO_SERVICES,
     {"settings", 1u, false, {KIB(1), false, false}},
+    {"keys",    1u, false, {KIB(1), false, false}},
     {"wifi",    1u, false, {KIB(1), false, false}}
 };
 
@@ -56,6 +57,7 @@ static const cart_profile_service_t player_services[] = {
 static const cart_profile_service_t paper_services[] = {
     STANDARD_SERVICES, READER_SERVICES(2048), HTTP_SERVICE, AUDIO_SERVICES,
     {"settings", 1u, false, {KIB(1), false, false}},
+    {"keys",    1u, false, {KIB(1), false, false}},
     {"disk",    1u, false, {KIB(1), false, false}},
     {"wifi",    1u, false, {KIB(1), false, false}}
 };

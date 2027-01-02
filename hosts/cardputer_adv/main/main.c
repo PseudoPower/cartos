@@ -3,6 +3,7 @@
  * The main task runs CartOS, draws and reads the keyboard, one worker decodes. */
 #include "board.h"
 
+#include "cardputer_keys.h"
 #include "cart_audio_v1.h"
 #include "cart_disk_v1.h"
 #include "cart_esp32.h"
@@ -13,6 +14,7 @@
 #include "mod_catalog.h"
 #include "mod_disk.h"
 #include "mod_files.h"
+#include "mod_keys.h"
 #include "mod_power.h"
 #include "mod_settings.h"
 #include "mod_timer.h"
@@ -39,8 +41,6 @@
 #define AUDIO_BYTES   KIB(40)
 #define NAMES_BYTES KIB(12)
 #define AUDIO_STACK   KIB(24)
-#define REPEAT_AFTER  400 /* ms */
-#define REPEAT_EVERY  120
 #define REPORT_EVERY  10000
 #define CARD_EVERY    1000
 #define PARK_MS       2000 /* a slow card may keep the music busy */
@@ -57,9 +57,8 @@
 #define CART_RAM      KIB(48)
 #define CART_IMAGE    KIB(64)
 
-/* What the keys mean to the host itself, next to CART_KEY_*. */
-enum { KEY_HOME = 100, KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_BRIGHTER, KEY_DIMMER, KEY_SCREEN,
-       KEY_SOFT = 110 /* to 114: 3 to 7, right below the screen */ };
+_Static_assert(CARDPUTER_ENTER == ADV_KEY_ENTER && CARDPUTER_TAB == ADV_KEY_TAB &&
+               CARDPUTER_BACKSPACE == ADV_KEY_BACKSPACE && CARDPUTER_G0 == ADV_KEY_G0, "the table is for this keyboard");
 
 static const char TAG[] = "player";
 
@@ -72,6 +71,7 @@ static struct {
     mod_files_t         *names;
     mod_settings_t      *settings;
     mod_timer_t         *timer;
+    mod_keys_t          *keys;
     mod_disk_t           disk;
     mod_power_t          power;
     cart_power_state_t   supply;    /* as shown */
@@ -85,9 +85,7 @@ static struct {
     cart_service_t       service[SERVICES]; /* audio last */
     cart_host_t         *host;
     cart_stop_reason_t   stop;
-    uint32_t             held;      /* key that repeats, 0 = none */
-    char                 held_char;
-    int64_t              repeat_at; /* ms, like all of these */
+    int64_t              keys_at;   /* ms, like all of these: one that is held goes on */
     int64_t              report_at;
     int64_t              card_at;
     bool                 dark;
@@ -208,6 +206,9 @@ static void disk_take_back(void *ctx)
     esp_restart();
 }
 
+static void key_means(void *ctx, uint32_t action);
+static const char *scene(void *ctx) { (void)ctx; return d.dark ? CARDPUTER_DARK : ""; }
+
 static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audio_sys)
 {
     const cart_ui_lvgl_cfg_t ui = {
@@ -234,6 +235,8 @@ static void create_modules(const cart_sys_hal_t *sys, const cart_sys_hal_t *audi
     };
     must(mod_files_create(&names, &d.names), "files");
     must(mod_timer_create(sys, &d.timer), "timer");
+    const mod_keys_cfg_t keys = {.sys = sys, .device = &cardputer_keys, .scene = scene, .act = key_means};
+    must(mod_keys_create(&keys, &d.keys), "keys");
     mod_power_init(&d.power, &(mod_power_cfg_t){.sys = sys, .read = read_supply});
     d.supply.percent = CART_POWER_NO_BATTERY;
     mod_disk_init(&d.disk, &(mod_disk_port_t){.state = disk_state, .lend = disk_lend, .take_back = disk_take_back});
@@ -285,61 +288,31 @@ static void post_key(uint32_t key)
 }
 
 /* Work in every application, and tell the one in front. */
-static void change(uint32_t key)
+static void change(uint32_t action)
 {
-    const bool volume = key == KEY_VOLUME_UP || key == KEY_VOLUME_DOWN;
+    const bool volume = action == CART_ACTION_VOLUME_UP || action == CART_ACTION_VOLUME_DOWN;
     const uint32_t id = volume ? CART_SETTING_VOLUME : CART_SETTING_BRIGHTNESS;
     if (volume) mod_settings_note(d.settings, d.host, id, mod_audio_volume(d.audio));
-    const int way = key == KEY_VOLUME_UP || key == KEY_BRIGHTER ? 1 : -1;
+    const int way = action == CART_ACTION_VOLUME_UP || action == CART_ACTION_LIGHT_UP ? 1 : -1;
     const uint32_t to = mod_settings_step(d.settings, d.host, id, way);
     if (!d.dark) cart_ui_lvgl_level(d.ui, volume ? "音量" : "亮度", to);
 }
 
-static void act(uint32_t key)
+static void act(uint32_t action)
 {
     if (d.stop != CART_STOP_NONE) return;
-    if (key == KEY_HOME && mod_disk_is_lent(&d.disk)) key = CART_KEY_BACK; /* which asks first */
-    if (key == KEY_HOME) {
+    if (action == CART_ACTION_HOME && mod_disk_is_lent(&d.disk)) action = CART_KEY_BACK; /* which asks first */
+    if (action == CART_ACTION_HOME) {
         /* Busy means a switch is under way; the next press will do. */
         const char *front = cart_host_app_id(d.host);
         if (!front || strcmp(front, HOME) != 0) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
-    } else if (key >= KEY_VOLUME_UP && key <= KEY_DIMMER) {
-        change(key);
-    } else if (key >= KEY_SOFT) {
-        (void)cart_ui_lvgl_soft_key(d.ui, key - KEY_SOFT);
-    } else if (!cart_ui_lvgl_key(d.ui, key)) {
-        post_key(key);
+    } else if (action >= CART_ACTION_VOLUME_UP && action <= CART_ACTION_LIGHT_DOWN) {
+        change(action);
+    } else if (action >= CART_ACTION_SOFT) {
+        (void)cart_ui_lvgl_soft_key(d.ui, action - CART_ACTION_SOFT);
+    } else if (!cart_ui_lvgl_key(d.ui, action)) {
+        post_key(action);
     }
-}
-
-/* The arrows are printed on ; , . and /. */
-static uint32_t key_of(char c)
-{
-    if (c >= '3' && c <= '7') return KEY_SOFT + (uint32_t)(c - '3');
-    switch (c) {
-    case ';': return CART_KEY_UP;
-    case '.': return CART_KEY_DOWN;
-    case ',': return CART_KEY_LEFT;
-    case '/': return CART_KEY_RIGHT;
-    case ADV_KEY_ENTER: return CART_KEY_SELECT;
-    case '`':
-    case ADV_KEY_BACKSPACE: return CART_KEY_BACK;
-    case ' ':
-    case ADV_KEY_TAB: return CART_KEY_MENU; /* play and pause */
-    case '[': return CART_KEY_PREV;
-    case ']': return CART_KEY_NEXT;
-    case '-': return d.fn ? KEY_DIMMER : KEY_VOLUME_DOWN;
-    case '=': return d.fn ? KEY_BRIGHTER : KEY_VOLUME_UP;
-    case ADV_KEY_G0: return KEY_SCREEN;
-    case 'h': return KEY_HOME;
-    default:  return 0u;
-    }
-}
-
-static bool repeats(uint32_t key)
-{
-    return key == CART_KEY_UP || key == CART_KEY_DOWN || key == CART_KEY_LEFT || key == CART_KEY_RIGHT ||
-           (key >= KEY_VOLUME_UP && key <= KEY_DIMMER);
 }
 
 static void set_dark(bool dark)
@@ -353,34 +326,32 @@ static void set_dark(bool dark)
 }
 
 /* In a pocket the keys for the music work without a look at the screen. */
-static bool act_in_the_dark(uint32_t key)
+static bool act_in_the_dark(uint32_t action)
 {
-    if (key == KEY_VOLUME_UP || key == KEY_VOLUME_DOWN) {
-        change(key);
+    if (action == CART_ACTION_VOLUME_UP || action == CART_ACTION_VOLUME_DOWN) {
+        change(action);
         return true;
     }
     if (mod_disk_is_lent(&d.disk)) return false; /* no files, no music */
-    uint32_t means = key;
-    if (key == KEY_SOFT + 1u) means = CART_KEY_PREV;
-    if (key == KEY_SOFT + 2u) means = CART_KEY_MENU;
-    if (key == KEY_SOFT + 3u) means = CART_KEY_NEXT;
-    if (means != CART_KEY_PREV && means != CART_KEY_MENU && means != CART_KEY_NEXT) return false;
-    if (means == CART_KEY_MENU) mod_audio_toggle(d.audio, d.host);
-    else mod_audio_step(d.audio, d.host, means == CART_KEY_NEXT ? 1 : -1);
+    if (action != CART_KEY_PREV && action != CART_KEY_MENU && action != CART_KEY_NEXT) return false;
+    if (action == CART_KEY_MENU) mod_audio_toggle(d.audio, d.host);
+    else mod_audio_step(d.audio, d.host, action == CART_KEY_NEXT ? 1 : -1);
     return true;
 }
 
-static void key_down(uint32_t key)
+/* Also for a key without a meaning, which still lights up the screen. */
+static void key_means(void *ctx, uint32_t action)
 {
+    (void)ctx;
     mod_power_used(&d.power);
     if (d.dark) {
-        if (d.stop == CART_STOP_NONE && act_in_the_dark(key)) return;
-        d.held = 0u;
+        if (d.stop == CART_STOP_NONE && act_in_the_dark(action)) return;
+        mod_keys_cancel(d.keys);
         set_dark(false);
-    } else if (key == KEY_SCREEN) {
+    } else if (action == CART_ACTION_SCREEN) {
         set_dark(true);
-    } else {
-        if (key != 0u) act(key);
+    } else if (action != CART_ACTION_NONE) {
+        act(action);
     }
 }
 
@@ -405,7 +376,7 @@ static void go_to_sleep(uint32_t seconds)
         adv_store_save(STORE_AFTER, after);
     }
     ESP_LOGI(TAG, "slept %u s, battery %u to %u mV", (unsigned)slept, before, after);
-    d.held = 0u;
+    mod_keys_cancel(d.keys);
     mod_power_used(&d.power);
     set_dark(false);
 }
@@ -458,6 +429,14 @@ static void report(void)
              (unsigned)slept, (unsigned)before, (unsigned)after);
 }
 
+/* Fn only makes another key of - and =. */
+static uint16_t key_of(char c) { return (uint16_t)((uint8_t)c | (d.fn && (c == '-' || c == '=') ? CARDPUTER_FN : 0u)); }
+
+static void tap_key(uint16_t key)
+{
+    if (mod_keys_action(d.keys, "", key, CART_KEYS_SHORT) != CART_ACTION_NONE) mod_keys_tap(d.keys, key);
+}
+
 static void read_keys(void)
 {
     adv_key_t k;
@@ -466,20 +445,15 @@ static void read_keys(void)
             d.fn = k.down;
             continue;
         }
-        if (!k.down) {
-            if (k.key == d.held_char) d.held = 0u;
-            continue;
+        if (k.down) {
+            mod_keys_down(d.keys, key_of(k.key), 0u);
+        } else { /* Fn may have been let go first */
+            mod_keys_up(d.keys, (uint8_t)k.key, 0u);
+            mod_keys_up(d.keys, (uint16_t)((uint8_t)k.key | CARDPUTER_FN), 0u);
         }
-        const uint32_t key = key_of(k.key);
-        d.held = repeats(key) ? key : 0u;
-        d.held_char = k.key;
-        d.repeat_at = now_ms() + REPEAT_AFTER;
-        key_down(key);
     }
-    if (d.held != 0u && now_ms() >= d.repeat_at) {
-        d.repeat_at = now_ms() + REPEAT_EVERY;
-        key_down(d.held);
-    }
+    const uint32_t next = mod_keys_tick(d.keys);
+    d.keys_at = next == UINT32_MAX ? INT64_MAX : now_ms() + (int64_t)next;
     /* The same keys over USB, for tests: R reports, P prints the picture,
      * G is G0, D and B are darker and brighter. */
     char c;
@@ -489,9 +463,9 @@ static void read_keys(void)
         else if (c == 'S') go_to_sleep(5u);
 #endif
         else if (c == 'P') adv_lcd_print();
-        else if (c == 'G') key_down(KEY_SCREEN);
-        else if (c == 'D' || c == 'B') key_down(c == 'B' ? KEY_BRIGHTER : KEY_DIMMER);
-        else if (key_of(c) != 0u) key_down(key_of(c));
+        else if (c == 'G') tap_key(CARDPUTER_G0);
+        else if (c == 'D' || c == 'B') tap_key((uint16_t)((c == 'B' ? '=' : '-') | CARDPUTER_FN));
+        else tap_key(key_of(c));
     }
 }
 
@@ -630,7 +604,7 @@ void app_main(void)
             report();
         }
         if (wait > 50u) wait = 50u; /* keys over USB, and a release that was missed */
-        if (d.held != 0u) wait = sooner(wait, d.repeat_at);
+        wait = sooner(wait, d.keys_at);
         /* One tick at least: the idle task needs its turn. */
         (void)ulTaskNotifyTake(pdTRUE, wait != 0u ? pdMS_TO_TICKS(wait) : 1u);
     }

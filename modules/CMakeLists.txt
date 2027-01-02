@@ -28,6 +28,16 @@ target_include_directories(cartos_mod_settings PUBLIC mod_settings)
 target_link_libraries(cartos_mod_settings PUBLIC cartos_core)
 cartos_apply_strict_warnings(cartos_mod_settings)
 
+add_library(cartos_mod_keys STATIC mod_keys/mod_keys.c)
+target_include_directories(cartos_mod_keys PUBLIC mod_keys)
+target_link_libraries(cartos_mod_keys PUBLIC cartos_core cartos_module_api)
+cartos_apply_strict_warnings(cartos_mod_keys)
+# The keys of the devices there are. Constants, so that a computer can test them.
+add_library(cartos_key_tables STATIC ../hosts/common/paper_keys.c ../hosts/common/cardputer_keys.c)
+target_include_directories(cartos_key_tables PUBLIC ../hosts/common)
+target_link_libraries(cartos_key_tables PUBLIC cartos_mod_keys)
+cartos_apply_strict_warnings(cartos_key_tables)
+
 add_library(cartos_mod_power STATIC mod_power/mod_power.c)
 target_include_directories(cartos_mod_power PUBLIC mod_power)
 target_link_libraries(cartos_mod_power PUBLIC cartos_core)
