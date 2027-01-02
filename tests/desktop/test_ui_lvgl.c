@@ -55,7 +55,27 @@ static bool find_icon(void *ctx, const char *id, cart_icon_t *out)
     return true;
 }
 
-static bool two_tone;
+static bool two_tone, status_bar;
+
+/* What was kept for "home": -1 nothing. Nothing for any other. */
+static int kept = -1;
+static uint32_t saves;
+
+static bool load_full(void *ctx, const char *app_id, bool *out_on)
+{
+    (void)ctx;
+    if (strcmp(app_id, "home") != 0 || kept < 0) return false;
+    *out_on = kept != 0;
+    return true;
+}
+
+static void save_full(void *ctx, const char *app_id, bool on)
+{
+    (void)ctx;
+    assert(strcmp(app_id, "home") == 0);
+    kept = on ? 1 : 0;
+    ++saves;
+}
 
 static void boot_panel(uint16_t width, uint16_t height, cart_pixel_fmt_t fmt, uint32_t caps, const lv_font_t *font)
 {
@@ -70,7 +90,8 @@ static void boot_panel(uint16_t width, uint16_t height, cart_pixel_fmt_t fmt, ui
         .fallback = font,
         .listen = {.read = font ? listen : NULL},
         .first_soft_key = font ? '3' : 0u,
-        .icons = {.find = find_icon}, .two_tone = two_tone
+        .icons = {.find = find_icon}, .two_tone = two_tone,
+        .status_bar = status_bar, .full = {NULL, load_full, save_full}
     };
     assert(cart_ui_lvgl_create(&cfg, &ui) == CART_OK);
     cart_ui_lvgl_t *second = NULL;
@@ -656,7 +677,7 @@ static void rows(uint32_t from, uint32_t n)
 
 static void test_list(void)
 {
-    boot(CART_PIX_L8);
+    boot_panel(W, H, CART_PIX_L8, 0u, NULL); /* ten of the lower rows of a device without touch */
     seen = 0u;
     begin();
     cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
@@ -1123,24 +1144,26 @@ static void test_soft_keys(void)
     expect(CART_UI_EV_CLICK, 11u, 0);
     (void)cart_ui_lvgl_tick(ui);
     assert(cart_ui_lvgl_find(ui, "light", &x, &y));
-    tap(235, y);
-    expect(CART_UI_EV_STEP, 10u, 1);
-    tap(5, y);
-    expect(CART_UI_EV_STEP, 10u, -1);
-    tap(120, y);
-    expect(CART_UI_EV_CLICK, 10u, 0);
-    begin(); /* with a value the arrows around it count */
-    text(10u, CART_UI_PROP_DETAIL, "< 50% >");
+    tap(x, y); /* the title is no button */
+    none();
+    begin();
+    text(10u, CART_UI_PROP_DETAIL, "50%");
     assert(send() == CART_OK);
     (void)cart_ui_lvgl_tick(ui);
     int32_t middle = 0;
     assert(cart_ui_lvgl_find(ui, "50%", &middle, &y) && middle > 150);
-    tap(middle - 12, y);
+    tap(middle - 30, y);
     expect(CART_UI_EV_STEP, 10u, -1);
-    tap(middle + 12, y);
+    tap(middle + 30, y);
     expect(CART_UI_EV_STEP, 10u, 1);
-    tap(5, y);
-    expect(CART_UI_EV_CLICK, 10u, 0);
+    tap(middle - 6, y); /* on the value the nearer one counts */
+    expect(CART_UI_EV_STEP, 10u, -1);
+    begin(); /* the buttons stay where they are */
+    text(10u, CART_UI_PROP_DETAIL, "5%");
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    int32_t again = 0;
+    assert(cart_ui_lvgl_find(ui, "5%", &again, NULL) && LV_ABS(again - middle) <= 1);
     begin();
     cart_ui_put_value(&w, 10u, CART_UI_PROP_ENABLED, 0u);
     assert(send() == CART_OK);
@@ -1301,8 +1324,227 @@ static void test_two_tones(void)
     assert(left[0] != 0u && left[1] == 0u);
 }
 
+static uint32_t grey_at(int32_t x, int32_t y) { return cart_soft_panel_grey(&panel, (uint32_t)x, (uint32_t)y); }
+
+/* 9 mm are 78 of these pixels. Whatever is pressed turns black under the finger, and
+ * of a row of steps only the button. */
+static void test_fingers(void)
+{
+    enum { MM9 = 78 };
+    boot(CART_PIX_L8);
+    seen = 0u;
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    static const cart_ui_kind_t kinds[] = {CART_UI_ROW_BTN, CART_UI_SWITCH_ROW, CART_UI_PILL_GROUP, CART_UI_STEP_ROW};
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        const char name[] = {(char)('A' + i), '.', '\0'};
+        cart_ui_put_create(&w, 2u + i, kinds[i], 1u);
+        text(2u + i, CART_UI_PROP_TEXT, name);
+    }
+    text(4u, CART_UI_PROP_OPTIONS, "p1\np2");
+    text(5u, CART_UI_PROP_DETAIL, "50%");
+    cart_ui_put_create(&w, 6u, CART_UI_TOP_BAR, 1u);
+    cart_ui_put_create(&w, 7u, CART_UI_ROW_BTN, 6u);
+    text(7u, CART_UI_PROP_TEXT, "T.");
+    cart_ui_put_create(&w, 8u, CART_UI_KEY_BAR, 1u);
+    cart_ui_put_create(&w, 9u, CART_UI_ROW_BTN, 8u);
+    text(9u, CART_UI_PROP_TEXT, "K.");
+    cart_ui_put_create(&w, 10u, CART_UI_LIST_VIEW, 1u);
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        cart_ui_put_create(&w, 11u + i, CART_UI_ROW_BTN, 10u);
+        text(11u + i, CART_UI_PROP_TEXT, i == 0u ? "L0." : "L1.");
+    }
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    static const uint32_t pressed[] = {2u, 3u, 4u, 5u, 7u, 9u, 11u, 12u};
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        uint16_t pw = 0u, ph = 0u;
+        assert(size_of(pressed[i], &pw, &ph) == CART_OK && ph >= MM9 && pw >= MM9);
+    }
+    static const char *const names[] = {"A.", "B.", "p1", "p2", "T.", "K.", "L0."};
+    int32_t x = 0, y = 0;
+    for (uint32_t i = 0u; i < 7u; ++i) {
+        assert(cart_ui_lvgl_find(ui, names[i], &x, &y));
+        y += 30; /* beside the letters, 9 mm are 39 to each side */
+        const uint32_t before = grey_at(x, y);
+        assert(before != 0u || i == 2u); /* the pill chosen */
+        cart_ui_lvgl_pointer(ui, x, y, true);
+        (void)cart_ui_lvgl_tick(ui);
+        assert(grey_at(x, y) == 0u);
+        cart_ui_lvgl_pointer(ui, x, y + 60, true); /* off again, nothing happens */
+        (void)cart_ui_lvgl_tick(ui);
+        assert(grey_at(x, y) == before);
+        cart_ui_lvgl_pointer(ui, x, y + 60, false);
+        none();
+    }
+    assert(cart_ui_lvgl_find(ui, "50%", &x, &y));
+    for (int32_t way = -1; way <= 1; way += 2) {
+        int32_t at = x; /* to the frame of the button, and into it */
+        while (grey_at(at, y + 30) != 0u) at += way;
+        at += 8 * way;
+        assert(grey_at(at, y + 30) == 255u);
+        cart_ui_lvgl_pointer(ui, at + 30 * way, y, true);
+        (void)cart_ui_lvgl_tick(ui);
+        assert(grey_at(at, y + 30) == 0u && grey_at(2 * x - at, y + 30) == 255u && grey_at(x, y + 30) == 255u);
+        cart_ui_lvgl_pointer(ui, at + 30 * way, y, false);
+        (void)cart_ui_lvgl_tick(ui);
+        assert(grey_at(at, y + 30) == 255u);
+        expect(CART_UI_EV_STEP, 5u, way);
+    }
+    finish();
+}
+
+static cart_ui_metrics_t metrics(void)
+{
+    uint8_t resp[CART_UI_METRICS_SIZE];
+    size_t len = sizeof(resp);
+    cart_ui_metrics_t m;
+    const cart_mem_account_t account = {cart_host_app_gen(env.host), ui_id, CART_MEM_APP};
+    assert(svc.call_sync(svc.ctx, env.host, account, CART_UI_OP_GET_METRICS, NULL, 0u, resp, &len) == CART_OK &&
+           cart_ui_metrics_decode(resp, len, &m));
+    return m;
+}
+
+/* want: 0, 1, or -1 to ask. Returns the answer, or the error. */
+static int full(int want)
+{
+    uint8_t req[4], resp[4];
+    size_t len = sizeof(resp);
+    cart_wr_t q = cart_wr_init(req, sizeof(req));
+    if (want >= 0) cart_wr_u32(&q, (uint32_t)want);
+    const cart_mem_account_t account = {cart_host_app_gen(env.host), ui_id, CART_MEM_APP};
+    const cart_err_t err = svc.call_sync(svc.ctx, env.host, account, CART_UI_OP_FULL_SCREEN, req, q.len, resp, &len);
+    bool on = false;
+    if (err != CART_OK) return (int)err;
+    assert(cart_ui_full_decode(resp, len, &on));
+    return on ? 1 : 0;
+}
+
+static uint32_t canvas_height(void)
+{
+    uint16_t cw = 0u, ch = 0u;
+    assert(size_of(2u, &cw, &ch) == CART_OK && cw == W && metrics().height == ch);
+    return ch;
+}
+
+static void full_tree(uint32_t mode)
+{
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_FULL_SCREEN, mode);
+    cart_ui_put_create(&w, 2u, CART_UI_CANVAS, 1u);
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+}
+
+static void set_full(uint32_t mode)
+{
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_FULL_SCREEN, mode);
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+}
+
+static void test_status_bar(void)
+{
+    status_bar = true;
+    kept = -1;
+    saves = 0u;
+    boot(CART_PIX_L8);
+    seen = 0u;
+    const uint32_t less = metrics().height;
+    const int32_t high = H - (int32_t)less;
+    assert(high > 15 && high < 60 && (metrics().caps & CART_UI_CAP_STATUS_BAR) != 0u);
+    canvas_tree();
+    assert(canvas_height() == less && full(-1) == 0);
+    none(); /* it has known no other size */
+    int32_t y = 0;
+    assert(!cart_ui_lvgl_find(ui, ":", NULL, NULL));
+    cart_ui_lvgl_battery(ui, 63u, "USB");
+    cart_ui_lvgl_clock(ui, 9 * 60 + 5);
+    cart_ui_lvgl_playing(ui, "song");
+    assert(cart_ui_lvgl_find(ui, "63%", NULL, &y) && y < high && cart_ui_lvgl_find(ui, "09:05", NULL, &y) && y < high &&
+           cart_ui_lvgl_find(ui, "song", NULL, &y) && y < high);
+    (void)cart_ui_lvgl_tick(ui);
+    const uint32_t frames = panel.frames;
+    cart_ui_lvgl_clock(ui, 9 * 60 + 5);
+    cart_ui_lvgl_playing(ui, "song");
+    (void)cart_ui_lvgl_tick(ui);
+    assert(panel.frames == frames);
+    cart_ui_lvgl_clock(ui, -1);
+    cart_ui_lvgl_playing(ui, NULL);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(!cart_ui_lvgl_find(ui, ":", NULL, NULL) && !cart_ui_lvgl_find(ui, "song", NULL, NULL));
+    tap(W / 2, high / 2);
+    none();
+
+    /* As the application has it, then as the person wants it. */
+    set_full(CART_UI_FULL_LATER);
+    none();
+    set_full(CART_UI_FULL_FIRST);
+    expect(CART_UI_EV_RESIZED, 1u, 0);
+    assert(canvas_height() == H && full(-1) == 1 && !cart_ui_lvgl_find(ui, "63%", NULL, NULL));
+    begin();
+    cart_ui_put_create(&w, 20u, CART_UI_BOTTOM_SHEET, 1u);
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(cart_ui_lvgl_find(ui, "63%", NULL, NULL) && canvas_height() == H);
+    none();
+    assert(full(0) == 0 && canvas_height() == less && kept == 0 && saves == 1u); /* from its menu */
+    expect(CART_UI_EV_RESIZED, 1u, 0);
+    begin();
+    cart_ui_put_remove(&w, 20u);
+    assert(send() == CART_OK && full(0) == 0 && saves == 1u);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(cart_ui_lvgl_find(ui, "63%", NULL, NULL));
+    none();
+    set_full(CART_UI_FULL_NEVER);
+    assert(full(1) == 0 && canvas_height() == less && kept == 1);
+    none();
+    set_full(CART_UI_FULL_LATER);
+    expect(CART_UI_EV_RESIZED, 1u, 0);
+    assert(canvas_height() == H && full(2) == (int)CART_ERR_INVALID && full(0) == 0);
+    expect(CART_UI_EV_RESIZED, 1u, 0);
+
+    /* No room in the queue: told later. */
+    const cart_event_t noise = {.type = CART_EV_KEY, .target_app_gen = cart_host_app_gen(env.host), .arg0 = 1u};
+    while (cart_post_event(env.host, &noise) == CART_OK) {}
+    assert(full(1) == 1 && full(0) == 0 && cart_ui_lvgl_tick(ui) <= 10u);
+    none();
+    (void)cart_ui_lvgl_tick(ui);
+    expect(CART_UI_EV_RESIZED, 1u, 0);
+    none();
+
+    /* Another application starts out on its own. */
+    hl_post(&env, CART_EV_KEY, ECHO_LAUNCH_B, 0);
+    (void)hl_settle(&env);
+    full_tree(CART_UI_FULL_FIRST);
+    assert(canvas_height() == H);
+    none();
+    finish();
+
+    boot(CART_PIX_L8); /* kept since last time */
+    seen = 0u;
+    full_tree(CART_UI_FULL_FIRST);
+    assert(kept == 0 && canvas_height() == less && full(-1) == 0);
+    none();
+    finish();
+
+    status_bar = false;
+    boot(CART_PIX_L8);
+    assert(metrics().height == H && (metrics().caps & CART_UI_CAP_STATUS_BAR) == 0u);
+    assert(full(-1) == (int)CART_ERR_INVALID);
+    canvas_tree();
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_FULL_SCREEN, CART_UI_FULL_FIRST);
+    assert(send() == CART_ERR_INVALID);
+    finish();
+}
+
 int main(void)
 {
+    test_fingers();
+    test_status_bar();
     test_two_tones();
     test_bar_estimates();
     test_soft_keys();

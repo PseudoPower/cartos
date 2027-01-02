@@ -1,6 +1,6 @@
 # The battery stands at the right end of the title, whichever application is in front.
 wait 100
-see CartOS
+miss CartOS
 wait 100
 see 85%
 key 5
@@ -35,9 +35,9 @@ key 5
 key 5
 key 5
 focus 自动休眠
-see < 10 分钟 >
+see 10 分钟
 key right
-see < 30 分钟 >
+see 30 分钟
 key right
 see 从不
 shot set.png

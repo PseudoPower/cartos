@@ -1,4 +1,5 @@
-/* Books on the card, and one of them on the whole screen. A path may come with
+/* Books on the card, and one of them on the whole screen, unless the person wants
+ * to see the host's bar. A path may come with
  * the start; then there is only that book. Tapping the middle of a page brings
  * up the menu. */
 #include "cart_file_picker.h"
@@ -11,6 +12,7 @@ typedef struct {
     uint16_t           reader;
     bool               alone;   /* came with a path: leaving the book is leaving */
     bool               waiting; /* until the book before is let go of */
+    bool               bar;     /* the host has one */
     uint32_t           screen;
     uint32_t           canvas; /* 0 = the list is in front */
     uint32_t           leave;  /* row in the menu or on the failure card */
@@ -72,8 +74,14 @@ static cart_err_t open_view(state_t *s)
     return CART_OK;
 }
 
+static void set_full(state_t *s, cart_ui_full_t full)
+{
+    if (s->bar) cart_ui_set(&s->ui, s->screen, CART_UI_PROP_FULL_SCREEN, full);
+}
+
 static cart_err_t open_book(state_t *s)
 {
+    set_full(s, CART_UI_FULL_FIRST);
     cart_picker_remove(&s->files, &s->ui);
     s->canvas = cart_ui_add(&s->ui, CART_UI_CANVAS, s->screen);
     const cart_err_t err = cart_ui_commit(&s->ui, CART_REFRESH_AUTO);
@@ -89,6 +97,7 @@ static cart_err_t show_files(state_t *s)
     if (s->canvas != 0u) cart_ui_remove(&s->ui, s->canvas);
     s->card = s->canvas = s->leave = 0u;
     s->waiting = false;
+    set_full(s, CART_UI_FULL_NEVER);
     cart_picker_mark(&s->files, &s->ui, s->path);
     cart_picker_open(&s->files, s->path);
     cart_picker_page(&s->files, &s->ui, s->screen, "阅读");
@@ -102,6 +111,8 @@ static cart_err_t start(state_t *s, const cart_event_t *ev)
     if (err == CART_OK) err = cart_svc_bind(CART_READER_SERVICE, CART_READER_VERSION, &s->reader);
     if (err != CART_OK) return err;
     cart_ui_init(&s->ui, ui_svc, s->batch, sizeof(s->batch));
+    cart_ui_metrics_t m;
+    s->bar = cart_ui_metrics(&s->ui, &m) == CART_OK && (m.caps & (uint32_t)CART_UI_CAP_STATUS_BAR) != 0u;
     s->screen = cart_ui_add(&s->ui, CART_UI_SCREEN, 0u);
     memcpy(s->path, ev->payload, ev->payload_len); /* zeroed behind it */
     s->alone = ev->payload_len != 0u;

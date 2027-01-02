@@ -537,6 +537,28 @@ bool mod_audio_is_playing(mod_audio_t *m)
     return on;
 }
 
+void mod_audio_name(mod_audio_t *m, char *out, size_t cap)
+{
+    if (cap == 0u) return;
+    lock(m);
+    const bool on = m->state.status == CART_AUDIO_PLAYING || m->state.status == CART_AUDIO_LOADING;
+    size_t from = on ? m->uri_len : 0u, end = from;
+    while (from != 0u && m->uri[from - 1u] != '/') --from;
+    for (size_t i = end; i > from + 1u; --i) {
+        if (m->uri[i - 1u] != '.') continue;
+        end = i - 1u;
+        break;
+    }
+    size_t n = end - from;
+    if (n > cap - 1u) { /* not within a character */
+        n = cap - 1u;
+        while (n != 0u && (m->uri[from + n] & 0xC0u) == 0x80u) --n;
+    }
+    memcpy(out, m->uri + from, n);
+    unlock(m);
+    out[n] = '\0';
+}
+
 void mod_audio_set_volume(mod_audio_t *m, cart_host_t *host, uint8_t volume)
 {
     lock(m);

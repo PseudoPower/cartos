@@ -64,6 +64,18 @@ cart_err_t cart_ui_size(const cart_ui_t *ui, uint32_t node,
                ? CART_OK : CART_ERR_FAULT;
 }
 
+cart_err_t cart_ui_full_screen(const cart_ui_t *ui, const bool *choose, bool *out_on)
+{
+    if (!ui || !out_on) return CART_ERR_INVALID;
+    uint8_t req[CART_UI_FULL_SIZE], resp[CART_UI_FULL_SIZE];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    if (choose) cart_wr_u32(&w, *choose ? 1u : 0u);
+    size_t len = sizeof(resp);
+    const cart_err_t err = cart_svc_call(ui->svc_id, CART_UI_OP_FULL_SCREEN, req, w.len, resp, &len);
+    if (err != CART_OK) return err;
+    return len <= sizeof(resp) && cart_ui_full_decode(resp, len, out_on) ? CART_OK : CART_ERR_FAULT;
+}
+
 cart_err_t cart_ui_surface(const cart_ui_t *ui, uint8_t *buf, size_t cap, uint16_t width,
                            uint16_t height, uint16_t stride, cart_pixel_fmt_t fmt,
                            cart_refresh_hint_t hint, cart_handle_t *out)

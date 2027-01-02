@@ -25,6 +25,14 @@ static uint32_t pills(cart_ui_t *ui, uint32_t parent, const char *text, const ch
     return id;
 }
 
+static uint32_t toggle(cart_ui_t *ui, uint32_t parent, const char *text, bool on)
+{
+    const uint32_t id = cart_ui_add(ui, CART_UI_SWITCH_ROW, parent);
+    cart_ui_text(ui, id, CART_UI_PROP_TEXT, text);
+    cart_ui_set(ui, id, CART_UI_PROP_VALUE, on ? 1u : 0u);
+    return id;
+}
+
 static void progress(const cart_reader_ui_t *r, cart_text_t *t)
 {
     uint8_t req[4], resp[12];
@@ -45,7 +53,7 @@ static void progress(const cart_reader_ui_t *r, cart_text_t *t)
 static uint32_t open_sheet(cart_reader_menu_t *m, cart_ui_t *ui, uint32_t screen, const char *title)
 {
     if (m->sheet != 0u) cart_ui_remove(ui, m->sheet);
-    m->list = m->contents = m->size = m->line = m->margin = m->justify = 0u;
+    m->list = m->contents = m->size = m->line = m->margin = m->justify = m->full = 0u;
     m->sheet = cart_ui_add(ui, CART_UI_BOTTOM_SHEET, screen);
     cart_ui_text(ui, m->sheet, CART_UI_PROP_TEXT, title);
     return m->sheet;
@@ -56,7 +64,7 @@ static cart_err_t finish_sheet(cart_reader_menu_t *m, cart_ui_t *ui, uint32_t be
     m->err = cart_ui_commit(ui, CART_REFRESH_AUTO);
     if (m->err != CART_OK) { /* the old sheet, if any, is still there */
         m->sheet = before;
-        m->list = m->contents = m->size = m->line = m->margin = m->justify = 0u;
+        m->list = m->contents = m->size = m->line = m->margin = m->justify = m->full = 0u;
     }
     return m->err;
 }
@@ -77,9 +85,9 @@ cart_err_t cart_reader_menu_show(cart_reader_menu_t *m, cart_ui_t *ui, const car
     m->size = pills(ui, sheet, "字号", "小\n中\n大\n特大", picked(m, SIZE));
     m->line = pills(ui, sheet, "行距", "紧凑\n标准\n宽松", picked(m, LINE));
     m->margin = pills(ui, sheet, "边距", "窄\n标准\n宽", picked(m, MARGIN));
-    m->justify = cart_ui_add(ui, CART_UI_SWITCH_ROW, sheet);
-    cart_ui_text(ui, m->justify, CART_UI_PROP_TEXT, "两端对齐");
-    cart_ui_set(ui, m->justify, CART_UI_PROP_VALUE, m->ragged ? 0u : 1u);
+    m->justify = toggle(ui, sheet, "两端对齐", !m->ragged);
+    bool full;
+    if (cart_ui_full_screen(ui, NULL, &full) == CART_OK) m->full = toggle(ui, sheet, "全屏", full);
     return finish_sheet(m, ui, before);
 }
 
@@ -107,7 +115,7 @@ void cart_reader_menu_hide(cart_reader_menu_t *m, cart_ui_t *ui)
     cart_ui_remove(ui, m->sheet);
     m->err = cart_ui_commit(ui, CART_REFRESH_AUTO);
     if (m->err != CART_OK) return;
-    m->sheet = m->list = m->contents = m->size = m->line = m->margin = m->justify = 0u;
+    m->sheet = m->list = m->contents = m->size = m->line = m->margin = m->justify = m->full = 0u;
 }
 
 /* One request at a time; the list only ever needs its latest range. */
@@ -203,6 +211,11 @@ static bool choose(cart_reader_menu_t *m, cart_ui_t *ui, cart_reader_ui_t *r, ui
             m->ragged = e->value == 0;
             restyle(m, r);
         }
+        return true;
+    }
+    if (e->node_id == m->full) {
+        bool on = e->value != 0; /* the page follows when the host says RESIZED */
+        if (e->kind == CART_UI_EV_TOGGLE_CHANGED) m->err = cart_ui_full_screen(ui, &on, &on);
         return true;
     }
     if (e->node_id == m->contents) {

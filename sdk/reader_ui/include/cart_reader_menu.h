@@ -3,7 +3,7 @@
 
 #include "cart_reader_ui.h"
 
-/* Settings and table of contents over a cart_reader_ui_t, one sheet at a time.
+/* Settings, full screen where the host has a status bar, and table of contents over a cart_reader_ui_t, one sheet at a time.
  * Lives in the app's state, zeroed at first. Give every event to
  * cart_reader_menu_event() before cart_reader_ui_event(). Needs 1.5 KiB in the
  * buffer of ui. Every function commits what it adds, along with anything the
@@ -13,7 +13,7 @@
 typedef struct {
     uint32_t          sheet;    /* 0 = hidden. The app may add rows of its own */
     uint32_t          contents; /* row that opens the table of contents */
-    uint32_t          size, line, margin, justify;
+    uint32_t          size, line, margin, justify, full;
     uint32_t          list;     /* 0 unless the contents are shown */
     uint32_t          row[CART_READER_MENU_ROWS];
     cart_reader_loc_t at[CART_READER_MENU_ROWS]; /* chapter UINT32_MAX: not loaded */

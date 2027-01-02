@@ -144,11 +144,11 @@ app launcher
 key 7
 app settings
 focus 音量
-see < 40% >
+see 40%
 key 7
-see < 50% >
+see 50%
 key volume-down
-see < 40% >
+see 40%
 key 5
 key 5
 focus 自动关屏

@@ -55,6 +55,7 @@ typedef struct {
     bool                   small;    /* services and memory of a reading device, without audio */
     bool                   disk;     /* the card can be lent, to a computer desk_computer() plays. For tests. */
     bool                   battery;  /* pretends to have one, see desk_battery(). A computer shows its own. */
+    bool                   status_bar; /* as on a device that has no other place for time and battery */
     bool                   player;   /* a pocket player: keys, a bitmap font, its memory, no books */
     cart_power_state_t     supply;   /* at the start, with battery */
     size_t                 max_alloc; /* larger requests fail, 0 = no limit */
@@ -72,6 +73,13 @@ typedef struct {
 } desk_sys_t;
 
 enum { DESK_SYS_HOST = 0, DESK_SYS_FONT = 1, DESK_SYS_READER = 2, DESK_SYS_AUDIO = 3, DESK_SYS_COUNT = 4 };
+
+/* What was chosen for some applications. Nothing outlives the process. */
+typedef struct {
+    char id[CART_APP_ID_MAX];
+    bool on;
+} desk_full_t;
+#define DESK_FULL 8u
 
 struct desk {
     desk_cfg_t           cfg;
@@ -96,6 +104,7 @@ struct desk {
     mod_power_t          power;
     cart_power_state_t   supply;      /* pretended */
     cart_power_state_t   supply_shown;
+    desk_full_t          full[DESK_FULL];
     cart_disk_state_t    disk_state;  /* what desk_computer() made of it */
     cart_worker_t        worker[2];   /* reader, audio */
     cart_native_runner_t runner;

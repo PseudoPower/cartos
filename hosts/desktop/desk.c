@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #if CARTOS_SANITIZED
@@ -227,6 +228,45 @@ static uint32_t tick_power(desk_t *d)
     return wait;
 }
 
+static bool load_full(void *ctx, const char *app_id, bool *out_on)
+{
+    const desk_t *d = (const desk_t *)ctx;
+    for (uint32_t i = 0u; i < DESK_FULL; ++i) {
+        if (strcmp(d->full[i].id, app_id) != 0) continue;
+        *out_on = d->full[i].on;
+        return true;
+    }
+    return false;
+}
+
+static void save_full(void *ctx, const char *app_id, bool on)
+{
+    desk_t *d = (desk_t *)ctx;
+    for (uint32_t i = 0u; i < DESK_FULL; ++i) {
+        if (d->full[i].id[0] != '\0' && strcmp(d->full[i].id, app_id) != 0) continue;
+        (void)snprintf(d->full[i].id, sizeof(d->full[i].id), "%s", app_id);
+        d->full[i].on = on;
+        return;
+    }
+}
+
+/* A script has its own clock, which starts at midnight. */
+static uint32_t tick_status(desk_t *d)
+{
+    if (!d->cfg.status_bar) return UINT32_MAX;
+    char name[96];
+    mod_audio_name(d->audio, name, sizeof(name));
+    cart_ui_lvgl_playing(d->ui, name);
+    uint64_t s = sys_now(&d->sys[DESK_SYS_HOST]) / 1000000u;
+    if (!d->cfg.now_us) {
+        struct tm t;
+        const time_t now = time(NULL);
+        if (localtime_r(&now, &t)) s = (uint64_t)(t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec);
+    }
+    cart_ui_lvgl_clock(d->ui, (int32_t)(s / 60u % 1440u));
+    return (uint32_t)(60u - s % 60u) * 1000u;
+}
+
 static cart_disk_state_t disk_state(void *ctx) { return ((desk_t *)ctx)->disk_state; }
 
 static cart_err_t disk_lend(void *ctx)
@@ -270,7 +310,8 @@ static bool create_modules(desk_t *d)
         .sys = sys_of(d, DESK_SYS_HOST), .panel = cart_soft_panel_interface(&d->panel, c->dpi, caps), .font = d->font,
         .fallback = c->player ? &cart_pixel_12 : NULL, .app_bytes = c->player ? ui_bytes(&cart_profile_player) : 0u,
         .listen = c->player ? c->listen : (cart_listen_t){0}, .first_soft_key = c->player ? '3' : 0u,
-        .icons = cart_source_icons(&d->source), .two_tone = c->fmt != CART_PIX_L8
+        .icons = cart_source_icons(&d->source), .two_tone = c->fmt != CART_PIX_L8,
+        .status_bar = c->status_bar, .full = {d, load_full, save_full}
     };
     err = cart_ui_lvgl_create(&ui, &d->ui);
     if (err != CART_OK) return complain("cannot start the interface", err);
@@ -568,7 +609,9 @@ uint32_t desk_step(desk_t *d)
         }
     }
     if (!d->cfg.threads && work_inline(d)) more = true;
+    const uint32_t status = tick_status(d);
     uint32_t wait = cart_ui_lvgl_tick(d->ui);
+    if (status < wait) wait = status;
     const uint32_t timer = mod_timer_tick(d->timer);
     if (timer < wait) wait = timer;
     const uint32_t power = d->cfg.battery && d->host ? tick_power(d) : UINT32_MAX;

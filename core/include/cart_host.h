@@ -393,6 +393,8 @@ cart_err_t cart_host_check_manifest(const cart_host_t *host,
 /* Signal to Host that the UI backend has pending visual changes to flush. */
 void     cart_host_mark_ui_dirty(cart_host_t *host);
 uint32_t cart_host_app_gen(const cart_host_t *host);
+/* ID of the same application, NULL if idle. Main thread; valid until the next pump. */
+const char *cart_host_app_id(const cart_host_t *host);
 
 /* Optional POSIX dynamic module entry symbol ("cartos_module_init"). */
 typedef cart_err_t (*cart_module_init_fn)(cart_host_t *host);

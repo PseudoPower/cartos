@@ -1,0 +1,54 @@
+# A bar above every application: time, what plays and the battery.
+app launcher
+see 00:00
+see 85%
+tap 音乐
+tap 播放
+wait 500
+key home
+app launcher
+see music
+# A book has the whole screen, its menu brings the bar along.
+tap 阅读
+see 85%
+tap book
+wait 200
+miss 85%
+mark
+tap 340 600
+see 85%
+see 字号
+# The page is laid out again for less room, under the menu and at the same text.
+tap 全屏
+key back
+see 85%
+changed
+key next
+key prev
+tap 340 600
+tap 全屏
+key back
+miss 85%
+same
+# The list always has it, and the choice holds for the next book.
+tap 340 600
+tap 全屏
+tap 退出阅读
+see 85%
+see 当前
+key home
+wait 61000
+see 00:01
+tap 阅读
+tap book
+see 85%
+# The alert comes over a full screen too.
+tap 340 600
+tap 全屏
+key back
+miss 85%
+battery 9
+see 电量低
+wait 3000
+miss 电量低
+miss 9%

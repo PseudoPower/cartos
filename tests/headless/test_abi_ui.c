@@ -179,6 +179,15 @@ static void test_metrics(void)
            cart_ui_prop_allowed(CART_UI_STEP_ROW, CART_UI_PROP_DETAIL) &&
            !cart_ui_prop_allowed(CART_UI_STEP_ROW, CART_UI_PROP_VALUE) &&
            !cart_ui_prop_allowed(CART_UI_VISUAL, CART_UI_PROP_TEXT));
+
+    assert(cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_FULL_SCREEN, CART_UI_FULL_LATER) &&
+           !cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_FULL_SCREEN, 3u) &&
+           !cart_ui_prop_allowed(CART_UI_COLUMN, CART_UI_PROP_FULL_SCREEN));
+    static const uint8_t yes[] = {1, 0, 0, 0, 0}, two[] = {2, 0, 0, 0};
+    bool on = false;
+    assert(cart_ui_full_decode(yes, 4u, &on) && on);
+    assert(!cart_ui_full_decode(yes, 3u, &on) && !cart_ui_full_decode(yes, 5u, &on) &&
+           !cart_ui_full_decode(two, 4u, &on));
 }
 
 static bool range_ok(const uint8_t *buf, size_t len)
@@ -217,6 +226,9 @@ static void test_events(void)
     const cart_ui_event_t up = {.kind = CART_UI_EV_STEP, .node_id = 5u, .value = 1};
     ev = cart_ui_event_encode(&up, 3u, 4u);
     assert(cart_ui_event_decode(&ev, 3u, &out) && out.kind == CART_UI_EV_STEP && out.value == 1);
+    const cart_ui_event_t room = {.kind = CART_UI_EV_RESIZED, .node_id = 1u};
+    ev = cart_ui_event_encode(&room, 3u, 4u);
+    assert(ev.coalesce_key == 1u && cart_ui_event_decode(&ev, 3u, &out) && out.kind == CART_UI_EV_RESIZED);
     const cart_ui_event_t nowhere = {.kind = CART_UI_EV_STEP, .node_id = 5u, .value = 0};
     ev = cart_ui_event_encode(&nowhere, 3u, 4u);
     assert(!cart_ui_event_decode(&ev, 3u, &out));

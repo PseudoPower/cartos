@@ -890,6 +890,11 @@ uint32_t cart_host_app_gen(const cart_host_t *host)
     return gen;
 }
 
+const char *cart_host_app_id(const cart_host_t *host)
+{
+    return cart_host_app_gen(host) != 0u ? host->active.app_id : NULL;
+}
+
 static cart_err_t request_switch_internal(cart_host_t *host,
                                           const char *app_id,
                                           const uint8_t *args,

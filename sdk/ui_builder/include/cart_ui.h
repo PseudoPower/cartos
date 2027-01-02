@@ -35,6 +35,10 @@ cart_err_t cart_ui_metrics(const cart_ui_t *ui, cart_ui_metrics_t *out);
 cart_err_t cart_ui_size(const cart_ui_t *ui, uint32_t node,
                         uint16_t *out_width, uint16_t *out_height);
 
+/* Whether the screen is full now. choose: the person's wish, kept by the host for
+ * this application; NULL only asks. CART_ERR_INVALID without CART_UI_CAP_STATUS_BAR. */
+cart_err_t cart_ui_full_screen(const cart_ui_t *ui, const bool *choose, bool *out_on);
+
 /* Leave CART_UI_SURFACE_HEAD_SIZE bytes before the first row in buf.
  * Drop the returned handle after committing it to the tree. */
 cart_err_t cart_ui_surface(const cart_ui_t *ui, uint8_t *buf, size_t cap, uint16_t width,

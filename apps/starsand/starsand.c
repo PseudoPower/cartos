@@ -159,6 +159,9 @@ static bool layout(state_t *s)
     cart_ui_metrics_t m;
     if (cart_ui_metrics(ui, &m) != CART_OK) return false;
     const uint32_t root = cart_ui_add(ui, CART_UI_SCREEN, 0u);
+    if ((m.caps & (uint32_t)CART_UI_CAP_STATUS_BAR) != 0u) {
+        cart_ui_set(ui, root, CART_UI_PROP_FULL_SCREEN, CART_UI_FULL_FIRST);
+    }
     s->compact = m.height < 360u || m.width < 360u;
     if (!s->compact && m.height >= 560u) {
         const uint32_t top = label(ui, root, CART_UI_TOP_BAR, "星砂");

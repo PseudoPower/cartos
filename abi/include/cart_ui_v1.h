@@ -21,6 +21,9 @@
  *   width:u16 height:u16 (both non-zero)                                  4 B
  *   Laid-out logical pixel size of a committed node.
  *
+ * FULL_SCREEN: request empty to ask, or on:u32 for what the person chose, response
+ *   on:u32, whether the screen is full now                                4 B
+ *
  * Exactly one Screen may exist. It is the only node with parent 0. To replace
  * it, REMOVE the old one and CREATE the new one in a single batch.
  *
@@ -38,20 +41,29 @@
  * KeyBar: up to five RowBtn along the lower edge, which a device may have keys
  * for right below. Without TEXT a place stays empty. With KEY a button stands for
  * that key: for the focus or the list if it is theirs, else for the application.
- * StepRow: a RowBtn for a value that goes up and down. Left and right are STEP.
+ * StepRow: a value, DETAIL, between a button for less and one for more. These and
+ * the keys LEFT and RIGHT are STEP, the key SELECT is CLICK.
  * Visual: a moving picture of the sound now playing, drawn by the host. VALUE is
  * 0 for a spectrum, 1 for the wave. Blank without CART_UI_CAP_VISUAL.
  * ListView with STYLE 1, set while it has no children: its RowBtn are tiles, an
  * ICON with TEXT below. How many stand beside each other is the host's choice.
  * LEFT and RIGHT go from tile to tile, UP and DOWN from line to line. ICON names
- * an application; the first letter of TEXT stands in for one without. */
+ * an application; the first letter of TEXT stands in for one without.
+ *
+ * With CART_UI_CAP_STATUS_BAR the host keeps a bar of its own above every Screen,
+ * and only then may FULL_SCREEN be used. The host remembers what the person chose
+ * for each application; the property says what holds without a choice. GET_METRICS
+ * and GET_SIZE of the Screen tell the room that is left. When it changes, the host
+ * lays its own widgets out again and sends RESIZED: whoever draws into a Canvas or
+ * an Image asks for the size and draws again. While a sheet is open the bar may
+ * cover the upper edge of a full screen; nothing changes its size for that. */
 #include "cart_abi_wire.h"
 
 #define CART_UI_SERVICE "ui.tree"
 #define CART_UI_VERSION 1u
 
 enum { CART_UI_OP_APPLY_BATCH = 1, CART_UI_OP_GET_METRICS = 2, CART_UI_OP_GET_SIZE = 3,
-       CART_UI_OP_SURFACE = 4 };
+       CART_UI_OP_SURFACE = 4, CART_UI_OP_FULL_SCREEN = 5 };
 
 /* SURFACE: an 8-byte header, then height raw rows including padding. Returns
  * one application-owned handle (u32). Pixels are copied before returning. */
@@ -126,8 +138,15 @@ typedef enum {
     CART_UI_PROP_ALIGN      = 15, /* 0 start, 1 center, 2 end */
     CART_UI_PROP_STYLE      = 16, /* text: 0 body, 1 title, 2 caption; list: 0 rows, 1 tiles */
     CART_UI_PROP_KEY        = 17, /* button in a key bar: CART_KEY_*, 0 = an ordinary CLICK */
-    CART_UI_PROP_ICON       = 18  /* ID of the application whose icon a tile shows */
+    CART_UI_PROP_ICON       = 18, /* ID of the application whose icon a tile shows */
+    CART_UI_PROP_FULL_SCREEN = 19 /* Screen: cart_ui_full_t, default CART_UI_FULL_NEVER */
 } cart_ui_prop_t;
+
+typedef enum {
+    CART_UI_FULL_NEVER = 0, /* the bar stays, whatever was chosen */
+    CART_UI_FULL_FIRST = 1, /* full until the person chooses otherwise */
+    CART_UI_FULL_LATER = 2  /* not before the person chooses it */
+} cart_ui_full_t;
 
 /* One decoded record. Unused fields are zero. */
 typedef struct {
@@ -162,6 +181,7 @@ static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
     case CART_UI_PROP_VISIBLE:
     case CART_UI_PROP_ENABLED:    return value <= 1u;
     case CART_UI_PROP_ALIGN:
+    case CART_UI_PROP_FULL_SCREEN:
     case CART_UI_PROP_STYLE:      return value <= 2u;
     case CART_UI_PROP_KEY:        return value <= CART_KEY_RIGHT;
     default:                      return false;
@@ -198,6 +218,7 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     case CART_UI_PROP_ALIGN:
         return cart_ui_is_container(kind) || kind == CART_UI_TEXT;
     case CART_UI_PROP_STYLE:      return kind == CART_UI_TEXT || kind == CART_UI_LIST_VIEW;
+    case CART_UI_PROP_FULL_SCREEN: return kind == CART_UI_SCREEN;
     case CART_UI_PROP_ITEM_INDEX:
     case CART_UI_PROP_VISIBLE:
     case CART_UI_PROP_ENABLED:
@@ -372,15 +393,16 @@ static inline cart_err_t cart_ui_batch_check(const uint8_t *buf, size_t len)
 #define CART_UI_METRICS_SIZE   12u
 #define CART_UI_SIZE_REQ_SIZE  4u
 #define CART_UI_SIZE_RESP_SIZE 4u
+#define CART_UI_FULL_SIZE      4u
 
 enum { /* neither GRAY nor COLOR: monochrome */
     CART_UI_CAP_GRAY = 1u << 0, CART_UI_CAP_COLOR = 1u << 1, CART_UI_CAP_TOUCH = 1u << 2,
     CART_UI_CAP_KEYS = 1u << 3, CART_UI_CAP_FRONTLIGHT = 1u << 4, CART_UI_CAP_HAPTIC = 1u << 5,
-    CART_UI_CAP_VISUAL = 1u << 6
+    CART_UI_CAP_VISUAL = 1u << 6, CART_UI_CAP_STATUS_BAR = 1u << 7
 };
 
 typedef struct {
-    uint16_t width;  /* logical pixels */
+    uint16_t width;  /* logical pixels, without the bar of the host */
     uint16_t height;
     uint16_t dpi;
     uint32_t caps;
@@ -444,6 +466,15 @@ static inline bool cart_ui_size_decode(const uint8_t *buf, size_t len,
     return cart_rd_done(&r) && *out_width != 0u && *out_height != 0u;
 }
 
+/* The request with a choice, and every response. */
+static inline bool cart_ui_full_decode(const uint8_t *buf, size_t len, bool *out_on)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    const uint32_t on = cart_rd_u32(&r);
+    *out_on = on == 1u;
+    return cart_rd_done(&r) && on <= 1u;
+}
+
 /* ---- Events ----------------------------------------------------------- */
 
 /* CART_EV_UI: arg0 = node_id, arg1 = value, payload = kind:u16 reserved:u16,
@@ -456,7 +487,8 @@ typedef enum {
     CART_UI_EV_SWIPE_PAGE = 5,         /* value = -1 back, 1 forward */
     CART_UI_EV_SHEET_DISMISSED = 6,
     CART_UI_EV_LIST_REQUEST_RANGE = 7, /* only the latest range per list is kept */
-    CART_UI_EV_STEP = 8                /* value = -1 down, 1 up */
+    CART_UI_EV_STEP = 8,               /* value = -1 down, 1 up */
+    CART_UI_EV_RESIZED = 9             /* the Screen; only the latest is kept */
 } cart_ui_event_kind_t;
 
 typedef struct {
@@ -477,19 +509,20 @@ static inline bool cart_ui_event_value_ok(uint32_t kind, int32_t value)
     case CART_UI_EV_CLICK:
     case CART_UI_EV_LONG_PRESS:
     case CART_UI_EV_SHEET_DISMISSED:
+    case CART_UI_EV_RESIZED:
     case CART_UI_EV_LIST_REQUEST_RANGE: return value == 0;
     default: return false;
     }
 }
 
-/* Backend side. Clicks never coalesce; range requests do, per list. */
+/* Backend side. Clicks never coalesce; range requests do, per list, and sizes. */
 static inline cart_event_t cart_ui_event_encode(const cart_ui_event_t *e, uint16_t svc_id,
                                                 uint32_t app_gen)
 {
     const bool range = e->kind == CART_UI_EV_LIST_REQUEST_RANGE;
     cart_event_t ev = {
         .type = CART_EV_UI, .source_svc_id = svc_id, .target_app_gen = app_gen,
-        .coalesce_key = range ? e->node_id : 0u, .arg0 = e->node_id, .arg1 = e->value
+        .coalesce_key = range || e->kind == CART_UI_EV_RESIZED ? e->node_id : 0u, .arg0 = e->node_id, .arg1 = e->value
     };
     cart_wr_t w = cart_wr_init(ev.payload, sizeof(ev.payload));
     cart_wr_u16(&w, (uint16_t)e->kind);

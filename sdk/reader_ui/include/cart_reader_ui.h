@@ -8,6 +8,9 @@
  * lets go of the page it replaced. While the reader looks at a page the next one
  * is prepared. cart_reader_menu.h adds settings and the table of contents.
  *
+ * When the host changes the room for the canvas, the page is laid out again and
+ * starts with the same text.
+ *
  * Lives in the app's state. Pass every event to cart_reader_ui_event first.
  * At most one page is asked for at a time; swipes made meanwhile are carried out in
  * turn, and a later go_to or style replaces an earlier one still waiting. */
@@ -54,7 +57,7 @@ cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, const cart_ui_t *ui, uint32_
                                uint16_t reader_svc_id, const cart_reader_source_t *source,
                                const cart_reader_loc_t *start);
 
-/* True if the event was for this view (NULL resumes return false). Check status
+/* True if the event was for this view alone (NULL resumes return false). Check status
  * and err afterwards. */
 bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev);
 

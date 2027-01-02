@@ -11,7 +11,10 @@
  * what LVGL really takes.
  *
  * With CART_UI_CAP_KEYS in the panel's capabilities one control has the focus,
- * shown in reverse, and keys move and press it. */
+ * shown in reverse, and keys move and press it.
+ *
+ * With CART_UI_CAP_TOUCH nothing that can be pressed is less than 9 mm high, by the
+ * dpi of the panel, except on a compact screen. What is pressed is in reverse. */
 #include "cart_font.h"
 #include "cart_icon.h"
 #include "cart_panel.h"
@@ -26,6 +29,13 @@
 
 typedef struct cart_ui_lvgl cart_ui_lvgl_t;
 
+/* What the person chose for an application, see CART_UI_PROP_FULL_SCREEN. */
+typedef struct {
+    void *ctx;
+    bool (*load)(void *ctx, const char *app_id, bool *out_on); /* false = nothing was kept. NULL: never */
+    void (*save)(void *ctx, const char *app_id, bool on);      /* NULL: forgotten when the application ends */
+} cart_ui_lvgl_full_t;
+
 typedef struct {
     cart_sys_hal_t sys;   /* memory and clock */
     cart_panel_t   panel;
@@ -36,6 +46,9 @@ typedef struct {
     cart_icons_t   icons;      /* of applications, for tiles; find = NULL: none */
     uint8_t        first_soft_key; /* printed on the key below the first button of a key bar, 0 = no such keys */
     bool           two_tone;   /* paper: no shades except in pictures and canvases of the application */
+    bool           status_bar; /* a bar of its own above every application: time, what plays, battery. Else
+                                  the battery alone, in a title at the upper edge */
+    cart_ui_lvgl_full_t full;  /* with status_bar */
 } cart_ui_lvgl_cfg_t;
 
 cart_err_t     cart_ui_lvgl_create(const cart_ui_lvgl_cfg_t *cfg, cart_ui_lvgl_t **out);
@@ -73,7 +86,13 @@ void cart_ui_lvgl_redraw(cart_ui_lvgl_t *ui, cart_refresh_hint_t hint);
 /* Shows for a moment, along the upper edge, what a key of the host has set. */
 void cart_ui_lvgl_level(cart_ui_lvgl_t *ui, const char *name, uint32_t percent);
 
-/* The battery at the right end of the title bar, when one is at the upper edge,
+/* In the status bar; without one these two do nothing. Call them as often as you
+ * like, it is drawn when it changes. minute of the day, -1 = the time is not known.
+ * name NULL or "": nothing plays. */
+void cart_ui_lvgl_clock(cart_ui_lvgl_t *ui, int32_t minute);
+void cart_ui_lvgl_playing(cart_ui_lvgl_t *ui, const char *name);
+
+/* The battery in the status bar, or at the right end of a title at the upper edge,
  * with a word before it, which may be NULL. Over 100: there is none. */
 void cart_ui_lvgl_battery(cart_ui_lvgl_t *ui, uint32_t percent, const char *note);
 

@@ -44,7 +44,6 @@ static cart_err_t ask(const state_t *s, uint16_t op, uint32_t id, int32_t way, u
 static void show(state_t *s, uint32_t row, uint32_t value)
 {
     cart_text_t t = cart_text(s->line, sizeof(s->line));
-    cart_text_add(&t, "< ");
     if (row < 2u) {
         cart_text_u32(&t, value);
         cart_text_add(&t, "%");
@@ -54,7 +53,6 @@ static void show(state_t *s, uint32_t row, uint32_t value)
         cart_text_u32(&t, value % 60u == 0u ? value / 60u : value);
         cart_text_add(&t, value % 60u == 0u ? " 分钟" : " 秒");
     }
-    cart_text_add(&t, " >");
     cart_ui_text(&s->ui, s->row[row], CART_UI_PROP_DETAIL, s->line);
 }
 
@@ -91,7 +89,7 @@ static cart_err_t start(state_t *s)
     }
     const uint32_t bar = cart_ui_add(ui, CART_UI_KEY_BAR, screen);
     add_key(ui, bar, "返回", CART_KEY_BACK);
-    if ((m.caps & (uint32_t)CART_UI_CAP_KEYS) != 0u) { /* a finger taps the lines themselves */
+    if ((m.caps & (uint32_t)CART_UI_CAP_KEYS) != 0u) { /* a finger has buttons beside each value */
         add_key(ui, bar, "上一项", CART_KEY_UP);
         add_key(ui, bar, "下一项", CART_KEY_DOWN);
         add_key(ui, bar, "减小", CART_KEY_LEFT);

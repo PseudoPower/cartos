@@ -109,7 +109,7 @@ static cart_err_t start(state_t *s)
     if (err != CART_OK) return err;
     const bool compact = m.height <= CART_UI_COMPACT_HEIGHT;
     s->screen = cart_ui_add(ui, CART_UI_SCREEN, 0u);
-    if (compact) cart_ui_text(ui, cart_ui_add(ui, CART_UI_TOP_BAR, s->screen), CART_UI_PROP_TEXT, "CartOS");
+    if (compact) (void)cart_ui_add(ui, CART_UI_TOP_BAR, s->screen); /* the battery stands there */
     s->list = cart_ui_add(ui, CART_UI_LIST_VIEW, s->screen);
     cart_ui_set(ui, s->list, CART_UI_PROP_STYLE, 1u);
     cart_ui_set(ui, s->list, CART_UI_PROP_ITEM_COUNT, count);

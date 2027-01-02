@@ -459,6 +459,11 @@ static void test_small_budget(void)
     assert(cart_audio_play_decode(resp, len, &uri, &n) && n == 8u && memcmp(uri, "five.wav", 8u) == 0);
     len = 8u;
     assert(drv_call(CART_AUDIO_OP_GET_URI, NULL, 0u, resp, &len) == CART_ERR_OVERFLOW);
+    char title[8];
+    mod_audio_name(mod, title, sizeof(title));
+    assert(strcmp(title, "five") == 0);
+    mod_audio_name(mod, title, 3u);
+    assert(strcmp(title, "fi") == 0);
     finish();
 
     cart_sys_hal_t sys = {0};

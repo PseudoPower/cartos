@@ -184,10 +184,12 @@ bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev)
         return true;
     }
     cart_ui_event_t e;
-    if (r->status == CART_READER_UI_CLOSED || !cart_ui_event_decode(ev, r->ui_svc_id, &e) ||
-        e.node_id != r->canvas || e.kind != CART_UI_EV_SWIPE_PAGE) {
+    if (r->status == CART_READER_UI_CLOSED || !cart_ui_event_decode(ev, r->ui_svc_id, &e)) return false;
+    if (e.kind == CART_UI_EV_RESIZED) {
+        (void)cart_reader_ui_relayout(r); /* or the old page stays */
         return false;
     }
+    if (e.node_id != r->canvas || e.kind != CART_UI_EV_SWIPE_PAGE) return false;
     if (r->status == CART_READER_UI_READY) {
         const int next = (int)r->turns + e.value;
         if (next >= -MAX_TURNS && next <= MAX_TURNS) {
