@@ -42,6 +42,10 @@ static void save_place(void *ctx, const mod_audio_place_t *p, bool new_uri)
     ++saves;
 }
 
+static bool     output_has_volume;
+static uint32_t factor;
+static void set_factor(void *ctx, uint32_t f) { (void)ctx; factor = f; }
+
 static uint64_t virtual_now(void *ctx) { (void)ctx; return env.now_us; }
 static void *alloc(void *ctx, size_t n) { (void)ctx; return failing ? NULL : hl_alloc(&env, n); }
 static void dealloc(void *ctx, void *p) { (void)ctx; hl_free(&env, p); }
@@ -60,8 +64,10 @@ static void boot(uint64_t (*clock)(void *), void *clock_ctx, cart_notify_t notif
     pcm.tape = tape;
     pcm.tape_cap = sizeof(tape) / sizeof(tape[0]);
     assert(cart_posix_files_init(&files, dir) == CART_OK);
+    cart_pcm_api_t out = cart_sim_pcm_interface(&pcm);
+    if (output_has_volume) out.volume = set_factor;
     const mod_audio_cfg_t cfg = {
-        .sys = &sys, .files = cart_posix_files_interface(&files), .pcm = cart_sim_pcm_interface(&pcm),
+        .sys = &sys, .files = cart_posix_files_interface(&files), .pcm = out,
         .dirs = cart_posix_dirs_interface(&files),
         .keep = {.load = keeping ? load_place : NULL, .save = keeping ? save_place : NULL},
         .notify = notify, .volume = 100u,
@@ -279,6 +285,21 @@ static void test_controls(void)
     assert(op(CART_AUDIO_OP_STOP, NULL, 0u) == CART_OK);
     assert(play("five.wav", &track) == CART_OK); /* left playing: destroy cleans up */
     pass(100u, true);
+    finish();
+}
+
+static void test_volume_of_the_output(void)
+{
+    output_has_volume = true;
+    boot_virtual();
+    uint32_t track = 0u;
+    assert(play("five.wav", &track) == CART_OK);
+    pass(500u, true);
+    const uint8_t half[4] = {50u, 0u, 0u, 0u};
+    assert(factor == 256u && op(CART_AUDIO_OP_SET_VOLUME, half, 4u) == CART_OK && factor == 64u);
+    pass(500u, true);
+    expect_tape(0u, 0u, (uint32_t)pcm.tape_len); /* as in the file */
+    output_has_volume = false;
     finish();
 }
 
@@ -664,6 +685,7 @@ int main(void)
 
     test_a_track();
     test_controls();
+    test_volume_of_the_output();
     test_formats_and_errors();
     test_mp3();
     test_broken_mp3();

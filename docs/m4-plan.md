@@ -263,13 +263,14 @@ hosts/cardputer_adv/        # 独立 ESP-IDF 工程，板级引脚和驱动只�
 
 ### 4.6 电子书出声与听书
 
-**470 的硬件**（取自 `eink-firmware` 的板级配置和 `docs/ble_chip-audio-protocol.md`）：喇叭由 NS4150 功放驱动，声音经外接的蓝牙音频芯片输出。主控用 UART 发 AT 命令控制该芯片，用 I2S 送 PCM，I2S 的时钟由芯片提供，旧驱动用 16 kHz。功放与芯片电源各由扩展 IO 的一个引脚控制。旧驱动已在 `59f48c2` 删除，硬件测试表中喇叭一项仍是“未实测”。
+**470 的硬件**（取自 `eink-firmware` 的板级配置和 `docs/ble_chip-audio-protocol.md`）：喇叭由 NS4150 功放驱动，声音经外接的蓝牙音频芯片输出。主控用 UART 发 AT 命令控制该芯片，用 I2S 送 PCM，I2S 的时钟由芯片提供，旧驱动用 16 kHz。功放与芯片电源各由扩展 IO 的一个引脚控制。旧驱动已在 `59f48c2` 删除。
 
-**做法**：
+**做法（已实现）**：
 
-1. 驱动放进 `eink_bsp` 的新契约 `bsp_audio.h`，由 `bsp_profile` 报告这块板子有没有喇叭。从 `59f48c2` 之前的历史取回需要的部分，只保留上电、切到本地喇叭、写 PCM 和断电，不恢复蓝牙耳机、通话和录音。
-2. `ports/esp32_eink/` 把它接成 `cart_pcm_api_t`。旧驱动按 16 kHz 配置，这时 44.1 / 48 kHz 的音乐要在端口层转换，听书足够，听音乐会损失高频。芯片协议另有 `AT+SAMPLE` 命令，列出 44.1 与 48 kHz，但没有用过，先在真机上试，可用就不转换。`mod_audio` 与应用都不改。
-3. 停止播放后延时关闭功放和芯片。播放期间不进入待机。
+1. `eink_bsp` 的 `bsp_audio.h` 只管 I2S 与功放开关，由 `BSP_CAP_SPEAKER` 报告这块板子有没有喇叭。芯片经串口切到本地喇叭模式，串口与面板校准值共用，所以放在 `runtimes/cartos` 的板级启动里。没有恢复蓝牙耳机、通话和录音。
+2. `ports/esp32_eink/cart_speaker.c` 把它接成 `cart_pcm_api_t`。真机上的芯片固件是 V1.03，对 `AT+SAMPLE` 回答 `AT ERROR`，时钟固定 16 kHz，所以在端口层混成单声道并转换到 16 kHz，7 kHz 以上的声音会丢失。
+3. 电子纸刷新时占用处理器，解码速度约减半，原来的 300 ms 队列会断。470 改为预存 1 秒，音量由 `cart_pcm_api_t` 的可选函数 `volume` 在输出端调节，预存的声音也立即生效。
+4. 停止或暂停 3 秒后、以及休眠之前关闭功放。芯片与 4G 共用电源，与现网固件一样保持供电。播放期间不休眠、不降频。
 
 `apps/music` 不需要改动。桌面模拟器已用同一份 `music.cart` 在 680 × 1212 触摸屏和 240 × 135 按键屏上运行。
 
@@ -288,7 +289,7 @@ hosts/cardputer_adv/        # 独立 ESP-IDF 工程，板级引脚和驱动只�
 | **S2 ESP32 端口层（已完成，真机画面未测）** | `cartos` | 先实现共用的 `ports/esp32/`，再实现 `ports/esp32_eink/` 与最小验证入口 `hosts/esp32_ref/`；`cart_sim_pcm` 移到平台无关目录；`ui_lvgl` 增加整屏重绘接口；扩展 `tools/check_boundaries.sh` 守卫 `ports/esp32*/` 零产品/板型宏，且 `ports/esp32/` 不引用 `eink_bsp` | `check_boundaries.sh`、`build-core`、`build-headless`、`build-desktop` 不退化；像素转换与文件重开逻辑有主机单元测试；在 ESP-IDF 6.1 下为 `esp32s31`、`esp32s3` 独立编过 `hosts/esp32_ref/`。**有真机时先在 470 上刷一张测试图**，尽早验证 `submit()`（G1） |
 | **S3 同仓双入口装配（代码完成，真机行为在 S4 验收）** | `eink-firmware` | Pin 固定提交引入 `cartos`（及 `cartvm`）；新增 `CONFIG_EINK_RUNTIME_CARTOS` 与 `470-cartos`/`397-cartos` 配置；隔离旧 `ui/`、`boards/`、`--wrap=lv_malloc_core` 与 LVGL I1 补丁，接入 `ports/esp32`、`ports/esp32_eink`、内嵌字体子集与 Flash XIP `launcher.cart`；实现按键切回另一启动槽；桌面首帧画出后才确认新固件有效 | `LEGACY` 既有 4 目标构建零退化；`470-cartos`（`esp32s31`）与 `397-cartos`（`esp32s3`）洁净构建通过，`check_dependencies.py` 通过；镜像小于 5 MiB 应用槽并记录余量 |
 | **S4 真机 M4 与 VM 测速** | `eink-firmware`、`cartos` | 在 `470` 与 `397` 实机执行 **T17**（分阶段 SRAM/PSRAM 水位、零拷贝像素地址、最多两页）、**T24**（100 次切换、低内存降级、原生恢复屏）与 **T26**（待机，见 §5.2），实测 `cartvm` 指令吞吐与单拍耗时 | 实机通过 T17/T24/T26，原生与 `.cart` 两种形态各跑一遍；397 上新固件故意崩溃时自动回滚，按键能切回 `LEGACY`；470 为单槽，改为验证能用整机备份恢复；100 次切换后 SRAM/PSRAM 净增与最大连续块无劣化；实测并回填 `cartvm` 吞吐与单拍耗时到文档 |
-| **S4b 470 出声** | `eink-firmware`、`cartos` | `eink_bsp` 增加 `bsp_audio.h` 并恢复蓝牙音频芯片的本地喇叭通路；`ports/esp32_eink/` 接成 `cart_pcm_api_t`，含采样率转换（§4.6） | 先用独立测试固件放正弦波，确认喇叭通路；再从 SD 卡连续播放 MP3 30 分钟不断流，期间翻页和切换应用正常；停止后功放断电，待机功耗不高于 S4 的实测值 |
+| **S4b 470 出声（已完成，30 分钟连续播放与待机功耗未测）** | `eink-firmware`、`cartos` | `eink_bsp` 增加 `bsp_audio.h` 并恢复蓝牙音频芯片的本地喇叭通路；`ports/esp32_eink/` 接成 `cart_pcm_api_t`，含采样率转换（§4.6） | 先用独立测试固件放正弦波，确认喇叭通路；再从 SD 卡连续播放 MP3 30 分钟不断流，期间翻页和切换应用正常；停止后功放断电，待机功耗不高于 S4 的实测值 |
 | **S5 过渡 `mod_weread` 与网络唤醒** | `cartos`、`eink-firmware` | 定义 `abi/include/cart_weread_v1.h` 与 `modules/mod_weread`，实现内容源接入（§4.4）；在 `eink-firmware` 的 `infra/network` 实现按请求交互标志自动持 `PowerNeedHold(ForegroundNetwork)` 唤醒 `WifiRadio`（零 URL 特判）与待机 socket 取消 | `cartos` 桌面无头回归 + `470-cartos` 编译通过；`mod_weread` 严格受 `authorize_svc` 限制仅对 `weread` 可见，其他应用打开 `weread:` URI 被拒；`libweread` 的分配全部入账；长轮询期间翻页和取消不受影响 |
 | **S5b 系统设置** | `cartos`、`eink-firmware` | 产品私有 `device.v1`（Wi-Fi 扫描与连接、时间、前光、电量、固件更新、切回旧固件）与 `apps/settings`，只授权给 `settings` | 桌面用替身回归；清空 NVS 的设备只用 `CARTOS` 固件完成配网、对时和一次 OTA |
 | **S6 `weread.cart` 应用与双端回归** | `cartos` | 实现 `apps/weread/`（扫码、书架分页、目录、阅读排版、离线缓存、进度同步与冲突弹窗），接入 `sdk/ui_builder` 与 `sdk/reader_ui` | 桌面无头录制回放通过（使用模拟服务器，不含真实账号数据）；同一份 `weread.cart` 放入 `470`/`397` SD 卡实机运行全部核心路径 |

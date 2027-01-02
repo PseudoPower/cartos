@@ -234,7 +234,7 @@ static cart_err_t fill(mod_audio_t *m, decoder_buf_t *buf, int32_t volume)
             const cart_err_t err = decoder_read(&m->dec, buf, &m->pending, &m->at_end);
             if (err != CART_OK) return err;
             if (m->pending == 0u) return CART_OK;
-            for (size_t i = 0u; i < m->pending * m->dec.channels; ++i) {
+            for (size_t i = 0u; volume != 256 && i < m->pending * m->dec.channels; ++i) {
                 buf->out[i] = (int16_t)(buf->out[i] * volume / 256);
             }
         }
@@ -308,7 +308,11 @@ static uint32_t play(mod_audio_t *m)
     }
     if (pause) return CART_WORK_IDLE;
 
-    const int32_t volume = (int32_t)want.volume * want.volume * 256 / 10000; /* closer to the ear */
+    int32_t volume = (int32_t)want.volume * want.volume * 256 / 10000; /* closer to the ear */
+    if (m->pcm.volume) {
+        m->pcm.volume(m->pcm.ctx, (uint32_t)volume);
+        volume = 256;
+    }
     const cart_err_t err = fill(m, buf, volume);
     const size_t queued = m->pcm.queued(m->pcm.ctx);
     const bool ended = m->at_end && m->pending == 0u && queued == 0u;

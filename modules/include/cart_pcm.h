@@ -16,6 +16,8 @@ typedef struct {
     size_t     (*queued)(void *ctx); /* frames written and not heard yet */
     void       (*pause)(void *ctx, bool on); /* keeps what is queued */
     void       (*clear)(void *ctx);  /* drops what is queued */
+    /* Optional, 256 = as written: also for what is queued. Worth having where a lot is. */
+    void       (*volume)(void *ctx, uint32_t factor);
 } cart_pcm_api_t;
 
 #endif /* CARTOS_PCM_H */
