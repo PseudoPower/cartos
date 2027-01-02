@@ -18,6 +18,7 @@
  *   same | changed
  *   count                     from here on, for the next one
  *   drawn N                   so many pictures
+ *   buzzes N MS               the motor ran so often since the last time, at last for MS; "buzzes 0"
  *   see TEXT | miss TEXT      a label with this text is or is not visible
  *   app ID                    is in front
  *   audio idle|loading|playing|paused|ended|error

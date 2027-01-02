@@ -169,6 +169,16 @@ static bool memory(run_t *x, const char *arg)
     return kib <= limit || fail(x, "too much memory", "");
 }
 
+/* So often since the last time, and for so many milliseconds: "buzzes 2 50". */
+static bool buzzes(run_t *x, const char *arg)
+{
+    char have[24];
+    const uint32_t n = x->d->buzzes;
+    (void)snprintf(have, sizeof(have), n != 0u ? "%u %u" : "%u", (unsigned)n, (unsigned)x->d->buzz_ms);
+    x->d->buzzes = 0u;
+    return strcmp(have, arg) == 0 || fail(x, "the motor ran: ", have);
+}
+
 static bool audio(run_t *x, const char *arg)
 {
     static const char *const names[] = {"idle", "loading", "playing", "paused", "ended", "error"};
@@ -237,6 +247,7 @@ static bool command(run_t *x, const char *cmd, const char *arg)
     if (strcmp(cmd, "swipe") == 0) return swipe(x, arg);
     if (strcmp(cmd, "key") == 0) return key(x, arg);
     if (strcmp(cmd, "press") == 0) return press_key(x, arg);
+    if (strcmp(cmd, "buzzes") == 0) return buzzes(x, arg);
     if (strcmp(cmd, "audio") == 0) return audio(x, arg);
     if (strcmp(cmd, "battery") == 0) return battery(x, arg);
     if (strcmp(cmd, "computer") == 0) return computer(x, arg);

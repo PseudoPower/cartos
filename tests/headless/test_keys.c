@@ -16,7 +16,7 @@ static const char *front;
 static bool       cancels;
 static uint8_t    kept[MOD_KEYS_BYTES];
 static size_t     kept_len;
-static uint32_t   saves;
+static uint32_t   saves, feels;
 static mod_keys_t *m;
 
 static void *take(void *ctx, size_t n) { (void)ctx; if (refuse != 0 && --refuse == 0) return NULL; ++live; return malloc(n); }
@@ -25,6 +25,7 @@ static uint64_t clock_us(void *ctx) { (void)ctx; return now; }
 static const char *scene(void *ctx) { (void)ctx; return front; }
 static size_t load(void *ctx, uint8_t *buf, size_t cap) { (void)ctx; assert(kept_len <= cap); memcpy(buf, kept, kept_len); return kept_len; }
 static void save(void *ctx, const uint8_t *buf, size_t len) { (void)ctx; ++saves; memcpy(kept, buf, len); kept_len = len; }
+static void felt(void *ctx) { (void)ctx; ++feels; }
 static void act(void *ctx, uint32_t a)
 {
     (void)ctx;
@@ -47,7 +48,7 @@ static void start(const mod_keys_device_t *device, uint32_t missing, bool change
 {
     const mod_keys_cfg_t cfg = {
         .sys = &sys, .device = device, .missing = missing, .changeable = changeable, .light = true,
-        .scenes = {NULL, nth}, .scene = scene, .act = act, .load = load, .save = save
+        .scenes = {NULL, nth}, .scene = scene, .act = act, .felt = felt, .load = load, .save = save
     };
     front = NULL;
     count = 0u;
@@ -174,6 +175,56 @@ static void test_presses(void)
     start(&paper_keys, paper_keys_missing(PAPER_KEYS_470), false);
     assert(mod_keys_action(m, "", PAPER_KEY_HOME, CART_KEYS_SHORT) == CART_ACTION_NONE &&
            mod_keys_action(m, "", PAPER_KEY_COVER_HOME, CART_KEYS_LONG) == CART_ACTION_HOME);
+    stop();
+}
+
+/* So often, with the key down for so long. */
+static uint32_t feel(uint16_t key, uint32_t ms)
+{
+    feels = 0u;
+    press(key, ms);
+    count = 0u;
+    return feels;
+}
+
+static void test_felt(void)
+{
+    kept_len = 0u;
+    start(&paper_keys, paper_keys_missing(PAPER_KEYS_470), true);
+    /* At once, however it ends; and again when it has become a long press. */
+    feels = 0u;
+    mod_keys_down(m, PAPER_KEY_COVER_HOME, 0u);
+    assert(feels == 1u && count == 0u);
+    wait_ms(400u);
+    mod_keys_up(m, PAPER_KEY_COVER_HOME, 0u);
+    assert(feels == 1u && did(CART_KEY_BACK, 0u, 0u));
+    assert(feel(PAPER_KEY_COVER_HOME, 3000u) == 2u);
+    assert(feel(PAPER_KEY_COVER_PREV, 3000u) == 1u && feel(PAPER_KEY_BOOT, 3000u) == 1u);
+    /* What goes on is felt where it begins only. */
+    assert(feel(PAPER_KEY_VOLUME_UP, 50u) == 1u && feel(PAPER_KEY_VOLUME_UP, 2000u) == 1u);
+    front = "reading";
+    assert(feel(PAPER_KEY_VOLUME_UP, 50u) == 1u && feel(PAPER_KEY_VOLUME_UP, 2000u) == 2u);
+    front = NULL;
+    /* The board noticed the long press itself, or all of it is heard of late. */
+    feels = 0u;
+    mod_keys_down(m, PAPER_KEY_COVER_HOME, 0u);
+    mod_keys_long(m, PAPER_KEY_COVER_HOME);
+    mod_keys_up(m, PAPER_KEY_COVER_HOME, 0u);
+    assert(feels == 2u);
+    now += 3000u * MS;
+    mod_keys_down(m, PAPER_KEY_COVER_HOME, now - 2000u * MS);
+    mod_keys_up(m, PAPER_KEY_COVER_HOME, now - 1000u * MS);
+    assert(feels == 4u);
+    /* Not for a key that does nothing, is not there, or only comes up. */
+    cart_keys_answer_t out;
+    assert(mod_keys_set(m, "", PAPER_KEY_COVER_PREV, CART_KEYS_SHORT, CART_ACTION_NONE, &out) == CART_OK);
+    assert(feel(PAPER_KEY_COVER_PREV, 3000u) == 0u && feel(99u, 50u) == 0u);
+    mod_keys_up(m, PAPER_KEY_COVER_HOME, 0u);
+    mod_keys_down(m, PAPER_KEY_COVER_HOME, 0u);
+    mod_keys_cancel(m);
+    wait_ms(1000u);
+    assert(feels == 1u);
+    count = 0u;
     stop();
 }
 
@@ -427,6 +478,7 @@ int main(void)
 {
     (void)sizeof(char[CART_ACTION_SCENE_FIRST == 64 && CART_ACTION_HOME == 128 && CART_ACTION_POWER_OFF == 135 ? 1 : -1]);
     test_presses();
+    test_felt();
     test_order();
     test_guard();
     test_kept();

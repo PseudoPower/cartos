@@ -84,7 +84,7 @@ static void create(void)
     const mod_settings_cfg_t cfg = {
         .sys = &env.cfg.sys, .load = load, .save = save, .apply = apply,
         .offered = 1u << CART_SETTING_VOLUME | 1u << CART_SETTING_BRIGHTNESS | 1u << CART_SETTING_SCREEN_OFF |
-                   1u << CART_SETTING_LIGHT
+                   1u << CART_SETTING_LIGHT | 1u << CART_SETTING_HAPTIC
     };
     assert(mod_settings_create(&cfg, &settings) == CART_OK);
 }
@@ -121,6 +121,9 @@ int main(void)
     assert(v == 10u);
     assert(step(CART_SETTING_SCREEN_OFF, 1) == 60u && step(CART_SETTING_SCREEN_OFF, 1) == 0u &&
            step(CART_SETTING_SCREEN_OFF, 1) == 0u);
+    assert(applied[CART_SETTING_HAPTIC] == 2u && step(CART_SETTING_HAPTIC, 1) == 3u && step(CART_SETTING_HAPTIC, 1) == 3u);
+    for (uint32_t i = 0u; i < 4u; ++i) v = step(CART_SETTING_HAPTIC, -1);
+    assert(v == 0u && applied[CART_SETTING_HAPTIC] == 0u);
     assert(applied[CART_SETTING_LIGHT] == 3u && step(CART_SETTING_LIGHT, -1) == 2u && step(CART_SETTING_LIGHT, -1) == 0u &&
            step(CART_SETTING_LIGHT, -1) == 0u && step(CART_SETTING_LIGHT, 1) == 2u);
     told(CART_SETTING_LIGHT, 2u);
@@ -137,7 +140,7 @@ int main(void)
     v = mod_settings_tick(settings);
     assert(v > 400u && v <= 500u && saves == 0u);
     env.now_us += 500000u;
-    assert(mod_settings_tick(settings) == UINT32_MAX && saves == 4u);
+    assert(mod_settings_tick(settings) == UINT32_MAX && saves == 5u && kept[CART_SETTING_HAPTIC] == 0u);
     assert(kept[CART_SETTING_VOLUME] == 100u && kept[CART_SETTING_BRIGHTNESS] == 20u &&
            kept[CART_SETTING_SCREEN_OFF] == 0u);
     (void)step(CART_SETTING_VOLUME, 1); /* no change, nothing to keep */
@@ -145,7 +148,7 @@ int main(void)
     (void)step(CART_SETTING_VOLUME, -1);
     cart_host_shutdown(env.host);
     mod_settings_destroy(settings); /* the last one */
-    assert(saves == 5u && kept[CART_SETTING_VOLUME] == 90u);
+    assert(saves == 6u && kept[CART_SETTING_VOLUME] == 90u);
     create();
     assert(applied[CART_SETTING_VOLUME] == 90u && applied[CART_SETTING_BRIGHTNESS] == 20u &&
            applied[CART_SETTING_SCREEN_OFF] == 0u);

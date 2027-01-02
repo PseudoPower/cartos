@@ -2,6 +2,7 @@
 
 #include "cart_pixel_font.h"
 #include "mod_catalog.h"
+#include "paper_keys.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -281,6 +282,19 @@ static uint32_t tick_status(desk_t *d)
 static const char *scene_in_front(void *ctx) { return cart_ui_lvgl_scene(((desk_t *)ctx)->ui); }
 static void act(void *ctx, uint32_t action) { desk_key((desk_t *)ctx, action); }
 
+static void buzz(desk_t *d, uint32_t level)
+{
+    if (level == 0u || level >= PAPER_BUZZES) return;
+    ++d->buzzes;
+    d->buzz_ms = paper_buzz[level].ms;
+}
+
+static void felt(void *ctx)
+{
+    desk_t *d = (desk_t *)ctx;
+    if (d->settings) buzz(d, mod_settings_get(d->settings, CART_SETTING_HAPTIC));
+}
+
 static size_t load_keys(void *ctx, uint8_t *buf, size_t cap)
 {
     FILE *f = fopen(((desk_t *)ctx)->cfg.keys_file, "rb");
@@ -305,7 +319,7 @@ static cart_err_t create_keys(desk_t *d)
     if (!c->keys) return CART_OK;
     return mod_keys_create(&(mod_keys_cfg_t){
         .sys = &sys, .device = c->keys, .missing = c->keys_missing, .changeable = c->keys_file != NULL,
-        .light = true, .scenes = cart_source_scenes(&d->source), .ctx = d, .scene = scene_in_front, .act = act,
+        .light = true, .scenes = cart_source_scenes(&d->source), .ctx = d, .scene = scene_in_front, .act = act, .felt = felt,
         .load = load_keys, .save = save_keys
     }, &d->keys);
 }
@@ -333,6 +347,7 @@ static void apply_setting(void *ctx, uint32_t id, uint32_t value)
 {
     desk_t *d = (desk_t *)ctx;
     if (id == CART_SETTING_VOLUME) mod_audio_set_volume(d->audio, d->host, (uint8_t)value);
+    if (id == CART_SETTING_HAPTIC && d->settings) buzz(d, value); /* to compare; not at the start */
 }
 
 static uint64_t unix_s(void)
@@ -434,7 +449,8 @@ static bool create_modules(desk_t *d)
     if (!c->player && !c->wifi && !c->keys_file) return true;
     const mod_settings_cfg_t settings = {
         .sys = &ui.sys, .ctx = d, .apply = apply_setting,
-        .offered = !c->player ? 1u << CART_SETTING_LIGHT | 1u << CART_SETTING_WARMTH | 1u << CART_SETTING_SLEEP :
+        .offered = !c->player ? 1u << CART_SETTING_LIGHT | 1u << CART_SETTING_WARMTH | 1u << CART_SETTING_SLEEP |
+                   (c->keys ? 1u << CART_SETTING_HAPTIC : 0u) :
                    1u << CART_SETTING_VOLUME | 1u << CART_SETTING_BRIGHTNESS | 1u << CART_SETTING_SCREEN_OFF |
                    (ui.two_tone ? 1u << CART_SETTING_LIGHT | 1u << CART_SETTING_WARMTH : 0u) |
                    1u << CART_SETTING_VISUAL | (c->battery ? 1u << CART_SETTING_SLEEP : 0u)

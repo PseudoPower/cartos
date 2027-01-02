@@ -28,6 +28,9 @@ static const mod_keys_scene_t scenes[] = {
 
 const mod_keys_device_t paper_keys = {.key = keys, .count = LENGTH(keys), .scene = scenes, .scenes = LENGTH(scenes)};
 
+/* No more than the firmware these devices came with. */
+const paper_buzz_t paper_buzz[PAPER_BUZZES] = {{0u, 0u}, {1u, 35u}, {2u, 50u}, {3u, 70u}};
+
 uint32_t paper_keys_missing(uint32_t has)
 {
     uint32_t missing = 0u;

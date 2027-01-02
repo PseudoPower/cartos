@@ -12,6 +12,7 @@ static const uint16_t light[] = {0u, 2u, 5u, 10u, 20u, 30u, 40u, 50u, 60u, 70u, 
 static const uint16_t seconds[] = {15u, 30u, 60u, 0u};
 static const uint16_t minutes[] = {300u, 600u, 1800u, 0u};
 static const uint16_t styles[] = {0u, 1u};
+static const uint16_t levels[] = {0u, 1u, 2u, 3u};
 
 static const choice_t choice[CART_SETTING_LAST + 1] = {
     [CART_SETTING_VOLUME] = {tens, 11u, 50u, false},
@@ -20,7 +21,8 @@ static const choice_t choice[CART_SETTING_LAST + 1] = {
     [CART_SETTING_VISUAL] = {styles, 2u, 0u, true},
     [CART_SETTING_SLEEP] = {minutes, 4u, 600u, false},
     [CART_SETTING_LIGHT] = {light, 13u, 0u, false},
-    [CART_SETTING_WARMTH] = {tens, 11u, 50u, false}
+    [CART_SETTING_WARMTH] = {tens, 11u, 50u, false},
+    [CART_SETTING_HAPTIC] = {levels, 4u, 2u, false}
 };
 
 struct mod_settings {

@@ -121,6 +121,7 @@ struct desk {
     mod_disk_t           disk;
     mod_wifi_t           wifi;
     mod_keys_t          *keys;    /* NULL = none */
+    uint32_t             buzzes, buzz_ms; /* of a motor: how often so far, and how long the last one */
     pretend_wifi_t       networks;
     mod_power_t          power;
     cart_power_state_t   supply;      /* pretended */

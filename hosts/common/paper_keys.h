@@ -14,6 +14,15 @@ enum {
 #define PAPER_KEYS_470 0xe0fu
 
 extern const mod_keys_device_t paper_keys;
+
+/* How a press feels, by CART_SETTING_HAPTIC. The place to change it. */
+typedef struct {
+    uint8_t strength; /* of the motor: 1 to 3, all it can */
+    uint8_t ms;       /* 0 = not at all */
+} paper_buzz_t;
+#define PAPER_BUZZES 4u
+extern const paper_buzz_t paper_buzz[PAPER_BUZZES];
+
 /* For mod_keys_cfg_t, from a bit for each number this model has. */
 uint32_t paper_keys_missing(uint32_t has);
 

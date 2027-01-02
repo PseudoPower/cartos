@@ -6,7 +6,7 @@ see 第二章
 press middle
 press boot
 tap 设置
-tap 按键
+tap 340 110
 press right
 see 电源键
 see 固定

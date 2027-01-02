@@ -24,7 +24,8 @@ typedef enum {
     CART_SETTING_SLEEP = 5,      /* seconds without a key or music, 0 = never */
     CART_SETTING_LIGHT = 6,      /* in front of paper, per cent, 0 = off */
     CART_SETTING_WARMTH = 7,     /* of that light, 0 = cold, 100 = warm */
-    CART_SETTING_LAST = CART_SETTING_WARMTH
+    CART_SETTING_HAPTIC = 8,     /* keys can be felt: 0 = not, 1 weakly .. 3 strongly */
+    CART_SETTING_LAST = CART_SETTING_HAPTIC
 } cart_setting_t;
 
 #define CART_SETTINGS_GET_SIZE   4u

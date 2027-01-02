@@ -7,7 +7,7 @@
 #include "keys_page.h"
 #include "wifi_page.h"
 
-#define ROWS 6u
+#define ROWS 7u
 
 typedef struct {
     uint16_t    settings;
@@ -24,6 +24,7 @@ static const struct {
     uint32_t id;
     char     name[16];
 } rows[ROWS] = {
+    {CART_SETTING_HAPTIC, "按键震动"}, /* below the line for the keys */
     {CART_SETTING_VOLUME, "音量"}, {CART_SETTING_BRIGHTNESS, "屏幕亮度"}, {CART_SETTING_LIGHT, "前光亮度"},
     {CART_SETTING_WARMTH, "前光冷暖"}, {CART_SETTING_SCREEN_OFF, "自动关屏"}, {CART_SETTING_SLEEP, "自动休眠"}
 };
@@ -44,7 +45,10 @@ static void show(state_t *s, uint32_t row, uint32_t value)
 {
     cart_text_t t = cart_text(s->line, sizeof(s->line));
     const uint32_t id = rows[row].id;
-    if (id == CART_SETTING_LIGHT && value == 0u) {
+    if (id == CART_SETTING_HAPTIC) {
+        static const char level[][4] = {"关", "弱", "中", "强"};
+        cart_text_add(&t, level[value & 3u]);
+    } else if (id == CART_SETTING_LIGHT && value == 0u) {
         cart_text_add(&t, "关");
     } else if (id == CART_SETTING_WARMTH && value % 100u == 0u) {
         cart_text_add(&t, value == 0u ? "冷光" : "暖光");

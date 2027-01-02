@@ -14,6 +14,7 @@
  * A key whose long press means something else acts when it is let go; every other one
  * as soon as it goes down. Volume, light and arrows go on while their key is held. With
  * the same action for both presses that begins at once, without a wait in between.
+ * A motor can let the person feel that a press counts, and that it has become a long one.
  * Also keys v1, where the person may change them. Main thread only. */
 #include "cart_host.h"
 #include "cart_keys_v1.h"
@@ -58,6 +59,9 @@ typedef struct {
     const char            *(*scene)(void *ctx); /* in front; NULL or "" = none. NULL: there are none */
     /* CART_ACTION_NONE for a key that means nothing here, so that it can still light up a screen. */
     void                   (*act)(void *ctx, uint32_t action);
+    /* A key went down that means something, or what it means held begins. Not again while
+     * that goes on. Comes before act. May be NULL. */
+    void                   (*felt)(void *ctx);
     /* What the person chose, as bytes. 0 if there is nothing. Either may be NULL. */
     size_t                 (*load)(void *ctx, uint8_t *buf, size_t cap);
     void                   (*save)(void *ctx, const uint8_t *buf, size_t len);

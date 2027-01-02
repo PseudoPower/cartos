@@ -202,12 +202,14 @@ static uint64_t repeat_us(const mod_keys_t *m)
 }
 
 static void act(const mod_keys_t *m, uint32_t action) { m->cfg.act(m->cfg.ctx, action); }
+static void felt(const mod_keys_t *m, bool counts) { if (counts && m->cfg.felt) m->cfg.felt(m->cfg.ctx); }
 
 /* What is held now means this, and in a while it may again. */
 static void hold(mod_keys_t *m, uint32_t i)
 {
     press_t *p = &m->press[i];
     const uint32_t action = p->action[CART_KEYS_LONG];
+    felt(m, p->waits && action != CART_ACTION_NONE);
     p->waits = false;
     p->due = goes_on(action) && m->last == i ? now(m) + repeat_us(m) : NEVER;
     if (action != CART_ACTION_NONE) act(m, action); /* may cancel */
@@ -233,6 +235,7 @@ void mod_keys_down(mod_keys_t *m, uint16_t key, uint64_t at_us)
     const bool same = first == then && goes_on(first);
     p->waits = taken || (then != CART_ACTION_NONE && !same);
     if (p->waits || same) p->due = p->since + hold_us(m);
+    felt(m, first != CART_ACTION_NONE || then != CART_ACTION_NONE);
     if (!p->waits) act(m, first);
 }
 

@@ -1,0 +1,39 @@
+# A press is felt, a long one twice, and how strongly is a setting.
+buzzes 0
+tap 阅读
+tap book
+buzzes 0
+press right
+buzzes 1 50
+press left
+press volume-up 2000
+see 音量
+buzzes 3 50
+press middle
+press middle 900
+app launcher
+buzzes 3 50
+# each step lets one compare
+tap 设置
+see 按键震动
+see 中
+tap 442 222
+see 弱
+buzzes 1 35
+tap 442 222
+see 关
+buzzes 0
+press volume-up
+press middle
+app launcher
+buzzes 0
+tap 设置
+tap 619 222
+tap 619 222
+tap 619 222
+tap 619 222
+see 强
+buzzes 3 70
+press boot
+app launcher
+buzzes 1 70
