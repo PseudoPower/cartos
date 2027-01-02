@@ -1239,6 +1239,9 @@ static cart_err_t books_open(void *ctx, uint32_t app_gen, const char *name, size
     if (err != CART_OK) return err;
     *info = (cart_book_t){.chapters = b->count, .english = b->english, .chapter = b->chapter, .offset = b->offset};
     memcpy(info->id, b->name, sizeof(info->id));
+    size_t n = strnlen(b->info.title, sizeof(info->title) - 1u);
+    while (n > 0u && ((uint8_t)b->info.title[n] & 0xC0u) == 0x80u) --n;
+    memcpy(info->title, b->info.title, n);
     atomic_fetch_add(&m->alive, 1u);
     *book = b;
     return CART_OK;

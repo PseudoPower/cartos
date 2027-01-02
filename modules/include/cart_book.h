@@ -8,10 +8,12 @@
 
 #define CART_BOOK_PATH  256u
 #define CART_BOOK_ID    96u
-#define CART_BOOK_TITLE 64u
+#define CART_BOOK_TITLE 64u /* of a chapter */
+#define CART_BOOK_NAME  129u
 
 typedef struct {
     char     id[CART_BOOK_ID]; /* "source:book:version": place and marks are kept under it */
+    char     title[CART_BOOK_NAME];
     uint32_t chapters;
     bool     english;
     uint32_t chapter, offset;  /* where to begin if the reader does not know better */

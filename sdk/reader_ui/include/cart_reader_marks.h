@@ -7,7 +7,8 @@
  * goes on from there; then a panel offers four styles and a note. A tap on what is
  * marked brings up what can be changed. Two entries in the menu: all marks of the
  * book in a list, and a bookmark for the page. A word that the service can look up
- * has a card: by a tap if its meaning is above it, or else from the panel.
+ * has a card: by a tap if its meaning is above it, or else from the panel. What is
+ * on the card when it closes is marked as unknown from then on.
  *
  * Lives in the app's state, zeroed at first. Needs 2.5 KiB in the buffer of ui. Give
  * every event to cart_reader_marks_event() before the menu and the view. */
@@ -43,9 +44,14 @@ typedef struct {
     bool              bare;     /* a bookmark: nothing but to remove it */
     bool              too_long; /* the note, to be changed here */
     uint32_t          button[4], pills, write, remove, save, cancel, input;
-    /* The word on the card, at the start of text. */
-    uint32_t          look_up, know;
-    bool              known;
+    /* The word on the card. Looking it up marks it as unknown when the card closes. */
+    uint32_t          look_up, know, unknown, choice[2];
+    uint8_t           each;     /* entries in a row of choice */
+    bool              spared;   /* the person has taken that back */
+    uint16_t          state, was;
+    uint16_t          svc_id;
+    cart_reader_lookup_t entry;
+    cart_reader_lookup_t learn; /* waits to be sent, length 0 = nothing */
     /* The list and the entries in the menu. */
     uint32_t          open_list, bookmark, list;
     uint32_t          row[CART_READER_MARKS_ROWS];

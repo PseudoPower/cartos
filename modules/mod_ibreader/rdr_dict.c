@@ -131,6 +131,9 @@ static void let_go(rdr_dict_t *k)
         give(k, k->part[i]);
         k->part[i] = NULL;
     }
+    give(k, k->block);
+    k->block = NULL;
+    k->asked = 0u;
 }
 
 void rdr_dict_free(rdr_dict_t *k)
@@ -173,13 +176,28 @@ cart_err_t rdr_dict_load(rdr_dict_t *k)
 
 /* ---- Words ---- */
 
+/* Bytes of the white space here, 0 = none. */
+static uint32_t space_at(const char *s, uint32_t n)
+{
+    if (n != 0u && (uint8_t)s[0] <= ' ') return 1u;
+    if (n >= 2u && memcmp(s, "\xC2\xA0", 2u) == 0) return 2u;
+    return n >= 3u && memcmp(s, "\xE2\x80\xA8", 3u) == 0 ? 3u : 0u;
+}
+
 uint32_t rdr_dict_normal(const char *s, uint32_t n, char out[RDR_WORD_MAX])
 {
     uint32_t len = 0u;
-    while (n != 0u && (uint8_t)s[n - 1u] <= ' ') --n;
-    while (n != 0u && (uint8_t)s[0] <= ' ') ++s, --n;
+    bool space = false;
     for (uint32_t i = 0u; i < n;) {
-        if (len == RDR_WORD_MAX) return 0u;
+        const uint32_t skip = space_at(s + i, n - i);
+        if (skip != 0u) {
+            space = len != 0u;
+            i += skip;
+            continue;
+        }
+        if (len + (space ? 2u : 1u) > RDR_WORD_MAX) return 0u;
+        if (space) out[len++] = ' ';
+        space = false;
         if (n - i >= 3u && memcmp(s + i, "\xE2\x80\x99", 3u) == 0) {
             out[len++] = '\'';
             i += 3u;
@@ -256,56 +274,150 @@ static cart_rd_t word_of(const rdr_dict_t *k, uint32_t i)
     return string_at(k, COMMON, le32(e), e[8]);
 }
 
-static bool is_known(const rdr_dict_t *k, uint32_t i)
+/* ---- Words in a text ---- */
+
+/* The word behind this one in the same sentence piece: nothing but space between. */
+static bool next_word(const rdr_text_t *t, uint32_t at, uint32_t *from, uint32_t *to)
 {
-    const cart_rd_t w = word_of(k, i);
-    return rdr_words_has(k, (const char *)w.buf, (uint32_t)w.len);
+    uint32_t i = at;
+    while (i < t->size && t->text[i] != '\n') {
+        const uint32_t skip = space_at(t->text + i, t->size - i);
+        if (skip == 0u) break;
+        i += skip;
+    }
+    if (i == at || i >= t->size || !rdr_is_letter(t->text, t->size, i)) return false;
+    rdr_word_at(t->text, t->size, i, true, from, to);
+    return *from == i;
 }
 
-bool rdr_dict_gloss(const rdr_dict_t *k, const char *s, uint32_t n, uint32_t vocabulary, cart_rd_t *out)
+/* And the one before it. */
+static bool word_before(const rdr_text_t *t, uint32_t at, uint32_t *from, uint32_t *to)
+{
+    uint32_t i = at;
+    for (;;) {
+        uint32_t back = 1u;
+        while (back <= 3u && back <= i && space_at(t->text + i - back, back) != back) ++back;
+        if (back > 3u || back > i || t->text[i - back] == '\n') break;
+        i -= back;
+    }
+    if (i == at || i == 0u) return false;
+    do --i;
+    while (i > 0u && ((uint8_t)t->text[i] & 0xC0u) == 0x80u);
+    if (!rdr_is_letter(t->text, t->size, i)) return false;
+    rdr_word_at(t->text, t->size, i, true, from, to);
+    return true;
+}
+
+/* The word it is a form of, or the word. Lives as long as the dictionary, or w. */
+static cart_rd_t base_of(const rdr_dict_t *k, const char *w, uint32_t n)
+{
+    const uint32_t form = find(k, FORMS, k->forms, w, n);
+    const uint32_t base = form != NONE ? le32(entry(k, FORMS, form) + 4) : NONE;
+    return base < k->commons ? word_of(k, base) : cart_rd_init((const uint8_t *)w, n);
+}
+
+static bool starts_with(cart_rd_t whole, cart_rd_t word)
+{
+    return word.len != 0u && whole.len >= word.len && memcmp(whole.buf, word.buf, word.len) == 0 &&
+           (whole.len == word.len || whole.buf[word.len] == ' ');
+}
+
+/* What is left of a marked phrase is what comes behind this word, or forms of it. */
+static bool goes_on(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, cart_rd_t rest, uint32_t *end)
 {
     char w[RDR_WORD_MAX];
+    while (rest.len != 0u) {
+        uint32_t from, to;
+        if (!next_word(t, at, &from, &to)) return false;
+        const uint32_t n = rdr_dict_normal(t->text + from, to - from, w);
+        const cart_rd_t self = cart_rd_init((const uint8_t *)w, n), base = base_of(k, w, n);
+        const size_t used = starts_with(rest, self) ? self.len : starts_with(rest, base) ? base.len : 0u;
+        if (used == 0u) return false;
+        at = to;
+        rest = used == rest.len ? cart_rd_init(NULL, 0u) : cart_rd_init(rest.buf + used + 1u, rest.len - used - 1u);
+    }
+    *end = at;
+    return true;
+}
+
+/* The longest phrase that is marked and begins here, and ends before last. */
+static bool phrase_at(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t last, uint32_t *to, cart_rd_t *gloss)
+{
+    char w[RDR_WORD_MAX];
+    uint32_t from, end, longest = 0u;
+    if (k->phrases == 0u) return false;
+    rdr_word_at(t->text, t->size, at, true, &from, &end);
+    if (from != at) return false;
+    const uint32_t n = rdr_dict_normal(t->text + from, end - from, w);
+    const cart_rd_t first[2] = {cart_rd_init((const uint8_t *)w, n), base_of(k, w, n)};
+    for (uint32_t i = 0u; i < (first[1].buf == first[0].buf ? 1u : 2u); ++i) {
+        uint32_t next = RDR_PHRASE_FIRST, stop;
+        cart_rd_t rest, text;
+        while (rdr_words_phrase(k, (const char *)first[i].buf, (uint32_t)first[i].len, &next, &rest, &text)) {
+            if (!goes_on(k, t, end, rest, &stop) || stop <= longest || stop > last) continue;
+            longest = stop;
+            *gloss = text;
+        }
+    }
+    *to = longest;
+    return longest != 0u;
+}
+
+bool rdr_dict_gloss(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t last, uint32_t vocabulary,
+                    uint32_t *to, cart_rd_t *out)
+{
+    char w[RDR_WORD_MAX];
+    uint32_t from;
     if (!k->part[0]) return false;
-    uint32_t len = rdr_dict_normal(s, n, w);
+    if (phrase_at(k, t, at, last, to, out)) return true;
+    rdr_word_at(t->text, t->size, at, false, &from, to);
+    uint32_t len = rdr_dict_normal(t->text + at, *to - at, w);
     const found_t f = find_word(k, w, &len);
-    *out = cart_rd_init(NULL, 0u);
+    cart_rd_t mine;
+    uint32_t state = rdr_words_state(k, w, len, &mine);
+    if (state == CART_READER_WORD_UNMARKED && f.base != NONE) {
+        const cart_rd_t base = word_of(k, f.base);
+        state = rdr_words_state(k, (const char *)base.buf, (uint32_t)base.len, &mine);
+    }
+    if (state == CART_READER_WORD_KNOWN) return false;
+    *out = mine;
     for (uint32_t i = 0u; i < 2u; ++i) {
-        const uint32_t at = i == 0u ? f.self : f.base;
-        if (at == NONE) continue;
-        const uint8_t *e = entry(k, COMMON, at);
-        if (le32(e + 4) <= vocabulary || (e[9] & 1u) != 0u || is_known(k, at)) return false;
+        const uint32_t n = i == 0u ? f.self : f.base;
+        if (n == NONE) continue;
+        const uint8_t *e = entry(k, COMMON, n);
+        if (state == CART_READER_WORD_UNMARKED && (le32(e + 4) <= vocabulary || (e[9] & 1u) != 0u)) return false;
         if (out->len == 0u) *out = string_at(k, COMMON, le32(e) + e[8], le16(e + 10));
     }
     return out->len != 0u && cart_utf8_valid(out->buf, out->len);
 }
 
-cart_err_t rdr_dict_know(rdr_dict_t *k, const rdr_writer_t *by, const char *s, uint32_t n, bool on)
+bool rdr_dict_glossed(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t vocabulary, uint32_t *from, uint32_t *to)
 {
-    char w[RDR_WORD_MAX];
-    const cart_err_t err = rdr_dict_load(k);
-    if (err != CART_OK) return err;
-    uint32_t len = rdr_dict_normal(s, n, w);
-    const found_t f = find_word(k, w, &len);
-    if (f.self == NONE && f.base == NONE) return CART_ERR_NOT_FOUND;
-    const cart_rd_t base = word_of(k, f.base != NONE ? f.base : f.self);
-    /* Of a form with an entry of its own, both may have been marked. */
-    if (!on && f.self != NONE && f.base != NONE && is_known(k, f.self)) {
-        const cart_err_t self = rdr_words_set(k, by, w, len, false);
-        if (self != CART_OK || !is_known(k, f.base)) return self;
+    rdr_word_at(t->text, t->size, at, false, from, to);
+    if (!rdr_is_letter(t->text, t->size, at)) return false;
+    /* It may be in a phrase that begins before it. */
+    uint32_t first, end, pos = *from;
+    cart_rd_t gloss;
+    rdr_word_at(t->text, t->size, at, true, &first, &end);
+    for (uint32_t i = 0u; i < 8u && k->phrases != 0u && word_before(t, first, &first, &end); ++i) pos = first;
+    while (pos < *from) {
+        if (phrase_at(k, t, pos, t->size, &end, &gloss)) {
+            if (end > *from) return true;
+            pos = end;
+        } else {
+            rdr_word_at(t->text, t->size, pos, true, &first, &pos);
+        }
+        if (!next_word(t, pos, &pos, &end)) break;
     }
-    return rdr_words_set(k, by, (const char *)base.buf, (uint32_t)base.len, on);
+    return rdr_dict_gloss(k, t, *from, t->size, vocabulary, &end, &gloss);
 }
 
 /* ---- Entries ---- */
 
-/* The block the word would be in, unpacked. NULL with *err set. */
-static uint8_t *read_block(const rdr_dict_t *k, const char *w, uint32_t n, uint32_t *raw_size, cart_err_t *err)
+/* A block, unpacked. NULL with *err set. */
+static uint8_t *read_block(const rdr_dict_t *k, uint32_t i, uint32_t *raw_size, cart_err_t *err)
 {
-    bool is;
-    const uint32_t i = upto(k, INDEX, k->blocks, w, n, &is);
-    *err = CART_ERR_NOT_FOUND;
-    if (i == 0u) return NULL;
-    const uint8_t *e = k->part[INDEX - COMMON] + (size_t)(i - 1u) * BLOCK;
+    const uint8_t *e = k->part[INDEX - COMMON] + (size_t)i * BLOCK;
     const uint32_t at = le32(e + 8), size = le32(e + 12), raw = le32(e + 16);
     *raw_size = raw;
     *err = CART_ERR_FAULT;
@@ -331,6 +443,20 @@ static uint8_t *read_block(const rdr_dict_t *k, const char *w, uint32_t n, uint3
     if (*err == CART_OK) return out;
     give(k, out);
     return NULL;
+}
+
+/* The block the word would be in, which stays until another is wanted. */
+static cart_err_t want_block(rdr_dict_t *k, const char *w, uint32_t n)
+{
+    bool is;
+    const uint32_t i = upto(k, INDEX, k->blocks, w, n, &is);
+    if (i == 0u) return CART_ERR_NOT_FOUND;
+    if (k->block && k->block_no == i - 1u) return CART_OK;
+    give(k, k->block);
+    cart_err_t err = CART_OK;
+    k->block = read_block(k, i - 1u, &k->block_size, &err);
+    k->block_no = i - 1u;
+    return err;
 }
 
 /* At most max bytes, in whole characters. */
@@ -373,43 +499,291 @@ static bool collect(const uint8_t *raw, uint32_t size, const char *w, uint32_t n
     return found;
 }
 
-static cart_err_t find_entry(const rdr_dict_t *k, const char *w, uint32_t n, cart_reader_word_t *head, cart_wr_t *text)
+static cart_err_t has_entry(rdr_dict_t *k, const char *w, uint32_t n, bool *has)
 {
-    uint32_t size = 0u;
-    cart_err_t err = CART_OK;
-    uint8_t *raw = read_block(k, w, n, &size, &err);
-    if (!raw) return err;
-    uint16_t *const len[4] = {&head->word_len, &head->phonetic_len, &head->meaning_len, &head->definition_len};
-    static const uint16_t max[4] = {RDR_WORD_MAX, 128u, CART_READER_MEANING_MAX, CART_READER_MEANING_MAX};
-    bool found = true;
-    for (uint32_t i = 0u; i < 4u && found; ++i) {
-        found = collect(raw, size, w, n, E_WRITTEN + i, max[i], text, len[i]);
-        if (i == 0u && found && head->word_len == 0u) head->word_len = put_text(text, cart_rd_init((const uint8_t *)w, n), RDR_WORD_MAX, false);
-    }
-    give(k, raw);
-    return found ? CART_OK : CART_ERR_NOT_FOUND;
+    uint16_t none;
+    cart_wr_t nowhere = cart_wr_init(NULL, 0u);
+    *has = false;
+    const cart_err_t err = want_block(k, w, n);
+    if (err == CART_OK) *has = collect(k->block, k->block_size, w, n, 0u, 0u, &nowhere, &none);
+    return err == CART_ERR_NOT_FOUND ? CART_OK : err;
 }
 
-cart_err_t rdr_dict_lookup(rdr_dict_t *k, const char *s, uint32_t n, cart_reader_word_t *head, cart_wr_t *text)
+/* ---- What a tap may mean ---- */
+
+/* Adds it if the dictionary has it: phrases in the order of their length. */
+static cart_err_t offer(rdr_dict_t *k, const char *w, uint32_t n, uint32_t words, uint32_t from, uint32_t to, bool *taken)
+{
+    *taken = false;
+    if (n == 0u || n > RDR_ENTRY_MAX) return CART_OK;
+    for (uint32_t i = 0u; i < k->found; ++i) {
+        if (k->entry[i].len == n && memcmp(k->entry[i].word, w, n) == 0) return CART_OK;
+    }
+    uint32_t at = k->found;
+    while (words > 1u && at > 0u && k->entry[at - 1u].words > 1u && k->entry[at - 1u].words < words) --at;
+    if (at == CART_READER_ENTRIES) return CART_OK;
+    bool has;
+    const cart_err_t err = has_entry(k, w, n, &has);
+    if (err != CART_OK || !has) return err;
+    if (k->found < CART_READER_ENTRIES) ++k->found;
+    memmove(&k->entry[at + 1u], &k->entry[at], (k->found - at - 1u) * sizeof(k->entry[0]));
+    rdr_sense_t *e = &k->entry[at];
+    *e = (rdr_sense_t){.len = (uint8_t)n, .words = (uint8_t)words, .from = from, .to = to};
+    memcpy(e->word, w, n);
+    *taken = true;
+    return CART_OK;
+}
+
+typedef struct { uint32_t from, to; } span_t;
+
+/* As it stands, its first word without an ending, or all of them. */
+static uint32_t written(const rdr_dict_t *k, const rdr_text_t *t, const span_t *s, uint32_t count, uint32_t bases, char *out)
 {
     char w[RDR_WORD_MAX];
+    uint32_t len = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint32_t n = rdr_dict_normal(t->text + s[i].from, s[i].to - s[i].from, w);
+        const cart_rd_t v = i < bases ? base_of(k, w, n) : cart_rd_init((const uint8_t *)w, n);
+        if (v.len == 0u || len + v.len + 1u > RDR_ENTRY_MAX + 1u) return 0u;
+        if (i != 0u) out[len++] = ' ';
+        if (len + v.len > RDR_ENTRY_MAX) return 0u;
+        memcpy(out + len, v.buf, v.len);
+        len += (uint32_t)v.len;
+    }
+    return len;
+}
+
+static cart_err_t offer_phrase(rdr_dict_t *k, const rdr_text_t *t, const span_t *s, uint32_t count)
+{
+    const uint32_t bases[3] = {0u, 1u, count};
+    char w[RDR_ENTRY_MAX + 1u];
+    bool taken = false;
+    cart_err_t err = CART_OK;
+    for (uint32_t i = 0u; i < 3u && !taken && err == CART_OK; ++i) {
+        const uint32_t n = written(k, t, s, count, bases[i], w);
+        err = offer(k, w, n, count, s[0].from, s[count - 1u].to, &taken);
+    }
+    return err;
+}
+
+/* Two to five words around this one. */
+static cart_err_t offer_phrases(rdr_dict_t *k, const rdr_text_t *t, uint32_t from, uint32_t to)
+{
+    enum { BEFORE = 4u };
+    span_t s[2u * BEFORE + 1u];
+    uint32_t first = BEFORE, last = BEFORE;
+    rdr_word_at(t->text, t->size, from, true, &s[BEFORE].from, &s[BEFORE].to);
+    if (s[BEFORE].from > from || s[BEFORE].to < to) return CART_OK;
+    while (first > 0u && word_before(t, s[first].from, &s[first - 1u].from, &s[first - 1u].to)) --first;
+    while (last < 2u * BEFORE && next_word(t, s[last].to, &s[last + 1u].from, &s[last + 1u].to)) ++last;
+    for (uint32_t i = first; i <= BEFORE; ++i) {
+        const uint32_t end = last < i + BEFORE ? last : i + BEFORE;
+        for (uint32_t e = end; e > i && e >= BEFORE; --e) {
+            const cart_err_t err = offer_phrase(k, t, &s[i], e - i + 1u);
+            if (err != CART_OK) return err;
+        }
+    }
+    return CART_OK;
+}
+
+static cart_err_t offer_word(rdr_dict_t *k, const rdr_ask_t *a)
+{
+    char w[RDR_WORD_MAX];
+    bool taken;
+    const uint32_t from = a->at.offset, to = from + a->length, whole = rdr_dict_normal(a->t.text + from, a->length, w);
+    uint32_t len = whole;
+    const found_t f = find_word(k, w, &len);
+    cart_err_t err = CART_OK;
+    if (f.base != NONE) {
+        const cart_rd_t base = word_of(k, f.base);
+        err = offer(k, (const char *)base.buf, (uint32_t)base.len, 1u, from, to, &taken);
+    }
+    if (err == CART_OK) err = offer(k, w, whole, 1u, from, to, &taken);
+    if (err == CART_OK && len != whole && !taken) err = offer(k, w, len, 1u, from, to, &taken);
+    if (err == CART_OK) err = offer_phrases(k, &a->t, from, to);
+    /* Of a word that everybody knows the phrase is what is wanted. */
+    uint32_t rank = UINT32_MAX;
+    if (f.self != NONE) rank = le32(entry(k, COMMON, f.self) + 4);
+    if (f.base != NONE && le32(entry(k, COMMON, f.base) + 4) < rank) rank = le32(entry(k, COMMON, f.base) + 4);
+    k->suits = 0u;
+    if (a->vocabulary == 0u || rank > a->vocabulary) return err;
+    while (k->suits < k->found && k->entry[k->suits].words == 1u) ++k->suits;
+    if (k->suits == k->found) k->suits = 0u;
+    return err;
+}
+
+/* Several words, as they were selected. */
+static cart_err_t offer_selection(rdr_dict_t *k, const rdr_ask_t *a)
+{
+    span_t s[8];
+    uint32_t n = 0u;
+    const uint32_t from = a->at.offset, to = from + a->length;
+    bool taken;
+    k->suits = 0u;
+    s[0] = (span_t){from, from};
+    for (uint32_t at = from; at < to; ) {
+        uint32_t f, e;
+        if (n == 0u) rdr_word_at(a->t.text, a->t.size, at, true, &f, &e);
+        else if (!next_word(&a->t, at, &f, &e)) break;
+        if (n == 8u || e > to) break;
+        s[n++] = (span_t){f, at = e};
+    }
+    if (n > 1u && s[n - 1u].to == to) return offer_phrase(k, &a->t, s, n);
+    char w[RDR_WORD_MAX];
+    return offer(k, w, rdr_dict_normal(a->t.text + from, a->length, w), 2u, from, to, &taken);
+}
+
+static bool one_word(const rdr_ask_t *a)
+{
+    for (uint32_t i = 0u; i < a->length; ++i) {
+        if (space_at(a->t.text + a->at.offset + i, a->length - i) != 0u) return false;
+    }
+    return true;
+}
+
+static cart_err_t find_entries(rdr_dict_t *k, const rdr_ask_t *a)
+{
+    const uint64_t ask[5] = {a->book, a->at.chapter, a->at.offset, a->length, a->vocabulary};
+    const uint64_t key = rdr_hash(0u, ask, sizeof(ask)) | 1u;
+    if (key == k->asked) return CART_OK;
+    k->asked = 0u;
+    k->found = 0u;
+    const cart_err_t err = one_word(a) ? offer_word(k, a) : offer_selection(k, a);
+    if (err == CART_OK) k->asked = key;
+    return err;
+}
+
+static uint32_t chosen(const rdr_dict_t *k, uint32_t index) { return index < k->found ? index : k->suits; }
+
+cart_err_t rdr_dict_lookup(rdr_dict_t *k, const rdr_ask_t *a, uint32_t index, cart_reader_word_t *head, cart_wr_t *text)
+{
     *head = (cart_reader_word_t){0};
     cart_err_t err = rdr_dict_load(k);
+    if (err == CART_OK) err = find_entries(k, a);
+    if (err != CART_OK || k->found == 0u) return err;
+    const rdr_sense_t *e = &k->entry[chosen(k, index)];
+    err = want_block(k, e->word, e->len);
     if (err != CART_OK) return err;
-    uint32_t len = rdr_dict_normal(s, n, w);
-    const uint32_t whole = len;
-    if (len == 0u) return CART_OK;
-    const found_t f = find_word(k, w, &len);
-    err = find_entry(k, w, whole, head, text);
-    if (err == CART_ERR_NOT_FOUND && len != whole) err = find_entry(k, w, len, head, text);
-    if (err == CART_ERR_NOT_FOUND && f.base != NONE) {
-        const cart_rd_t base = word_of(k, f.base);
-        err = find_entry(k, (const char *)base.buf, (uint32_t)base.len, head, text);
+    for (uint32_t i = 0u; i < k->found; ++i) {
+        if (i != 0u) cart_wr_u8(text, '\n');
+        cart_wr_bytes(text, (const uint8_t *)k->entry[i].word, k->entry[i].len);
     }
-    if (err != CART_OK && err != CART_ERR_NOT_FOUND) return err;
-    if (err == CART_OK) head->flags |= CART_READER_WORD_FOUND;
-    if (f.self == NONE && f.base == NONE) return CART_OK;
-    head->flags |= CART_READER_WORD_COMMON;
-    if ((f.self != NONE && is_known(k, f.self)) || (f.base != NONE && is_known(k, f.base))) head->flags |= CART_READER_WORD_KNOWN;
+    head->names_len = (uint16_t)text->len;
+    uint16_t *const len[4] = {&head->word_len, &head->phonetic_len, &head->meaning_len, &head->definition_len};
+    static const uint16_t max[4] = {RDR_WORD_MAX, 128u, CART_READER_MEANING_MAX, CART_READER_MEANING_MAX};
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        (void)collect(k->block, k->block_size, e->word, e->len, E_WRITTEN + i, max[i], text, len[i]);
+        if (i == 0u && head->word_len == 0u) head->word_len = put_text(text, cart_rd_init((const uint8_t *)e->word, e->len), RDR_WORD_MAX, false);
+    }
+    cart_rd_t gloss;
+    head->count = (uint16_t)k->found;
+    head->index = (uint16_t)chosen(k, index);
+    head->state = (uint16_t)(rdr_words_can(k) != CART_OK ? CART_READER_WORD_FIXED : rdr_words_state(k, e->word, e->len, &gloss));
     return CART_OK;
+}
+
+/* ---- Marks ---- */
+
+static bool is_any(const char *s, size_t n, const char *const *of, size_t *len)
+{
+    for (; *of; ++of) {
+        *len = strlen(*of);
+        if (*len <= n && memcmp(s, *of, *len) == 0) return true;
+    }
+    return false;
+}
+
+/* The first meaning that is short and Chinese, as ecdict2ikd of InkBook has them;
+ * or else as much as there is room for. */
+static uint32_t short_meaning(const char *s, size_t n, char out[RDR_GLOSS_MAX])
+{
+    static const char *const ends[] = {",", ";", "，", "；", "、", "/", "。", "\n", "|", ":", NULL};
+    static const char *const open[] = {"(", "[", "（", "【", "<", "{", NULL}, *const shut[] = {")", "]", "）", "】", ">", "}", NULL};
+    uint32_t len = 0u, chars = 0u, first = 0u;
+    bool fits = true, line = true;
+    size_t skip = 0u;
+    for (size_t i = 0u; i <= n;) {
+        if (line) { /* behind "vt. " */
+            size_t p = i;
+            while (p < n && s[p] >= 'a' && s[p] <= 'z') ++p;
+            if (p != i && p - i <= 6u && p < n && s[p] == '.') i = p + 1u;
+            line = false;
+        }
+        if (i == n || is_any(s + i, n - i, ends, &skip)) {
+            if (fits && len != 0u && chars <= 7u) return len;
+            if (i == n) break;
+            line = s[i] == '\n';
+            i += skip;
+            len = chars = 0u;
+            fits = true;
+            continue;
+        }
+        if (is_any(s + i, n - i, open, &skip)) {
+            size_t p = i + skip;
+            while (p < n && s[p] != '\n' && !is_any(s + p, n - p, shut, &skip)) ++p;
+            if (p < n && s[p] != '\n') {
+                i = p + skip;
+                continue;
+            }
+            skip = 1u;
+        }
+        const uint8_t c = (uint8_t)s[i];
+        size_t bytes = c < 0x80u ? 1u : c < 0xE0u ? 2u : c < 0xF0u ? 3u : 4u;
+        if (bytes > n - i) bytes = n - i;
+        if (c != ' ') {
+            if ((c < 0xE4u || c > 0xE9u) && !(bytes == 3u && memcmp(s + i, "…", 3u) == 0)) fits = false;
+            if (len + bytes > 48u) fits = false;
+            if (fits) {
+                memcpy(out + len, s + i, bytes);
+                len += (uint32_t)bytes;
+                ++chars;
+            }
+        }
+        i += bytes;
+    }
+    /* Nothing so short: the beginning of the first line. */
+    while (first < n && first < RDR_GLOSS_MAX / 2u && s[first] != '\n') ++first;
+    while (first > 0u && first < n && ((uint8_t)s[first] & 0xC0u) == 0x80u) --first;
+    memcpy(out, s, first);
+    return first;
+}
+
+cart_err_t rdr_dict_entry(rdr_dict_t *k, const rdr_ask_t *a, uint32_t index, const rdr_sense_t **out)
+{
+    cart_err_t err = rdr_dict_load(k);
+    if (err == CART_OK) err = find_entries(k, a);
+    if (err != CART_OK) return err;
+    if (index >= k->found) return CART_ERR_NOT_FOUND;
+    *out = &k->entry[index];
+    return CART_OK;
+}
+
+/* One that the common words have no meaning for brings its own. */
+static cart_err_t gloss_of(rdr_dict_t *k, const rdr_sense_t *e, char out[RDR_GLOSS_MAX], uint32_t *len)
+{
+    *len = 0u;
+    const uint32_t i = find(k, COMMON, k->commons, e->word, e->len);
+    if (i != NONE && le16(entry(k, COMMON, i) + 10) != 0u) return CART_OK;
+    cart_err_t err = want_block(k, e->word, e->len);
+    if (err != CART_OK) return err;
+    char *text = (char *)take(k, CART_READER_MEANING_MAX);
+    if (!text) return CART_ERR_NOMEM;
+    uint16_t n = 0u;
+    cart_wr_t w = cart_wr_init((uint8_t *)text, CART_READER_MEANING_MAX);
+    (void)collect(k->block, k->block_size, e->word, e->len, E_MEANING, CART_READER_MEANING_MAX, &w, &n);
+    *len = short_meaning(text, n, out);
+    give(k, text);
+    return CART_OK;
+}
+
+cart_err_t rdr_dict_mark(rdr_dict_t *k, const rdr_writer_t *by, const rdr_sense_t *e, uint32_t state, rdr_told_t *told)
+{
+    char gloss[RDR_GLOSS_MAX];
+    uint32_t n = 0u;
+    if (state == CART_READER_WORD_UNKNOWN) {
+        const cart_err_t err = gloss_of(k, e, gloss, &n);
+        if (err != CART_OK) return err;
+    }
+    told->gloss = cart_rd_init((const uint8_t *)gloss, n);
+    return rdr_words_set(k, by, e->word, e->len, state, told);
 }

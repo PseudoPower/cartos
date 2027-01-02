@@ -274,20 +274,18 @@ typedef struct {
     const rdr_view_t *view;
     int32_t          lift;
     int32_t          free_from; /* right of the gloss before */
-    uint32_t         from, to;  /* the word under way */
+    uint32_t         from, to;  /* the word or phrase under way */
+    cart_rd_t        gloss;
     int32_t          x0, x1;
+    uint32_t         last;      /* of the page */
     bool             any;
 } gloss_t;
 
 static void end_word(gloss_t *g)
 {
-    const char *words = g->d->session.cur.view.text;
-    const uint32_t from = g->from, to = g->to;
-    cart_rd_t text;
-    g->from = g->to = 0u;
-    /* Not in two parts */
-    if (from == to || from < g->line->text_offset || to > g->line->text_offset + g->line->text_len) return;
-    if (!rdr_dict_gloss(g->d->dict, words + from, to - from, g->view->style.vocabulary, &text)) return;
+    const cart_rd_t text = g->gloss;
+    g->gloss = cart_rd_init(NULL, 0u);
+    if (text.len == 0u) return;
     const int32_t px = rdr_gloss_px(g->view->style.font_px);
     const rd_text_style_t style = {.size_px = (uint16_t)px};
     const rd_face_t *f = g->d->font.resolve(g->d->font.ctx, &style);
@@ -306,13 +304,19 @@ static void end_word(gloss_t *g)
 static void on_word(uint32_t at, uint32_t len, int16_t x, int16_t y, int16_t advance, void *ctx)
 {
     gloss_t *g = (gloss_t *)ctx;
-    const char *text = g->d->session.cur.view.text;
+    const rdr_text_t t = {.text = g->d->session.cur.view.text, .size = g->d->session.cur.view.text_size};
     (void)y;
     if (len == 0u) return;
     if (at >= g->to) {
         end_word(g);
-        if (((uint8_t)text[at] | 0x20u) < 'a' || ((uint8_t)text[at] | 0x20u) > 'z') return;
-        rdr_word_at(text, g->d->session.cur.view.text_size, at, false, &g->from, &g->to);
+        if (((uint8_t)t.text[at] | 0x20u) < 'a' || ((uint8_t)t.text[at] | 0x20u) > 'z') return;
+        uint32_t end = at;
+        rdr_word_at(t.text, t.size, at, false, &g->from, &g->to);
+        if (g->from != at) return; /* begun on another line, without its meaning */
+        const uint32_t word = g->to;
+        if (!rdr_dict_gloss(g->d->dict, &t, at, g->last, g->view->style.vocabulary, &end, &g->gloss)) g->gloss.len = 0u;
+        else if (end > word) g->to = end;
+        if (word > g->line->text_offset + g->line->text_len) g->gloss.len = 0u; /* in two parts */
         g->x0 = x;
     }
     g->x1 = x + advance;
@@ -321,6 +325,10 @@ static void on_word(uint32_t at, uint32_t len, int16_t x, int16_t y, int16_t adv
 static bool paint_glosses(rdr_doc_t *d, const canvas_t *c, const rdr_view_t *v, const rd_item_t *items, uint32_t n)
 {
     gloss_t g = {.d = d, .c = c, .view = v, .lift = lift_of(d, v)};
+    for (uint32_t i = 0u; i < n; ++i) {
+        const uint32_t end = items[i].kind == (uint8_t)RD_ITEM_TEXT_LINE ? items[i].text_offset + items[i].text_len : 0u;
+        if (end > g.last) g.last = end;
+    }
     for (uint32_t i = 0u; i < n; ++i) {
         if (items[i].kind != (uint8_t)RD_ITEM_TEXT_LINE || items[i].text_len == 0u) continue;
         g.line = &items[i];

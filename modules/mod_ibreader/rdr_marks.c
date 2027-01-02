@@ -520,12 +520,7 @@ static uint32_t tail_of(const char *p, uint32_t n, uint32_t max)
 static void edit_start(rdr_doc_t *d, const rdr_text_t *t, uint32_t offset, bool quote)
 {
     rdr_marks_t *m = &d->marks;
-    const cart_reader_page_t at = {.start = {t->chapter, offset}};
-    rdr_anchor_t a = {
-        .uid = rdr_doc_uid(d, t->chapter), .chapter = t->chapter, .text_size = t->size, .text_crc = t->crc,
-        .parts = rdr_doc_parts(d, &at)
-    };
-    rdr_anchor_set(&a, t->text, t->size, offset);
+    rdr_anchor_t a = rdr_doc_anchor(d, t, offset);
     if (!quote) a.quote_len = 0u;
     cart_wr_t w = cart_wr_init(m->anchor, sizeof(m->anchor));
     rdr_anchor_encode(&w, &a);

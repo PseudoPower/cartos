@@ -371,6 +371,7 @@ static void test_books(void)
     void *b = open_for_reader("1001", &info);
     void *none = NULL;
     assert(info.chapters == 4u && info.chapter == 1u && !info.english && strncmp(info.id, "weread:1001:", 12u) == 0);
+    assert(strcmp(info.title, "渡口夜话") == 0);
     assert(books.open(books.ctx, gen + 1u, "1001", 4u, &info, &none) == CART_ERR_DENIED); /* another application */
     assert(books.open(books.ctx, gen, "1002", 4u, &info, &none) == CART_ERR_NOT_FOUND);
     assert(mod_weread_destroy(mod) == CART_ERR_BUSY);

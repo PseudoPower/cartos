@@ -43,12 +43,17 @@
  *                           text[96] note[96]                           212 B
  *   GET_NOTE      doc:u32 mark:u32 -> CART_TYPE_BLOB with the whole note, which
  *                 may be longer than MARK takes; no handle if there is none
- *   LOOKUP        doc:u32 location length:u32   text of the book, 16 B
- *                 -> CART_TYPE_BLOB with the word, how it sounds, what it means and
- *                    a definition in its own language, one behind the other;
- *                    flags:u16 and the length of each:u16, reserved:u16   12 B
- *                 no handle if nothing was found. NOT_FOUND without a dictionary
- *   KNOW          doc:u32 on:u16 word_len:u16 word   -> nothing
+ *   LOOKUP        doc:u32 location length:u32 index:u16 0:u16   text of the book:
+ *                 a word, or some                                         20 B
+ *                 -> CART_TYPE_BLOB with the names of the entries that may be
+ *                    meant, a line each: the word, its base, phrases it is part of;
+ *                    then of one of them how it is written, how it sounds, what it
+ *                    means and a definition in its own language, one behind the
+ *                    other; state:u16 index:u16 count:u16 and five lengths:u16 16 B
+ *                 index is the entry wanted, CART_READER_KEEP the one that suits
+ *                 best. No handle if nothing was found. NOT_FOUND without a
+ *                 dictionary
+ *   MARK_WORD     as LOOKUP, with the index it gave and state:u16 -> nothing
  * Synchronous:
  *   SET_STYLE     doc:u32 font_px:u16 line_percent:u16 margin_x:u16 margin_y:u16
  *                 justify:u8 reserved:u8 vocabulary:u16  used by later RENDER  16 B
@@ -82,8 +87,8 @@
  * that service for it and try again. What others have marked has fine dots below.
  *
  * With a vocabulary other than 0, less common words of an English book have a
- * short meaning above them, unless KNOW has said that they are known. Words come
- * from a dictionary on the card. */
+ * short meaning above them. Words that are marked as known have none; unknown ones,
+ * and phrases, always have. Words come from a dictionary on the card. */
 #include "cart_abi_wire.h"
 
 #define CART_READER_SERVICE "reader"
@@ -94,7 +99,7 @@ enum {
     CART_READER_OP_PREFETCH = 4, CART_READER_OP_GET_TOC = 5,
     CART_READER_OP_SELECT = 6, CART_READER_OP_MARK = 7, CART_READER_OP_UNMARK = 8,
     CART_READER_OP_BOOKMARK = 9, CART_READER_OP_GET_MARKS = 10, CART_READER_OP_GET_NOTE = 11,
-    CART_READER_OP_LOOKUP = 12, CART_READER_OP_KNOW = 13, CART_READER_OP_GET_STYLE = 14,
+    CART_READER_OP_LOOKUP = 12, CART_READER_OP_MARK_WORD = 13, CART_READER_OP_GET_STYLE = 14,
     CART_READER_OP_SET_STYLE = 16, CART_READER_OP_GET_PROGRESS = 17, CART_READER_OP_RESOLVE = 18,
     CART_READER_OP_GET_STATE = 19, CART_READER_OP_GET_PLACE = 20
 };
@@ -117,9 +122,10 @@ enum {
 #define CART_READER_EXCERPT_MAX   96u   /* including NUL */
 #define CART_READER_NOTE_MAX      1024u /* bytes of UTF-8 in MARK */
 #define CART_READER_KEEP          0xFFFFu
-#define CART_READER_LOOKUP_SIZE   16u
-#define CART_READER_WORD_SIZE     12u
+#define CART_READER_LOOKUP_SIZE   20u
+#define CART_READER_WORD_SIZE     16u
 #define CART_READER_WORD_MAX      255u  /* bytes */
+#define CART_READER_ENTRIES       4u    /* at most, of one LOOKUP */
 #define CART_READER_MEANING_MAX   1000u /* bytes, of the definition too */
 
 typedef struct {
@@ -620,81 +626,74 @@ static inline bool cart_reader_mark_decode(cart_rd_t *r, cart_reader_mark_t *out
 
 /* ---- Words ---- */
 
-static inline void cart_reader_lookup_encode(cart_wr_t *w, cart_handle_t doc, cart_reader_loc_t at, uint32_t length)
-{
-    cart_wr_u32(w, doc);
-    cart_reader_loc_encode(w, at);
-    cart_wr_u32(w, length);
-}
-
-static inline bool cart_reader_lookup_decode(const uint8_t *buf, size_t len, cart_handle_t *doc, cart_reader_loc_t *at,
-                                             uint32_t *length)
-{
-    cart_rd_t r = cart_rd_init(buf, len);
-    *doc = cart_rd_u32(&r);
-    *at = cart_reader_loc_decode(&r);
-    *length = cart_rd_u32(&r);
-    return cart_rd_done(&r) && *length != 0u;
-}
-
 enum {
-    CART_READER_WORD_FOUND = 1u << 0,
-    CART_READER_WORD_COMMON = 1u << 1, /* may have a gloss, and KNOW takes it */
-    CART_READER_WORD_KNOWN = 1u << 2
+    CART_READER_WORD_UNMARKED = 0,
+    CART_READER_WORD_KNOWN = 1,
+    CART_READER_WORD_UNKNOWN = 2,
+    CART_READER_WORD_FIXED = 3 /* from LOOKUP only: nothing can be kept */
 };
 
-/* What the blob holds, in this order. */
 typedef struct {
-    uint16_t flags;
-    uint16_t word_len, phonetic_len, meaning_len, definition_len;
+    cart_handle_t     doc;
+    cart_reader_loc_t at;
+    uint32_t          length;
+    uint16_t          index;
+    uint16_t          state; /* of MARK_WORD */
+} cart_reader_lookup_t;
+
+static inline void cart_reader_lookup_encode(cart_wr_t *w, const cart_reader_lookup_t *q)
+{
+    cart_wr_u32(w, q->doc);
+    cart_reader_loc_encode(w, q->at);
+    cart_wr_u32(w, q->length);
+    cart_wr_u16(w, q->index);
+    cart_wr_u16(w, q->state);
+}
+
+static inline bool cart_reader_lookup_decode(const uint8_t *buf, size_t len, cart_reader_lookup_t *out)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    out->doc = cart_rd_u32(&r);
+    out->at = cart_reader_loc_decode(&r);
+    out->length = cart_rd_u32(&r);
+    out->index = cart_rd_u16(&r);
+    out->state = cart_rd_u16(&r);
+    return cart_rd_done(&r) && out->length != 0u && (out->index < CART_READER_ENTRIES || out->index == CART_READER_KEEP) &&
+           out->state <= CART_READER_WORD_UNKNOWN;
+}
+
+/* What the blob holds, in this order. count 0: nothing was found. */
+typedef struct {
+    uint16_t state, index, count;
+    uint16_t names_len, word_len, phonetic_len, meaning_len, definition_len;
 } cart_reader_word_t;
 
 static inline void cart_reader_word_encode(cart_wr_t *w, const cart_reader_word_t *h)
 {
-    cart_wr_u16(w, h->flags);
+    cart_wr_u16(w, h->state);
+    cart_wr_u16(w, h->index);
+    cart_wr_u16(w, h->count);
+    cart_wr_u16(w, h->names_len);
     cart_wr_u16(w, h->word_len);
     cart_wr_u16(w, h->phonetic_len);
     cart_wr_u16(w, h->meaning_len);
     cart_wr_u16(w, h->definition_len);
-    cart_wr_u16(w, 0u);
 }
 
 static inline bool cart_reader_word_decode(const uint8_t *buf, size_t len, cart_reader_word_t *out)
 {
     cart_rd_t r = cart_rd_init(buf, len);
-    out->flags = cart_rd_u16(&r);
+    out->state = cart_rd_u16(&r);
+    out->index = cart_rd_u16(&r);
+    out->count = cart_rd_u16(&r);
+    out->names_len = cart_rd_u16(&r);
     out->word_len = cart_rd_u16(&r);
     out->phonetic_len = cart_rd_u16(&r);
     out->meaning_len = cart_rd_u16(&r);
     out->definition_len = cart_rd_u16(&r);
-    cart_rd_zero(&r, 2u);
-    return cart_rd_done(&r) && out->flags <= 7u && out->word_len <= CART_READER_WORD_MAX &&
+    return cart_rd_done(&r) && out->state <= CART_READER_WORD_FIXED && out->count <= CART_READER_ENTRIES &&
+           (out->count == 0u ? out->index == 0u : out->index < out->count) && out->word_len <= CART_READER_WORD_MAX &&
            out->meaning_len <= CART_READER_MEANING_MAX && out->definition_len <= CART_READER_MEANING_MAX;
-}
-
-static inline void cart_reader_know_encode(cart_wr_t *w, cart_handle_t doc, bool on, const char *word, size_t word_len)
-{
-    if (word_len == 0u || word_len > CART_READER_WORD_MAX || !cart_utf8_valid((const uint8_t *)word, word_len)) {
-        w->bad = true;
-        return;
-    }
-    cart_wr_u32(w, doc);
-    cart_wr_u16(w, on ? 1u : 0u);
-    cart_wr_u16(w, (uint16_t)word_len);
-    cart_wr_bytes(w, word, word_len);
-}
-
-static inline bool cart_reader_know_decode(const uint8_t *buf, size_t len, cart_handle_t *doc, bool *on,
-                                           const uint8_t **word, uint16_t *word_len)
-{
-    cart_rd_t r = cart_rd_init(buf, len);
-    *doc = cart_rd_u32(&r);
-    const uint16_t know = cart_rd_u16(&r);
-    *on = know == 1u;
-    *word_len = cart_rd_u16(&r);
-    *word = cart_rd_take(&r, *word_len);
-    return cart_rd_done(&r) && know <= 1u && *word_len != 0u && *word_len <= CART_READER_WORD_MAX &&
-           cart_utf8_valid(*word, *word_len);
 }
 
 #endif /* CARTOS_READER_V1_H */

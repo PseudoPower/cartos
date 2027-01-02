@@ -19,7 +19,7 @@ typedef struct {
     cart_reader_loc_t     at;
     uint8_t               hint;
     cart_reader_toc_req_t toc;   /* and GET_MARKS */
-    uint32_t              mark;  /* GET_NOTE, UNMARK; BOOKMARK, KNOW: on; LOOKUP: length */
+    uint32_t              mark;  /* GET_NOTE, UNMARK; BOOKMARK: on; LOOKUP, MARK_WORD: length */
     uint16_t              style; /* MARK, with the note in blob; SELECT: how */
     uint16_t              note_len; /* KNOW: of the word */
     int16_t               x, y;
@@ -192,14 +192,24 @@ static void note_place(mod_ibreader_t *m, rdr_doc_t *d, const rdr_page_t *page)
     unlock(m);
 }
 
-/* With nothing else to do: until the place has to be written. */
+static bool place_due(mod_ibreader_t *m)
+{
+    lock(m);
+    const bool due = m->place.unsaved && m->place.due <= m->sys.now_us(m->sys.ctx);
+    unlock(m);
+    return due;
+}
+
+/* With nothing else to do: until the place or the words have to be written. */
 static uint32_t place_wait(mod_ibreader_t *m)
 {
     lock(m);
     const uint64_t now = m->sys.now_us(m->sys.ctx), due = m->place.due;
     const bool unsaved = m->place.unsaved, style = m->style.unsaved;
     unlock(m);
-    return style ? CART_WORK_NOW : !unsaved ? CART_WORK_IDLE : due <= now ? CART_WORK_NOW : (uint32_t)(due - now);
+    const uint64_t words = rdr_words_wait(&m->dict), place = !unsaved ? UINT64_MAX : due <= now ? 0u : due - now;
+    const uint64_t wait = words < place ? words : place;
+    return style || wait == 0u ? CART_WORK_NOW : wait == UINT64_MAX ? CART_WORK_IDLE : (uint32_t)wait;
 }
 
 /* Charged, then allocated. */
@@ -323,6 +333,7 @@ static void doc_dtor(void *ptr, void *ctx)
     if (left) m->place.due = 0u;
     unlock(m);
     doc_drop(d);
+    rdr_words_hurry(&m->dict);
     if (left || atomic_load(&m->dict.held)) cart_notify(&m->cfg.notify);
 }
 
@@ -490,7 +501,9 @@ static cart_err_t do_marks(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async
     const rdr_view_t view = d->last_view;
     const cart_reader_loc_t at = d->last_meta.start;
     unlock(m);
-    const bool on_page = j->op == CART_READER_OP_SELECT || j->op == CART_READER_OP_BOOKMARK || j->op == CART_READER_OP_LOOKUP;
+    const bool on_page = j->op == CART_READER_OP_SELECT || j->op == CART_READER_OP_BOOKMARK ||
+                         j->op == CART_READER_OP_LOOKUP || j->op == CART_READER_OP_MARK_WORD;
+    const cart_reader_lookup_t look = {.at = j->at, .length = j->mark, .index = (uint16_t)j->x, .state = j->style};
     if (!shown && on_page) return CART_ERR_INVALID;
     switch (j->op) {
     case CART_READER_OP_SELECT: {
@@ -513,15 +526,15 @@ static cart_err_t do_marks(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async
     case CART_READER_OP_LOOKUP: {
         cart_reader_word_t head;
         cart_wr_t text = cart_wr_init(j->blob->data, j->blob->cap);
-        err = rdr_doc_lookup(d, &view, j->at, j->mark, &head, &text);
+        err = rdr_doc_lookup(d, &view, &look, &head, &text);
         if (err == CART_OK && text.bad) err = CART_ERR_FAULT;
         if (err != CART_OK) return err;
         cart_reader_word_encode(w, &head);
         if (text.len != 0u) hand_over(j, text.len, res);
         return CART_OK;
     }
-    case CART_READER_OP_KNOW:
-        return rdr_dict_know(&m->dict, &by, (const char *)j->blob->data, j->note_len, j->mark != 0u);
+    case CART_READER_OP_MARK_WORD:
+        return rdr_doc_mark_word(d, &by, &view, &look);
     case CART_READER_OP_BOOKMARK:
         return rdr_doc_bookmark(d, &by, &view, at, j->mark != 0u);
     case CART_READER_OP_GET_NOTE:
@@ -627,7 +640,8 @@ uint32_t mod_ibreader_work(void *ctx)
     if (m->queued == 0u) {
         unlock(m);
         save_style(m);
-        if (place_wait(m) == CART_WORK_NOW) save_place(m);
+        if (place_due(m)) save_place(m);
+        if (rdr_words_wait(&m->dict) == 0u) rdr_words_save(&m->dict);
         if (atomic_load(&m->dict.held) && atomic_load(&m->alive) == 0u) rdr_dict_free(&m->dict); /* no book is open */
         return step(m);
     }
@@ -664,7 +678,7 @@ bool mod_ibreader_busy(mod_ibreader_t *m)
     const bool busy = m->queued != 0u || m->running || (m->shelving && !atomic_load(&m->held)) ||
                       m->place.writing || (m->place.unsaved && m->place.due == 0u) || m->style.unsaved || m->style.writing;
     unlock(m);
-    return busy;
+    return busy || rdr_words_busy(&m->dict);
 }
 
 void mod_ibreader_hold(mod_ibreader_t *m, bool on)
@@ -675,6 +689,7 @@ void mod_ibreader_hold(mod_ibreader_t *m, bool on)
     unlock(m);
     if (on) save_style(m);
     if (on) save_place(m);
+    if (on) rdr_words_save(&m->dict);
     else cart_notify(&m->cfg.notify);
 }
 
@@ -806,13 +821,14 @@ static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
         if (!cart_reader_pair_decode(req, len, &h, &j->mark)) return CART_ERR_INVALID;
         break;
     case CART_READER_OP_LOOKUP:
-        if (!cart_reader_lookup_decode(req, len, &h, &j->at, &j->mark)) return CART_ERR_INVALID;
-        break;
-    case CART_READER_OP_KNOW: {
-        bool on;
-        if (!cart_reader_know_decode(req, len, &h, &on, &mark.note, &mark.note_len)) return CART_ERR_INVALID;
-        j->mark = on ? 1u : 0u;
-        j->note_len = mark.note_len;
+    case CART_READER_OP_MARK_WORD: {
+        cart_reader_lookup_t look;
+        if (!cart_reader_lookup_decode(req, len, &look)) return CART_ERR_INVALID;
+        h = look.doc;
+        j->at = look.at;
+        j->mark = look.length;
+        j->x = look.index == CART_READER_KEEP ? -1 : (int16_t)look.index;
+        j->style = look.state;
         break;
     }
     case CART_READER_OP_GET_MARKS:
@@ -1012,6 +1028,7 @@ cart_err_t mod_ibreader_destroy(mod_ibreader_t *m)
     if (atomic_load(&m->alive) != 0u) return CART_ERR_BUSY;
     save_style(m);
     save_place(m);
+    rdr_words_save(&m->dict);
     if (mod_ibreader_busy(m)) return CART_ERR_BUSY;
     rdr_dict_free(&m->dict);
     m->sys.free_fn(m->sys.ctx, m);

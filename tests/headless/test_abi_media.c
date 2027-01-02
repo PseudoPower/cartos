@@ -182,51 +182,37 @@ static bool mark_ok(const uint8_t *b, size_t n)
 
 static bool lookup_ok(const uint8_t *b, size_t n)
 {
-    cart_handle_t doc;
-    cart_reader_loc_t at;
-    uint32_t length;
-    return cart_reader_lookup_decode(b, n, &doc, &at, &length) && doc == 1u && at.chapter == 2u && at.offset == 3u && length == 4u;
+    cart_reader_lookup_t q;
+    return cart_reader_lookup_decode(b, n, &q) && q.doc == 1u && q.at.chapter == 2u && q.at.offset == 3u &&
+           q.length == 4u && q.index == 1u && q.state == 2u;
 }
 static bool word_ok(const uint8_t *b, size_t n)
 {
     cart_reader_word_t h;
-    return cart_reader_word_decode(b, n, &h) && h.flags == 5u && h.word_len == 1u && h.phonetic_len == 2u &&
-           h.meaning_len == 3u && h.definition_len == 4u;
-}
-static bool know_ok(const uint8_t *b, size_t n)
-{
-    cart_handle_t doc;
-    bool on;
-    const uint8_t *word;
-    uint16_t len;
-    return cart_reader_know_decode(b, n, &doc, &on, &word, &len) && doc == 1u && on && len == 2u && memcmp(word, "ox", 2u) == 0;
+    return cart_reader_word_decode(b, n, &h) && h.state == 3u && h.index == 1u && h.count == 2u && h.names_len == 5u &&
+           h.word_len == 1u && h.phonetic_len == 2u && h.meaning_len == 3u && h.definition_len == 4u;
 }
 
 static void test_words(void)
 {
-    static const uint8_t lookup[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0};
+    static const uint8_t lookup[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 1, 0, 2, 0};
     cart_wr_t w = fresh();
-    cart_reader_lookup_encode(&w, 1u, (cart_reader_loc_t){2u, 3u}, 4u);
+    cart_reader_lookup_encode(&w, &(cart_reader_lookup_t){1u, {2u, 3u}, 4u, 1u, 2u});
     GOLDEN_ENCODED(w, lookup);
     golden_cuts(lookup, sizeof(lookup), lookup_ok);
     golden_poke(lookup, sizeof(lookup), 12u, 0u, lookup_ok);
+    golden_poke(lookup, sizeof(lookup), 16u, 4u, lookup_ok);
+    golden_poke(lookup, sizeof(lookup), 18u, 3u, lookup_ok);
 
-    static const uint8_t word[] = {5, 0, 1, 0, 2, 0, 3, 0, 4, 0, 0, 0};
+    static const uint8_t word[] = {3, 0, 1, 0, 2, 0, 5, 0, 1, 0, 2, 0, 3, 0, 4, 0};
     w = fresh();
-    cart_reader_word_encode(&w, &(cart_reader_word_t){5u, 1u, 2u, 3u, 4u});
+    cart_reader_word_encode(&w, &(cart_reader_word_t){3u, 1u, 2u, 5u, 1u, 2u, 3u, 4u});
     GOLDEN_ENCODED(w, word);
     golden_cuts(word, sizeof(word), word_ok);
-    golden_poke(word, sizeof(word), 0u, 8u, word_ok);
-    golden_poke(word, sizeof(word), 7u, 4u, word_ok);
-    golden_poke(word, sizeof(word), 10u, 1u, word_ok);
-
-    static const uint8_t know[] = {1, 0, 0, 0, 1, 0, 2, 0, 'o', 'x'};
-    w = fresh();
-    cart_reader_know_encode(&w, 1u, true, "ox", 2u);
-    GOLDEN_ENCODED(w, know);
-    golden_cuts(know, sizeof(know), know_ok);
-    golden_poke(know, sizeof(know), 4u, 2u, know_ok);
-    golden_poke(know, sizeof(know), 8u, 0xFFu, know_ok);
+    golden_poke(word, sizeof(word), 0u, 4u, word_ok);
+    golden_poke(word, sizeof(word), 2u, 2u, word_ok);
+    golden_poke(word, sizeof(word), 4u, 5u, word_ok);
+    golden_poke(word, sizeof(word), 13u, 4u, word_ok);
 }
 
 static void test_marks(void)

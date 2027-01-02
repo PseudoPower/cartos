@@ -1,10 +1,10 @@
 /* A dictionary on the card: words looked up, short meanings above them, and the
- * words a person knows, kept in a file as InkBook has it. */
+ * words and phrases a person knows or does not, kept in a file as InkBook has it. */
 #include "book_card.h"
 
 #include "ikb/ikb_codec.h"
 
-enum { LOOK = 4u, KNOW = 5u };
+enum { LOOK = 4u, MARK = 5u };
 
 /* ---- A small dictionary ---- */
 
@@ -26,11 +26,14 @@ static const struct { const char *form; uint32_t base; } forms[] = {{"best", 0u}
 static const char *const entries[][5] = {
     {"good", "good", "gud", "a. 好的", "a. having desirable qualities"},
     {"one", "one", "wʌn", "num. 一", NULL},
+    {"one two", "one two", NULL, "phr. （口）一二，又", NULL},
+    {"one two three", NULL, NULL, "vt. 这是一个很长很长的解释\n一二三", NULL},
+    {"quote", "quote", NULL, "引用", NULL},
     {"right side", NULL, NULL, "右边", NULL},
     {"three", "three", "θri:", "num. 三", "n. the cardinal number"},
     {"three", "Three", NULL, "三号", NULL},
 };
-#define SPLIT 3u /* the first of the second block */
+#define SPLIT 4u /* the first of the second block */
 
 static void add(const void *p, size_t n)
 {
@@ -182,19 +185,21 @@ static void vocabulary(cart_handle_t doc, uint16_t n)
     assert(!w.bad && drv_call(CART_READER_OP_SET_STYLE, req, w.len, NULL, NULL) == CART_OK);
 }
 
+#define BEST CART_READER_KEEP
+
 typedef struct {
     cart_err_t err;
-    uint16_t   flags;
-    char       word[256], phonetic[256], meaning[1001], definition[1001];
+    uint16_t   state, index, count;
+    char       names[300], word[256], phonetic[256], meaning[1001], definition[1001];
 } found_t;
 
-static found_t *lookup(cart_handle_t doc, uint32_t offset, uint32_t length)
+static found_t *lookup(cart_handle_t doc, uint32_t offset, uint32_t length, uint16_t index)
 {
     static found_t f;
     memset(&f, 0, sizeof(f));
     uint8_t req[CART_READER_LOOKUP_SIZE];
     cart_wr_t w = cart_wr_init(req, sizeof(req));
-    cart_reader_lookup_encode(&w, doc, (cart_reader_loc_t){1u, offset}, length);
+    cart_reader_lookup_encode(&w, &(cart_reader_lookup_t){doc, {1u, offset}, length, index, 0u});
     f.err = drv_start(LOOK, CART_READER_OP_LOOKUP, req, w.len);
     if (f.err != CART_OK) return &f;
     wait_for(LOOK);
@@ -203,13 +208,16 @@ static found_t *lookup(cart_handle_t doc, uint32_t offset, uint32_t length)
     if (f.err != CART_OK) return &f;
     cart_reader_word_t h;
     assert(cart_reader_word_decode(r->payload, r->len, &h));
-    f.flags = h.flags;
-    assert((r->handle != CART_HANDLE_INVALID) == ((h.flags & CART_READER_WORD_FOUND) != 0u));
+    f.state = h.state;
+    f.index = h.index;
+    f.count = h.count;
+    assert((r->handle != CART_HANDLE_INVALID) == (h.count != 0u));
     if (r->handle == CART_HANDLE_INVALID) return &f;
     const cart_blob_desc_t *b = (const cart_blob_desc_t *)cart_handle_get(env.host, r->handle, CART_TYPE_BLOB);
-    assert(b && b->len == (size_t)h.word_len + h.phonetic_len + h.meaning_len + h.definition_len);
+    assert(b && b->len == (size_t)h.names_len + h.word_len + h.phonetic_len + h.meaning_len + h.definition_len);
     const uint8_t *p = b->data;
-    memcpy(f.word, p, h.word_len);
+    memcpy(f.names, p, h.names_len);
+    memcpy(f.word, p += h.names_len, h.word_len);
     memcpy(f.phonetic, p += h.word_len, h.phonetic_len);
     memcpy(f.meaning, p += h.phonetic_len, h.meaning_len);
     memcpy(f.definition, p + h.meaning_len, h.definition_len);
@@ -217,17 +225,19 @@ static found_t *lookup(cart_handle_t doc, uint32_t offset, uint32_t length)
     return &f;
 }
 
-static cart_err_t know(cart_handle_t doc, const char *word, bool on)
+static cart_err_t mark(cart_handle_t doc, uint32_t offset, uint32_t length, uint16_t index, uint16_t state)
 {
-    uint8_t req[300];
+    uint8_t req[CART_READER_LOOKUP_SIZE];
     cart_wr_t w = cart_wr_init(req, sizeof(req));
-    cart_reader_know_encode(&w, doc, on, word, strlen(word));
-    assert(!w.bad);
-    const cart_err_t err = drv_start(KNOW, CART_READER_OP_KNOW, req, w.len);
+    cart_reader_lookup_encode(&w, &(cart_reader_lookup_t){doc, {1u, offset}, length, index, state});
+    const cart_err_t err = drv_start(MARK, CART_READER_OP_MARK_WORD, req, w.len);
     if (err != CART_OK) return err;
-    wait_for(KNOW);
-    return drv_result(KNOW)->err;
+    wait_for(MARK);
+    return drv_result(MARK)->err;
 }
+#define UNMARKED CART_READER_WORD_UNMARKED
+#define KNOWN    CART_READER_WORD_KNOWN
+#define UNKNOWN  CART_READER_WORD_UNKNOWN
 
 /* "First & best\nOne\xC2\xA0two three, four。\nRight side\nQuoted\nSecond half\n..." */
 #define AT_BEST  8u
@@ -247,20 +257,35 @@ static void test_lookup(void)
     assert((page(doc, 1u, 0u).at.flags & CART_READER_PAGE_ENGLISH) != 0u);
     assert(word(doc, AT_THREE, 5u).flags == CART_READER_SELECTION_WORD);
     (void)pick(doc, CART_READER_SELECT_CLEAR, 0, 0);
-    const found_t *f = lookup(doc, AT_THREE, 5u);
-    assert(f->err == CART_OK && f->flags == (CART_READER_WORD_FOUND | CART_READER_WORD_COMMON));
+    const found_t *f = lookup(doc, AT_THREE, 5u, BEST);
+    assert(f->err == CART_OK && f->state == UNMARKED && f->index == 0u);
+    assert(strcmp(f->names, "three\none two three") == 0 && f->count == 2u);
     assert(strcmp(f->word, "three") == 0 && strcmp(f->phonetic, "θri:") == 0);
     assert(strcmp(f->meaning, "num. 三\n三号") == 0 && strcmp(f->definition, "n. the cardinal number") == 0);
-    /* By its base, in capitals, more than one word, and nothing. */
-    f = lookup(doc, AT_BEST, 4u);
-    assert(f->err == CART_OK && strcmp(f->word, "good") == 0 && (f->flags & CART_READER_WORD_COMMON) != 0u);
-    f = lookup(doc, AT_ONE, 3u);
-    assert(strcmp(f->word, "one") == 0 && f->definition[0] == '\0');
-    f = lookup(doc, AT_RIGHT, 10u);
-    assert(f->flags == CART_READER_WORD_FOUND && strcmp(f->word, "right side") == 0 && f->phonetic[0] == '\0');
-    f = lookup(doc, AT_FOUR, 4u);
-    assert(f->err == CART_OK && f->flags == 0u);
-    assert(lookup(doc, 100000u, 4u)->err == CART_ERR_INVALID);
+    f = lookup(doc, AT_THREE, 5u, 1u);
+    assert(f->index == 1u && strcmp(f->word, "one two three") == 0);
+    /* By its base, in capitals, with phrases on both sides, and nothing. */
+    f = lookup(doc, AT_BEST, 4u, BEST);
+    assert(f->err == CART_OK && strcmp(f->names, "good") == 0 && strcmp(f->word, "good") == 0);
+    f = lookup(doc, AT_ONE, 3u, BEST);
+    assert(strcmp(f->names, "one\none two three\none two") == 0 && f->index == 0u && f->definition[0] == '\0');
+    f = lookup(doc, AT_TWO, 3u, 2u);
+    assert(strcmp(f->names, "one\none two three\none two") == 0 && strcmp(f->word, "one two") == 0);
+    f = lookup(doc, AT_FOUR, 4u, BEST);
+    assert(f->err == CART_OK && f->count == 0u && f->state == UNMARKED);
+    f = lookup(doc, AT_SIDE, 4u, BEST);
+    assert(strcmp(f->names, "right side") == 0);
+    /* Some words that were selected, and some that are no phrase. */
+    f = lookup(doc, AT_RIGHT, 10u, BEST);
+    assert(strcmp(f->names, "right side") == 0 && strcmp(f->word, "right side") == 0 && f->phonetic[0] == '\0');
+    f = lookup(doc, AT_ONE, 8u, BEST);
+    assert(strcmp(f->names, "one two") == 0);
+    assert(lookup(doc, AT_TWO, 9u, BEST)->count == 0u);
+    /* Of a word everybody knows it is the phrase that is meant. */
+    vocabulary(doc, 100u);
+    (void)page(doc, 1u, 0u);
+    assert(lookup(doc, AT_ONE, 3u, BEST)->index == 1u && lookup(doc, AT_THREE, 5u, BEST)->index == 0u);
+    assert(lookup(doc, 100000u, 4u, BEST)->err == CART_ERR_INVALID);
     finish();
 
     /* None there, or not one for this. */
@@ -272,8 +297,8 @@ static void test_lookup(void)
         const cart_handle_t d = open_book("book.epub");
         vocabulary(d, 4000u);
         assert((page(d, 1u, 0u).at.flags & (CART_READER_PAGE_ENGLISH | CART_READER_PAGE_GLOSSES)) == 0u);
-        assert(word(d, AT_THREE, 5u).flags == 0u && lookup(d, AT_THREE, 5u)->err == CART_ERR_NOT_FOUND);
-        assert(know(d, "three", true) == CART_ERR_NOT_FOUND);
+        assert(word(d, AT_THREE, 5u).flags == 0u && lookup(d, AT_THREE, 5u, BEST)->err == CART_ERR_NOT_FOUND);
+        assert(mark(d, AT_THREE, 5u, 0u, KNOWN) == CART_ERR_NOT_FOUND);
         finish();
     }
 }
@@ -294,6 +319,8 @@ static uint32_t glossed(cart_handle_t doc)
     }
     return seen;
 }
+#define ON_ONE   (1u << 1)
+#define ON_TWO   (1u << 2)
 #define ON_THREE (1u << 3)
 #define ON_QUOTE (1u << 6)
 
@@ -320,16 +347,16 @@ static void test_glosses(void)
     /* Known, by a form of it too; and no longer. */
     vocabulary(doc, 4000u);
     (void)page(doc, 1u, 0u);
-    assert(know(doc, "Quoted", true) == CART_OK && page(doc, 1u, 0u).look == page(doc, 1u, 0u).look);
-    assert(glossed(doc) == ON_THREE && know(doc, "four", true) == CART_ERR_NOT_FOUND);
-    assert((lookup(doc, AT_QUOTE, 6u)->flags & CART_READER_WORD_KNOWN) != 0u);
-    assert(know(doc, "three\xE2\x80\x99s", true) == CART_OK && glossed(doc) == 0u);
+    assert(mark(doc, AT_QUOTE, 6u, 0u, KNOWN) == CART_OK && page(doc, 1u, 0u).look == page(doc, 1u, 0u).look);
+    assert(glossed(doc) == ON_THREE && mark(doc, AT_FOUR, 4u, 0u, KNOWN) == CART_ERR_NOT_FOUND);
+    assert(lookup(doc, AT_QUOTE, 6u, BEST)->state == KNOWN);
+    assert(mark(doc, AT_THREE, 5u, 0u, KNOWN) == CART_OK && glossed(doc) == 0u);
     assert(page(doc, 1u, 0u).look == empty.look);
     finish();
     boot(true);
     doc = open_book("book.epub");
     assert(page(doc, 1u, 0u).look == empty.look); /* with the style of before */
-    assert(know(doc, "three", false) == CART_OK && know(doc, "quote", false) == CART_OK);
+    assert(mark(doc, AT_THREE, 5u, 0u, UNMARKED) == CART_OK && mark(doc, AT_QUOTE, 6u, 0u, UNMARKED) == CART_OK);
     assert(page(doc, 1u, 0u).look == both.look);
     finish();
 
@@ -376,7 +403,7 @@ static void test_file(void)
     cart_handle_t doc = open_book("book.epub");
     vocabulary(doc, 4000u);
     const shown_t both = page(doc, 1u, 0u);
-    assert(know(doc, "three", true) == CART_OK && know(doc, "three", true) == CART_OK);
+    assert(mark(doc, AT_THREE, 5u, 0u, KNOWN) == CART_OK && mark(doc, AT_THREE, 5u, 0u, KNOWN) == CART_OK);
     finish();
     load_words();
     assert(words_len > 32u && memcmp(words, "IKU1\1\0\4\0", 8u) == 0 && le(words + 12, 4u) == 1u);
@@ -396,7 +423,7 @@ static void test_file(void)
     doc = open_book("book.epub");
     vocabulary(doc, 4000u);
     assert(page(doc, 1u, 0u).look != both.look);
-    assert(know(doc, "three", false) == CART_OK && know(doc, "good", true) == CART_OK);
+    assert(mark(doc, AT_THREE, 5u, 0u, UNMARKED) == CART_OK && mark(doc, AT_BEST, 4u, 0u, KNOWN) == CART_OK);
     assert(page(doc, 1u, 0u).look == both.look);
     finish();
     load_words();
@@ -412,7 +439,7 @@ static void test_file(void)
         doc = open_book("book.epub");
         vocabulary(doc, 4000u);
         assert(page(doc, 1u, 0u).look == both.look);
-        assert(know(doc, "three", true) == (i == 0u ? CART_ERR_VERSION : CART_OK));
+        assert(mark(doc, AT_THREE, 5u, 0u, KNOWN) == (i == 0u ? CART_ERR_VERSION : CART_OK));
         assert((page(doc, 1u, 0u).look == both.look) == (i == 0u));
         finish();
         assert(there(WORDS ".bad") == (i == 1u));
@@ -440,15 +467,102 @@ static void test_damage(void)
         const cart_handle_t doc = open_book("book.epub");
         vocabulary(doc, 4000u);
         assert(page(doc, 1u, 0u).err == CART_OK);
-        (void)lookup(doc, AT_THREE, 5u);
-        (void)lookup(doc, AT_BEST, 4u);
+        (void)lookup(doc, AT_THREE, 5u, BEST);
+        (void)mark(doc, AT_THREE, 5u, 1u, UNKNOWN);
+        (void)lookup(doc, AT_BEST, 4u, BEST);
         finish();
     }
+}
+
+/* ---- Unknown ---- */
+
+/* The field of the only record, or of the last one. */
+static const uint8_t *field_of(uint32_t tag, uint32_t *len)
+{
+    size_t at = 32u;
+    for (uint32_t i = 1u; i < le(words + 12, 4u); ++i) at += 4u + le(words + at, 4u);
+    const size_t last = at + 4u + le(words + at, 4u);
+    for (at += 4u; at + 4u <= last; at += 4u + *len) {
+        *len = le(words + at + 2u, 2u);
+        if (le(words + at, 2u) == tag) return words + at + 4u;
+    }
+    *len = 0u;
+    return NULL;
+}
+static bool has(uint32_t tag, const char *text)
+{
+    uint32_t n;
+    const uint8_t *p = field_of(tag, &n);
+    return !text ? p == NULL : p && n == strlen(text) && memcmp(p, text, n) == 0;
+}
+
+static void test_unknown(void)
+{
+    uint32_t n;
+    new_card(true);
+    boot(true);
+    mod_ibreader_hold(mod, false);
+    cart_handle_t doc = open_book("book.epub");
+    vocabulary(doc, 5000u);
+    const shown_t empty = page(doc, 1u, 0u);
+    assert(glossed(doc) == 0u);
+    /* One that is common, one that is a form of it, and a phrase. */
+    assert(mark(doc, AT_THREE, 5u, 0u, UNKNOWN) == CART_OK && glossed(doc) == ON_THREE);
+    const shown_t word = page(doc, 1u, 0u);
+    assert(word.look != empty.look && lookup(doc, AT_THREE, 5u, 0u)->state == UNKNOWN);
+    assert(!there(WORDS)); /* not with every word */
+    mod_ibreader_hold(mod, true);
+    assert(there(WORDS) && !mod_ibreader_busy(mod));
+    mod_ibreader_hold(mod, false);
+    load_words();
+    assert(has(1u, "three") && has(2u, "\2") && has(6u, NULL) && has(7u, "One\xC2\xA0two three, four。") && has(8u, "three"));
+    assert(field_of(9u, &n) && n == 8u && field_of(10u, &n) && n != 0u && field_of(11u, &n) && n >= 32u);
+
+    assert(mark(doc, AT_TWO, 3u, 1u, UNKNOWN) == CART_OK && glossed(doc) == (ON_ONE | ON_TWO | ON_THREE));
+    const shown_t phrase = page(doc, 1u, 0u); /* and not "three" too */
+    assert(phrase.look != word.look && phrase.look != empty.look);
+    assert(lookup(doc, AT_THREE, 5u, 1u)->state == UNKNOWN);
+    clock_us += 4000000u;
+    (void)mod_ibreader_work(mod);
+    load_words();
+    assert(le(words + 12, 4u) == 1u);
+    clock_us += 1000000u; /* by itself, a little later */
+    (void)mod_ibreader_work(mod);
+    load_words();
+    assert(le(words + 12, 4u) == 2u && has(1u, "one two three") && has(6u, "一二三") && has(8u, "One\xC2\xA0two three"));
+    /* The shorter one is not shown in it, but without it. */
+    assert(mark(doc, AT_ONE, 3u, 2u, UNKNOWN) == CART_OK && page(doc, 1u, 0u).look == phrase.look);
+    assert(mark(doc, AT_ONE, 3u, 1u, UNMARKED) == CART_OK && page(doc, 1u, 0u).look != phrase.look);
+    assert(glossed(doc) == (ON_ONE | ON_TWO | ON_THREE));
+    finish();
+    load_words();
+    assert(le(words + 12, 4u) == 3u && has(1u, "one two") && has(6u, "一二"));
+
+    /* After a start; none at all with the vocabulary at 0; known again. */
+    boot(true);
+    doc = open_book("book.epub");
+    (void)page(doc, 1u, 0u);
+    assert(glossed(doc) == (ON_ONE | ON_TWO | ON_THREE));
+    vocabulary(doc, 0u);
+    (void)page(doc, 1u, 0u);
+    assert(glossed(doc) == 0u);
+    vocabulary(doc, 5000u);
+    assert(mark(doc, AT_ONE, 3u, 2u, KNOWN) == CART_OK && page(doc, 1u, 0u).look == word.look);
+    /* By its base: "best" is a form of "good". */
+    assert(mark(doc, AT_BEST, 4u, 0u, UNKNOWN) == CART_OK && (glossed(doc) & 1u) != 0u);
+    assert(mark(doc, AT_BEST, 4u, 1u, UNKNOWN) == CART_ERR_NOT_FOUND);
+    /* What was told the first time stays. */
+    assert(mark(doc, AT_BEST, 4u, 0u, UNMARKED) == CART_OK && mark(doc, AT_BEST, 4u, 0u, UNKNOWN) == CART_OK);
+    finish();
+    load_words();
+    assert(le(words + 12, 4u) == 4u && has(1u, "good") && has(7u, "First & best") && has(8u, "best") && has(4u, "\3\0\0") == false);
+    assert(le(field_of(4u, &n), 4u) == 3u);
 }
 
 /* Without memory the page comes all the same, and a file is the old or the new one. */
 static void test_failures(void)
 {
+    uint32_t failed = 0u;
     for (uint32_t kind = 0u; kind < 3u; ++kind) {
         for (uint32_t at = 1u;; ++at) {
             new_card(true);
@@ -462,17 +576,24 @@ static void test_failures(void)
             else heap_fail = at;
             cart_err_t err;
             if (kind == 1u) err = page(doc, 1u, 0u).err;
-            else err = kind == 0u ? lookup(doc, AT_THREE, 5u)->err : know(doc, "three", true);
+            else err = kind == 0u ? lookup(doc, AT_THREE, 5u, BEST)->err : mark(doc, AT_THREE, 5u, 1u, UNKNOWN);
+            if (kind == 2u) {
+                assert(err == CART_OK);
+                mod_ibreader_hold(mod, true);
+                failed += there(WORDS) ? 0u : 1u;
+                assert(there(WORDS) || card.fail_at == 0u);
+            }
             const bool through = kind == 2u ? card.fail_at != 0u : heap_fail != 0u;
             card.fail_at = heap_fail = 0u;
-            if (kind == 2u && err != CART_OK) assert(!there(WORDS) && glossed(doc) == (ON_THREE | ON_QUOTE));
             if (through) assert(err == CART_OK);
-            else if (kind != 1u) assert(err != CART_OK);
+            else if (kind == 0u) assert(err != CART_OK);
             finish();
+            if (kind == 2u) assert(there(WORDS)); /* once more at the end */
             if (through) break;
             assert(at < 60u);
         }
     }
+    assert(failed != 0u);
 }
 
 /* With a folder: a card with the book and the dictionary there, for a replay. */
@@ -492,6 +613,7 @@ int main(int argc, char **argv)
     test_lookup();
     test_glosses();
     test_file();
+    test_unknown();
     test_damage();
     test_failures();
     each_file("", unlink_it, NULL);

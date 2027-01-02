@@ -14,28 +14,37 @@ wait 500
 miss 生词注释
 changed
 mark
-# A word with one has a card, and is known from then on.
+# A word with one has a card, and is unknown from then on, unless that is taken back.
 tap 270 170
 wait 500
 see num. 三
+tap 已标为不认识
+wait 300
+see 标为不认识
 tap 关闭
 wait 500
 miss num. 三
 same
+# The phrase it is part of is on the card too.
 tap 270 170
+wait 500
+see 已标为不认识
+tap one two three
+wait 500
+see 一二三
+tap 关闭
+wait 500
+miss 一二三
+changed
+mark
+# Known: without a meaning again.
+tap 270 170
+wait 500
+see 已标为不认识
+see num. 三
+tap one two three
 wait 500
 tap 认识了
 wait 500
 miss 认识了
 changed
-# Any other can be looked up, and made unknown again.
-finger 270 170
-wait 700
-lift 270 170
-wait 500
-tap 查词
-wait 500
-see num. 三
-tap 还不认识
-wait 500
-same

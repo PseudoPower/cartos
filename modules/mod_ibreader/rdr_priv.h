@@ -144,6 +144,19 @@ typedef struct {
 /* ---- rdr_dict.c: the dictionary, one for all documents. Worker only ---- */
 #define RDR_WORD_MAX  CART_READER_WORD_MAX
 #define RDR_DICT_NAME 96u
+#define RDR_ENTRY_MAX 64u /* a word, or a few that belong together */
+#define RDR_GLOSS_MAX 96u
+typedef struct {
+    uint32_t hash, at; /* its record in the file */
+} rdr_word_t;
+
+/* One of the dictionary that a tap may mean. */
+typedef struct {
+    char     word[RDR_ENTRY_MAX];
+    uint8_t  len, words;
+    uint32_t from, to; /* in the text */
+} rdr_sense_t;
+
 typedef struct {
     const cart_sys_hal_t *sys;
     cart_file_api_t       files;
@@ -156,13 +169,25 @@ typedef struct {
     uint32_t              commons, forms, blocks;
     uint32_t              at[5], size[5], crc[5]; /* of the sections */
     uint8_t              *part[3]; /* COMMON, FORMS and INDEX, NULL = not loaded */
-    /* rdr_words.c: those that are known */
+    uint8_t              *block; /* of entries, the one wanted last */
+    uint32_t              block_no, block_size;
+    uint64_t              asked; /* what the entries below are for, 0 = nothing */
+    rdr_sense_t           entry[CART_READER_ENTRIES + 1u];
+    uint32_t              found, suits;
+    /* rdr_words.c: those that are marked. file and what follows under sys's lock */
     uint8_t              *file;  /* all of it, NULL = there is none */
-    uint32_t              file_len, records;
+    uint32_t              file_len;
+    const uint8_t        *writing; /* a file, maybe an older one */
+    bool                  orphan;  /* which nobody else has any more */
+    bool                  unsaved;
+    uint64_t              due;
+    uint32_t              records;
     bool                  damaged;
     cart_err_t            words_err; /* the file must stay as it is */
-    uint32_t             *known; /* hashes in order */
-    uint32_t              knowns, known_cap;
+    rdr_word_t           *word;    /* in the order of their hashes */
+    uint32_t              words, word_cap;
+    rdr_word_t           *phrase;  /* unknown ones, by the hashes of their first words */
+    uint32_t              phrases, phrase_cap;
     uint32_t              rev;   /* changes with every word */
 } rdr_dict_t;
 
@@ -174,17 +199,51 @@ cart_err_t rdr_dict_load(rdr_dict_t *k);
 void       rdr_dict_free(rdr_dict_t *k);
 /* As words are looked up. Returns the length, 0 = not a word. */
 uint32_t   rdr_dict_normal(const char *s, uint32_t n, char out[RDR_WORD_MAX]);
-/* True if the word wants one. */
-bool       rdr_dict_gloss(const rdr_dict_t *k, const char *s, uint32_t n, uint32_t vocabulary, cart_rd_t *out);
-/* text needs room for 2 * CART_READER_MEANING_MAX + 383 bytes. */
-cart_err_t rdr_dict_lookup(rdr_dict_t *k, const char *s, uint32_t n, cart_reader_word_t *head, cart_wr_t *text);
-#define RDR_LOOKUP_TEXT (2u * CART_READER_MEANING_MAX + 383u)
-cart_err_t rdr_dict_know(rdr_dict_t *k, const rdr_writer_t *by, const char *s, uint32_t n, bool on);
+/* The meaning for above the word that begins here, or the phrase, if that ends before
+ * last. Without one *to is the end of the word. */
+bool       rdr_dict_gloss(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t last, uint32_t vocabulary,
+                          uint32_t *to, cart_rd_t *out);
+/* The word around this, and whether it has one or is in a phrase that has. */
+bool       rdr_dict_glossed(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t vocabulary, uint32_t *from, uint32_t *to);
+
+typedef struct {
+    rdr_text_t        t;
+    uint64_t          book;       /* tells documents apart */
+    cart_reader_loc_t at;
+    uint32_t          length;
+    uint32_t          vocabulary;
+} rdr_ask_t;
+/* text needs room for RDR_LOOKUP_TEXT bytes. */
+cart_err_t rdr_dict_lookup(rdr_dict_t *k, const rdr_ask_t *a, uint32_t index, cart_reader_word_t *head, cart_wr_t *text);
+#define RDR_LOOKUP_TEXT (2u * CART_READER_MEANING_MAX + 383u + CART_READER_ENTRIES * (RDR_ENTRY_MAX + 1u))
+/* Until the next call. */
+cart_err_t rdr_dict_entry(rdr_dict_t *k, const rdr_ask_t *a, uint32_t index, const rdr_sense_t **out);
+
+/* Where a word was met, for a list of them. */
+typedef struct {
+    cart_rd_t gloss, sentence, surface;
+    uint64_t  book;
+    char      title[129];
+    uint8_t   position[64];
+    uint32_t  position_len;
+} rdr_told_t;
+/* Fills in the gloss of told. */
+cart_err_t rdr_dict_mark(rdr_dict_t *k, const rdr_writer_t *by, const rdr_sense_t *e, uint32_t state, rdr_told_t *told);
 
 void       rdr_words_load(rdr_dict_t *k);
 void       rdr_words_free(rdr_dict_t *k);
-bool       rdr_words_has(const rdr_dict_t *k, const char *w, uint32_t n);
-cart_err_t rdr_words_set(rdr_dict_t *k, const rdr_writer_t *by, const char *w, uint32_t n, bool on);
+/* UNMARKED, KNOWN or UNKNOWN; gloss may be empty. */
+uint32_t   rdr_words_state(const rdr_dict_t *k, const char *w, uint32_t n, cart_rd_t *gloss);
+/* The unknown phrases that begin with this word, one with every call; the rest of its words. */
+#define RDR_PHRASE_FIRST UINT32_MAX
+bool       rdr_words_phrase(const rdr_dict_t *k, const char *first, uint32_t n, uint32_t *i, cart_rd_t *phrase, cart_rd_t *gloss);
+cart_err_t rdr_words_can(const rdr_dict_t *k);
+cart_err_t rdr_words_set(rdr_dict_t *k, const rdr_writer_t *by, const char *w, uint32_t n, uint32_t state, const rdr_told_t *told);
+/* Any thread: writes what has changed; makes it due now; microseconds until it is, UINT64_MAX = never. */
+void       rdr_words_save(rdr_dict_t *k);
+void       rdr_words_hurry(rdr_dict_t *k);
+uint64_t   rdr_words_wait(const rdr_dict_t *k);
+bool       rdr_words_busy(const rdr_dict_t *k);
 
 /* ---- rdr_remote.c: a book of another module. Worker only ---- */
 #define RDR_SLOTS 3u /* chapters open at once: this, the next, and one that replaces either */
@@ -358,6 +417,7 @@ void       rdr_extent(rdr_doc_t *d, uint32_t from, uint32_t to, uint16_t *top, u
 int32_t    rdr_gloss_px(uint16_t font_px);
 /* From *from to *to, letters and what joins them; hyphen: that too. */
 void       rdr_word_at(const char *text, uint32_t size, uint32_t at, bool hyphen, uint32_t *from, uint32_t *to);
+bool       rdr_is_letter(const char *text, uint32_t size, uint32_t at);
 /* This view of this book has them. Loads the dictionary. */
 bool       rdr_doc_glosses(rdr_doc_t *d, const rdr_view_t *v);
 
@@ -366,8 +426,10 @@ cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t a
                           int16_t x, int16_t y, cart_reader_selection_t *out);
 cart_err_t rdr_doc_mark(rdr_doc_t *d, const rdr_writer_t *by, const cart_reader_mark_req_t *q, uint32_t *out_mark);
 cart_err_t rdr_doc_bookmark(rdr_doc_t *d, const rdr_writer_t *by, const rdr_view_t *v, cart_reader_loc_t at, bool on);
-cart_err_t rdr_doc_lookup(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, uint32_t length,
-                          cart_reader_word_t *head, cart_wr_t *text);
+cart_err_t rdr_doc_lookup(rdr_doc_t *d, const rdr_view_t *v, const cart_reader_lookup_t *q, cart_reader_word_t *head,
+                          cart_wr_t *text);
+cart_err_t rdr_doc_mark_word(rdr_doc_t *d, const rdr_writer_t *by, const rdr_view_t *v, const cart_reader_lookup_t *q);
+rdr_anchor_t rdr_doc_anchor(rdr_doc_t *d, const rdr_text_t *t, uint32_t offset);
 uint32_t   rdr_doc_uid(const rdr_doc_t *d, uint32_t chapter);
 /* The page looks as it would if it were drawn now. */
 bool       rdr_doc_fresh(const rdr_doc_t *d, const rdr_page_t *page);

@@ -605,6 +605,8 @@ static bool in_word(const char *text, uint32_t size, uint32_t at, bool hyphen)
     return c >= 0xC3u && c <= 0xD4u; /* Latin with accents, Greek, Cyrillic */
 }
 
+bool rdr_is_letter(const char *text, uint32_t size, uint32_t at) { return in_word(text, size, at, false); }
+
 static uint32_t after(const char *text, uint32_t size, uint32_t at)
 {
     do ++at;
@@ -664,37 +666,136 @@ static void select_at(rdr_doc_t *d, const rdr_text_t *t, cart_reader_select_t ho
     }
 }
 
-#define LOOKUP_MAX 64u /* a word, or a few that belong together */
-
 /* A dictionary might have it. */
 static bool is_word(const rdr_doc_t *d, const rdr_text_t *t, uint32_t from, uint32_t length)
 {
     bool letter = false;
-    for (uint32_t i = from; length <= LOOKUP_MAX && i < from + length && !letter; ++i) {
+    for (uint32_t i = from; length <= RDR_ENTRY_MAX && i < from + length && !letter; ++i) {
         letter = ((uint8_t)t->text[i] | 0x20u) >= 'a' && ((uint8_t)t->text[i] | 0x20u) <= 'z';
     }
     return letter && rdr_dict_there(d->dict);
 }
 
-cart_err_t rdr_doc_lookup(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, uint32_t length,
-                          cart_reader_word_t *head, cart_wr_t *text)
+static cart_err_t ask_for(rdr_doc_t *d, const rdr_view_t *v, const cart_reader_lookup_t *q, rdr_ask_t *out)
 {
     if (!rdr_dict_there(d->dict)) return CART_ERR_NOT_FOUND;
-    const ikb_err_t err = seek(d, v, at);
+    const ikb_err_t err = seek(d, v, q->at);
     if (err != IKB_OK) return explain(d, err);
-    const rdr_text_t t = text_of(d);
-    if (at.offset > t.size || length > t.size - at.offset) return CART_ERR_INVALID;
-    return rdr_dict_lookup(d->dict, t.text + at.offset, length, head, text);
+    *out = (rdr_ask_t){
+        .t = text_of(d), .book = (uintptr_t)d, .at = q->at, .length = q->length, .vocabulary = v->style.vocabulary
+    };
+    return q->at.offset > out->t.size || q->length > out->t.size - q->at.offset ? CART_ERR_INVALID : CART_OK;
+}
+
+cart_err_t rdr_doc_lookup(rdr_doc_t *d, const rdr_view_t *v, const cart_reader_lookup_t *q, cart_reader_word_t *head,
+                          cart_wr_t *text)
+{
+    rdr_ask_t a;
+    const cart_err_t err = ask_for(d, v, q, &a);
+    return err != CART_OK ? err : rdr_dict_lookup(d->dict, &a, q->index, head, text);
+}
+
+/* ---- Where a word was met ---- */
+
+static bool is_space(char c) { return c == ' ' || c == '\t'; }
+
+/* A sentence ends with what comes before this. "Mr." and "J." do not end one. */
+static bool is_end(const char *s, uint32_t at)
+{
+    while (at > 0u && (s[at - 1u] == '"' || s[at - 1u] == '\'' || s[at - 1u] == ')')) --at;
+    while (at >= 3u && (memcmp(s + at - 3u, "\xE2\x80\x9D", 3u) == 0 || memcmp(s + at - 3u, "\xE2\x80\x99", 3u) == 0)) at -= 3u;
+    if (at == 0u) return false;
+    if (s[at - 1u] == '!' || s[at - 1u] == '?') return true;
+    if (s[at - 1u] != '.') return false;
+    uint32_t from = at - 1u;
+    while (from > 0u && ((uint8_t)s[from - 1u] | 0x20u) >= 'a' && ((uint8_t)s[from - 1u] | 0x20u) <= 'z') --from;
+    return at - 1u - from > 3u || from == at - 1u || s[from] > 'Z';
+}
+
+static cart_rd_t sentence_of(const rdr_text_t *t, uint32_t from, uint32_t to)
+{
+    enum { MOST = 256u, AHEAD = 100u };
+    const char *s = t->text;
+    uint32_t a = from, b = to;
+    while (a > 0u && s[a - 1u] != '\n' && !(is_space(s[a - 1u]) && is_end(s, a - 1u))) --a;
+    while (b < t->size && s[b] != '\n' && !(is_space(s[b]) && is_end(s, b))) ++b;
+    if (b - a > MOST && from - a > AHEAD) {
+        a = to - from + AHEAD < MOST ? from - AHEAD : from;
+        while (a < from && !is_space(s[a - 1u])) ++a;
+    }
+    if (b - a > MOST) {
+        b = a + MOST;
+        uint32_t whole = b;
+        while (whole > to && !is_space(s[whole])) --whole;
+        if (whole > to) b = whole;
+        while (b > a && ((uint8_t)s[b] & 0xC0u) == 0x80u) --b;
+    }
+    while (a < from && is_space(s[a])) ++a;
+    return cart_rd_init((const uint8_t *)s + a, b - a);
+}
+
+static bool on_title(uint16_t tag, const uint8_t *val, uint16_t slice_len, uint16_t total_len, bool truncated, void *ctx)
+{
+    cart_rd_t *to = (cart_rd_t *)ctx;
+    (void)total_len;
+    (void)truncated;
+    if (tag != IKB_META_TITLE) return true;
+    size_t n = slice_len < to->len ? slice_len : to->len;
+    while (n > 0u && n < slice_len && (val[n] & 0xC0u) == 0x80u) --n;
+    if (cart_utf8_valid(val, n)) memcpy((void *)(uintptr_t)to->buf, val, n);
+    return false;
+}
+
+static void title_of(rdr_doc_t *d, char *out, size_t cap)
+{
+    cart_rd_t to = cart_rd_init((const uint8_t *)out, cap - 1u);
+    const ikb_alloc_t alloc = allocator(d);
+    memset(out, 0, cap);
+    if (d->is_remote || d->is_epub) {
+        const char *title = d->is_remote ? d->remote.info.title : d->epub.title;
+        (void)on_title(IKB_META_TITLE, (const uint8_t *)title, (uint16_t)strlen(title), 0u, false, &to);
+    } else {
+        (void)ikb_read_meta(&d->ikb.book, &alloc, on_title, &to);
+        (void)explain(d, IKB_OK);
+    }
+}
+
+rdr_anchor_t rdr_doc_anchor(rdr_doc_t *d, const rdr_text_t *t, uint32_t offset)
+{
+    const cart_reader_page_t at = {.start = {t->chapter, offset}};
+    rdr_anchor_t a = {
+        .uid = rdr_doc_uid(d, t->chapter), .chapter = t->chapter, .text_size = t->size, .text_crc = t->crc,
+        .parts = rdr_doc_parts(d, &at)
+    };
+    rdr_anchor_set(&a, t->text, t->size, offset);
+    return a;
+}
+
+cart_err_t rdr_doc_mark_word(rdr_doc_t *d, const rdr_writer_t *by, const rdr_view_t *v, const cart_reader_lookup_t *q)
+{
+    rdr_ask_t a;
+    rdr_told_t told = {.book = d->marks.book};
+    const rdr_sense_t *e = NULL;
+    cart_err_t err = ask_for(d, v, q, &a);
+    if (err == CART_OK) err = rdr_dict_entry(d->dict, &a, q->index, &e);
+    if (err != CART_OK) return err;
+    rdr_anchor_t at = rdr_doc_anchor(d, &a.t, e->from);
+    at.quote_len = 0u; /* the sentence is there */
+    cart_wr_t w = cart_wr_init(told.position, sizeof(told.position));
+    rdr_anchor_encode(&w, &at);
+    told.position_len = (uint32_t)w.len;
+    told.sentence = sentence_of(&a.t, e->from, e->to);
+    told.surface = cart_rd_init((const uint8_t *)a.t.text + e->from, e->to - e->from);
+    title_of(d, told.title, sizeof(told.title));
+    return rdr_dict_mark(d->dict, by, e, q->state, &told);
 }
 
 /* The word below the point, if it has a gloss, or had one with more room. */
 static uint32_t glossed_at(rdr_doc_t *d, const rdr_view_t *v, const rdr_text_t *t, uint32_t at, uint32_t *from)
 {
     uint32_t to;
-    cart_rd_t gloss;
     if (!rdr_doc_glosses(d, v)) return 0u;
-    rdr_word_at(t->text, t->size, at, false, from, &to);
-    return rdr_dict_gloss(d->dict, t->text + *from, to - *from, v->style.vocabulary, &gloss) ? to - *from : 0u;
+    return rdr_dict_glossed(d->dict, t, at, v->style.vocabulary, from, &to) ? to - *from : 0u;
 }
 
 cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, cart_reader_select_t how,
