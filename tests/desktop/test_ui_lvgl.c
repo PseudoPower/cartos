@@ -1541,8 +1541,55 @@ static void test_status_bar(void)
     finish();
 }
 
+static void test_page_keys(void)
+{
+    assert(!cart_ui_lvgl_page_keys(NULL));
+    boot(CART_PIX_L8);
+    assert(!cart_ui_lvgl_page_keys(ui));
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_CANVAS, 1u);
+    assert(send() == CART_OK && !cart_ui_lvgl_page_keys(ui));
+
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 1u);
+    assert(send() == CART_OK && cart_ui_lvgl_page_keys(ui));
+
+    /* Atomic rollback leaves page_keys unchanged, and invalid targets/values fail. */
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 0u);
+    cart_ui_put_value(&w, 2u, CART_UI_PROP_PAGE_KEYS, 1u);
+    assert(send() == CART_ERR_INVALID && cart_ui_lvgl_page_keys(ui));
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 2u);
+    assert(send() == CART_ERR_INVALID && cart_ui_lvgl_page_keys(ui));
+
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 0u);
+    assert(send() == CART_OK && !cart_ui_lvgl_page_keys(ui));
+
+    /* Screen replacement resets PAGE_KEYS to 0. */
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 1u);
+    assert(send() == CART_OK && cart_ui_lvgl_page_keys(ui));
+    begin();
+    cart_ui_put_remove(&w, 1u);
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    assert(send() == CART_OK && !cart_ui_lvgl_page_keys(ui));
+
+    /* App unload resets PAGE_KEYS to 0. */
+    begin();
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 1u);
+    assert(send() == CART_OK && cart_ui_lvgl_page_keys(ui));
+    hl_post(&env, CART_EV_KEY, ECHO_LAUNCH_B, 0);
+    (void)hl_settle(&env);
+    assert(!cart_ui_lvgl_page_keys(ui));
+    finish();
+}
+
 int main(void)
 {
+    test_page_keys();
     test_fingers();
     test_status_bar();
     test_two_tones();

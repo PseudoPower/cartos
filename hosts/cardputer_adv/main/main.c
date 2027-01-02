@@ -30,7 +30,6 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #define KIB(n)        ((uint32_t)(n) * 1024u)
 #define HOME          "launcher"
@@ -54,7 +53,6 @@
 #define STORE_SLEPT    102u /* s */
 #define STORE_BEFORE   103u /* mV */
 #define STORE_AFTER    104u
-#define CART_NAME     96u /* of a file, with its NUL */
 /* For one application from the card. Some 150 KiB are free while music plays. */
 #define CART_RAM      KIB(48)
 #define CART_IMAGE    KIB(64)
@@ -259,8 +257,7 @@ static void create_host(const cart_sys_hal_t *sys)
         .supported_abi_ver = CART_GUEST_ABI_VERSION, .memory = cart_profile_player.memory,
         .max_app_ram_bytes = CART_RAM, .max_app_image_bytes = CART_IMAGE,
         .authorize_svc = authorize,
-        /* Listing a large folder from a slow card is one event. */
-        .event_exec_timeout_ms = 5000u, .event_wall_timeout_ms = 10000u,
+        .event_exec_timeout_ms = 200u, .event_wall_timeout_ms = 1000u,
         .pause_budget_insns = 20000u, .pause_wall_timeout_ms = 500u, .log_fn = log_line
     };
     cfg.runners[CART_ARCH_NATIVE] = cart_native_runner_interface(&d.runner);
@@ -279,18 +276,6 @@ static void create_host(const cart_sys_hal_t *sys)
 }
 
 /* ---- Keys ---- */
-
-/* "" while none is loaded. */
-static const char *in_front(void)
-{
-    for (uint32_t i = 0u; i < CART_STATIC_LOADER_SLOTS; ++i) {
-        if (d.loader.slots[i].load_id != 0u && d.loader.slots[i].body) return d.loader.slots[i].app->id;
-    }
-    for (uint32_t i = 0u; i < CART_LOADER_SLOTS; ++i) {
-        if (d.cart_loader.slots[i].load_id != 0u && d.cart_loader.slots[i].body) return d.cart_loader.slots[i].app_id;
-    }
-    return "";
-}
 
 static void post_key(uint32_t key)
 {
@@ -315,7 +300,8 @@ static void act(uint32_t key)
     if (key == KEY_HOME && mod_disk_is_lent(&d.disk)) key = CART_KEY_BACK; /* which asks first */
     if (key == KEY_HOME) {
         /* Busy means a switch is under way; the next press will do. */
-        if (strcmp(in_front(), HOME) != 0) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
+        const char *front = cart_host_app_id(d.host);
+        if (!front || strcmp(front, HOME) != 0) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
     } else if (key >= KEY_VOLUME_UP && key <= KEY_DIMMER) {
         change(key);
     } else if (key >= KEY_SOFT) {
@@ -510,54 +496,35 @@ static void read_keys(void)
 
 /* ---- Applications on the card ---- */
 
-typedef struct {
-    char     (*names)[CART_NAME];
-    uint32_t count;
-} cart_list_t;
-
-static bool list_cart(void *to, const char *name, bool is_dir)
-{
-    cart_list_t *l = (cart_list_t *)to;
-    const size_t len = strlen(name);
-    /* macOS leaves ._ files behind */
-    if (is_dir || name[0] == '.' || len <= 5u || strcasecmp(name + len - 5u, ".cart") != 0) return true;
-    if (len >= CART_NAME) {
-        ESP_LOGW(TAG, "%s: name too long", name);
-        return true;
-    }
-    if (l->count == CARTS) {
-        ESP_LOGW(TAG, "more than %u applications, the rest is left out", (unsigned)CARTS);
-        return false;
-    }
-    memcpy(l->names[l->count++], name, len + 1u);
-    return true;
-}
-
-static int by_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
-
 /* Once, when the card is there. Broken files are left out, built-in
  * applications and the first of two with the same ID win. */
 static void look_for_carts(const char *dir)
 {
     const int64_t from = now_ms();
     d.cart_files.root = dir;
-    cart_list_t l = {calloc(CARTS, CART_NAME), 0u};
-    if (!l.names) return;
+    const size_t icon = ICON_SIDE * ICON_SIDE / 2u;
+    d.source.ext = (cart_ext_app_t *)calloc(CARTS, sizeof(cart_ext_app_t));
+    if (!d.source.ext) return;
+    d.source.icons = (uint8_t *)malloc(CARTS * icon); /* does without */
+    d.source.icon_side = ICON_SIDE;
+    d.source.cap = (uint16_t)CARTS;
     const cart_dir_api_t dirs = cart_esp32_dirs_interface(&d.cart_files);
-    (void)dirs.scan(dirs.ctx, "", 0u, list_cart, &l); /* most cards have no such directory */
-    qsort(l.names, l.count, CART_NAME, by_name);
-    if (l.count != 0u) {
-        const size_t icon = ICON_SIDE * ICON_SIDE / 2u;
-        d.source.ext = (cart_ext_app_t *)calloc(l.count, sizeof(cart_ext_app_t));
-        d.source.icons = (uint8_t *)malloc(l.count * icon); /* does without */
-        d.source.icon_side = ICON_SIDE;
-        d.source.cap = d.source.ext ? (uint16_t)l.count : 0u;
+    (void)cart_source_add_dir(&d.source, &d.cart_loader, &dirs, "", true); /* most cards have no such directory */
+    if (d.source.count == 0u) {
+        free(d.source.ext);
+        free(d.source.icons);
+        d.source.ext = NULL;
+        d.source.icons = NULL;
+        d.source.cap = 0u;
+    } else if (d.source.count < d.source.cap) {
+        cart_ext_app_t *ext = (cart_ext_app_t *)realloc(d.source.ext, d.source.count * sizeof(*ext));
+        if (ext) d.source.ext = ext;
+        if (d.source.icons) {
+            uint8_t *icons = (uint8_t *)realloc(d.source.icons, d.source.count * icon);
+            if (icons) d.source.icons = icons;
+        }
+        d.source.cap = d.source.count;
     }
-    for (uint32_t i = 0u; i < l.count; ++i) {
-        const cart_err_t err = cart_source_add_file(&d.source, &d.cart_loader, l.names[i], true);
-        if (err != CART_OK) ESP_LOGW(TAG, "%s: not used, error %d", l.names[i], (int)err);
-    }
-    free(l.names);
     ESP_LOGI(TAG, "%u applications in %s, %u ms", d.source.count, dir, (unsigned)(now_ms() - from));
 }
 
@@ -584,7 +551,10 @@ static void look_for_card(void)
     look_for_carts("/sd/apps");
     cart_ui_lvgl_notice(d.ui, NULL, NULL);
     /* The launcher counts when it starts. */
-    if (d.source.count != 0u && strcmp(in_front(), HOME) == 0) (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
+    const char *front = cart_host_app_id(d.host);
+    if (d.source.count != 0u && front && strcmp(front, HOME) == 0) {
+        (void)cart_host_request_switch(d.host, HOME, NULL, 0u);
+    }
 }
 
 static uint32_t sooner(uint32_t wait, int64_t at)
@@ -605,6 +575,7 @@ static uint32_t step(void)
             cart_ui_lvgl_notice(d.ui, "CartOS", "桌面无法运行，请重新开机。");
         }
     }
+    if (mod_files_tick(d.names)) more = true;
     const int64_t from = esp_timer_get_time();
     uint32_t wait = cart_ui_lvgl_tick(d.ui);
     d.drawing_us += (uint32_t)(esp_timer_get_time() - from);

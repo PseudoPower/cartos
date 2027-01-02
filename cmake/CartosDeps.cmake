@@ -1,6 +1,6 @@
 # External sources of the desktop build, pinned. Nothing is copied into this
-# repository. Point CARTOS_LVGL_DIR, CARTOS_IBREADER_DIR and CARTOS_MINIMP3_DIR
-# at local trees to work offline or against a change of your own.
+# repository. Point CARTOS_LVGL_DIR, CARTOS_IBREADER_DIR, CARTOS_MINIMP3_DIR
+# and CARTOS_STB_DIR at local trees to work offline or against a change of your own.
 if(CMAKE_VERSION VERSION_LESS 3.18)
     message(FATAL_ERROR "The desktop build needs CMake 3.18. CARTOS_BUILD_HEADLESS works with 3.16.")
 endif()
@@ -39,7 +39,7 @@ if(CARTOS_IBREADER_DIR)
 else()
     FetchContent_Declare(cartos_ibreader
         GIT_REPOSITORY https://github.com/PseudoPower/ibreader.git
-        GIT_TAG bf5bbbaea97fbe8496b90443897743c9399c7568
+        GIT_TAG b0435689b0b50a2f8ac05aaa088e4821bffac994
         SOURCE_SUBDIR cartos-adds-it-below
     )
     FetchContent_MakeAvailable(cartos_ibreader)

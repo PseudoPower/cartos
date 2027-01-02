@@ -28,18 +28,17 @@ size_t cart_path_stem(const char *name)
 
 /* ---- Service ---- */
 
-static cart_err_t read_dir(cart_picker_t *p)
+static void start_open(cart_picker_t *p)
 {
-    uint8_t resp[CART_FILES_INFO_SIZE];
-    size_t len = sizeof(resp);
-    cart_files_info_t info = {0u, 0u};
+    p->count = 0u;
+    p->at = 0u;
+    p->current = NOWHERE;
+    p->truncated = false;
+    p->req_id = 0u;
     cart_wr_t w = cart_wr_init(p->io, sizeof(p->io));
     cart_files_open_encode(&w, p->types, p->dir, strlen(p->dir));
-    cart_err_t err = w.bad ? CART_ERR_INVALID : cart_svc_call(p->svc_id, CART_FILES_OP_OPEN, w.buf, w.len, resp, &len);
-    if (err == CART_OK && (len > sizeof(resp) || !cart_files_info_decode(resp, len, &info))) err = CART_ERR_FAULT;
-    p->count = err == CART_OK ? info.count : 0u;
-    p->truncated = err == CART_OK && info.flags != 0u;
-    return err;
+    p->err = w.bad ? CART_ERR_INVALID : cart_svc_start(p->svc_id, CART_FILES_OP_OPEN, w.buf, w.len, &p->req_id);
+    if (p->err != CART_OK) p->req_id = 0u;
 }
 
 /* name is not terminated and may be in io */
@@ -80,13 +79,19 @@ static uint32_t find_marked(const cart_picker_t *p)
     return find(p, name, strlen(name));
 }
 
-/* Reads dir, to open at name. */
+/* Starts reading dir, to open at name once done. */
 static void browse(cart_picker_t *p, const char *name, size_t len)
 {
-    p->err = read_dir(p);
-    p->at = find(p, name, len);
-    if (p->at == NOWHERE) p->at = 0u;
-    p->current = find_marked(p);
+    if (len > CART_FILES_NAME_MAX) len = 0u;
+    if (len != 0u) memmove(p->target, name, len);
+    p->target[len] = '\0';
+    start_open(p);
+    if (p->err != CART_OK && p->try_top) {
+        p->try_top = false;
+        p->dir[0] = '\0';
+        p->target[0] = '\0';
+        start_open(p);
+    }
 }
 
 /* dir/item to out, which may be dir itself. False if that is too long. */
@@ -106,6 +111,9 @@ bool cart_picker_init(cart_picker_t *p, const char *types, uint32_t rows)
     p->types = types;
     p->rows = rows < CART_PICKER_ROWS ? rows : CART_PICKER_ROWS;
     p->current = NOWHERE;
+    p->req_id = 0u;
+    p->try_top = false;
+    p->target[0] = '\0';
     if (cart_svc_bind(CART_FILES_SERVICE, CART_FILES_VERSION, &p->svc_id) != CART_OK) p->svc_id = 0u;
     return p->svc_id != 0u;
 }
@@ -117,10 +125,8 @@ void cart_picker_open(cart_picker_t *p, const char *path)
     if (p->svc_id == 0u || n >= sizeof(p->dir)) return;
     memmove(p->dir, path, n);
     p->dir[n] = '\0';
+    p->try_top = n != 0u;
     browse(p, name, strlen(name));
-    if (p->err == CART_OK || n == 0u) return;
-    p->dir[0] = '\0';
-    browse(p, "", 0u);
 }
 
 bool cart_picker_first(cart_picker_t *p)
@@ -134,6 +140,7 @@ bool cart_picker_first(cart_picker_t *p)
 
 const char *cart_picker_problem(const cart_picker_t *p)
 {
+    if (p->req_id != 0u) return NULL;
     switch (p->err) {
     case CART_OK:            break;
     case CART_ERR_NOT_FOUND: return p->dir[0] == '\0' ? "没有存储卡" : "找不到这个文件夹";
@@ -169,9 +176,10 @@ static void show_folder(const cart_picker_t *p, cart_ui_t *ui)
 {
     if (p->page == 0u) return;
     const char *problem = cart_picker_problem(p);
+    const bool show_dir = p->dir[0] != '\0' && !(p->req_id != 0u && p->try_top);
     cart_ui_text(ui, p->title, CART_UI_PROP_TEXT,
-                 problem ? problem : p->dir[0] != '\0' ? cart_path_name(p->dir) : p->top);
-    set_key(p, ui, 0u, p->dir[0] != '\0' ? "上级" : "桌面", CART_KEY_BACK);
+                 problem ? problem : show_dir ? cart_path_name(p->dir) : p->top);
+    set_key(p, ui, 0u, show_dir ? "上级" : "桌面", CART_KEY_BACK);
 }
 
 void cart_picker_list(cart_picker_t *p, cart_ui_t *ui, uint32_t parent)
@@ -203,6 +211,8 @@ void cart_picker_remove(cart_picker_t *p, cart_ui_t *ui)
 {
     if (p->list != 0u) cart_ui_remove(ui, p->page != 0u ? p->page : p->list);
     p->page = p->title = p->list = 0u;
+    p->req_id = 0u;
+    p->try_top = false;
     memset(p->key, 0, sizeof(p->key));
 }
 
@@ -253,7 +263,7 @@ void cart_picker_mark(cart_picker_t *p, cart_ui_t *ui, const char *path)
 {
     const uint32_t old = p->current;
     p->marked = path;
-    if (p->svc_id == 0u) return;
+    if (p->svc_id == 0u || p->req_id != 0u) return;
     p->current = find_marked(p);
     if (p->current == old || p->list == 0u) return;
     for (uint32_t i = 0u; i < p->rows; ++i) {
@@ -272,20 +282,50 @@ static void moved(cart_picker_t *p, cart_ui_t *ui)
     show_folder(p, ui);
 }
 
+static cart_picker_result_t opened(cart_picker_t *p, cart_ui_t *ui, const cart_event_t *ev)
+{
+    if (p->req_id == 0u || ev->arg0 != p->req_id) return CART_PICKER_NONE;
+    p->req_id = 0u;
+    cart_err_t err = (cart_err_t)ev->arg1;
+    cart_files_info_t info = {0u, 0u};
+    if (err == CART_OK &&
+        (ev->payload_len > CART_FILES_INFO_SIZE || !cart_files_info_decode(ev->payload, ev->payload_len, &info))) {
+        err = CART_ERR_FAULT;
+    }
+    if (err != CART_OK && p->try_top) {
+        p->try_top = false;
+        p->dir[0] = '\0';
+        browse(p, "", 0u);
+        if (p->req_id != 0u) return CART_PICKER_DONE;
+        err = p->err;
+    }
+    p->try_top = false;
+    p->err = err;
+    p->count = err == CART_OK ? info.count : 0u;
+    p->truncated = err == CART_OK && info.flags != 0u;
+    p->at = err == CART_OK ? find(p, p->target, strlen(p->target)) : NOWHERE;
+    if (p->at == NOWHERE) p->at = 0u;
+    p->current = err == CART_OK ? find_marked(p) : NOWHERE;
+    if (p->list != 0u) moved(p, ui);
+    return CART_PICKER_MOVED;
+}
+
 bool cart_picker_up(cart_picker_t *p, cart_ui_t *ui)
 {
     if (p->svc_id == 0u || p->dir[0] == '\0') return false;
     const char *name = cart_path_name(p->dir); /* the folder just left */
     const size_t len = strlen(name);
-    memcpy(p->path, name, len + 1u);
+    p->try_top = false;
     p->dir[cart_path_parent(p->dir)] = '\0';
-    browse(p, p->path, len);
-    if (p->list != 0u) moved(p, ui);
+    browse(p, name, len);
+    if (p->req_id == 0u && p->list != 0u) moved(p, ui);
     return true;
 }
 
 cart_picker_result_t cart_picker_event(cart_picker_t *p, cart_ui_t *ui, const cart_event_t *ev)
 {
+    if (!ev) return CART_PICKER_NONE;
+    if (ev->type == CART_EV_ASYNC_DONE) return opened(p, ui, ev);
     cart_ui_event_t e;
     if (p->list == 0u || !cart_ui_event_decode(ev, ui->svc_id, &e)) return CART_PICKER_NONE;
     if (e.kind == CART_UI_EV_LIST_REQUEST_RANGE) {
@@ -300,7 +340,9 @@ cart_picker_result_t cart_picker_event(cart_picker_t *p, cart_ui_t *ui, const ca
         if (p->row[i].index == NOWHERE || !fetch(p, p->row[i].index, &it)) return CART_PICKER_DONE;
         if (!join(p, it.kind == CART_FILES_DIR ? p->dir : p->path, &it)) return CART_PICKER_DONE;
         if (it.kind != CART_FILES_DIR) return CART_PICKER_PICKED;
+        p->try_top = false;
         browse(p, "", 0u);
+        if (p->req_id != 0u) return CART_PICKER_DONE;
         moved(p, ui);
         return CART_PICKER_MOVED;
     }

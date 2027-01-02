@@ -6,6 +6,7 @@
 #define BYTES 2048u
 
 static hl_env_t env;
+static mod_files_t *mod;
 static const char *const *names; /* directories end in '/' */
 static uint32_t many;            /* that many made-up names instead */
 static cart_err_t scan_err;
@@ -32,15 +33,18 @@ static cart_err_t scan(void *ctx, const char *uri, size_t len, bool (*each)(void
 
 static cart_err_t open_dir(const char *uri, cart_files_info_t *info)
 {
-    uint8_t resp[CART_FILES_INFO_SIZE];
-    size_t len = sizeof(resp);
     static uint8_t req[CART_FILES_OPEN_MAX];
     cart_wr_t w = cart_wr_init(req, sizeof(req));
     cart_files_open_encode(&w, types, uri, strlen(uri));
     assert(!w.bad);
-    const cart_err_t err = drv_call(CART_FILES_OP_OPEN, req, w.len, resp, &len);
-    assert(err != CART_OK || cart_files_info_decode(resp, len, info));
-    return err;
+    const cart_err_t err = drv_start(0u, CART_FILES_OP_OPEN, req, w.len);
+    if (err != CART_OK) return err;
+    assert(mod_files_tick(mod));
+    assert(!mod_files_tick(mod));
+    const drv_result_t *r = drv_result(0u);
+    assert(r->done);
+    assert(r->err != CART_OK || cart_files_info_decode(r->payload, r->len, info));
+    return r->err;
 }
 
 /* Items as one line of text. */
@@ -130,10 +134,9 @@ static void test_types(void)
     types = "mp3 wav";
     static const char *const bad[] = {" a", "a ", "a  b", ".mp3", "MP3", "a/b", "歌"};
     for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); ++i) {
-        uint8_t req[16] = {(uint8_t)strlen(bad[i])}, resp[8];
+        uint8_t req[16] = {(uint8_t)strlen(bad[i])};
         memcpy(req + 1, bad[i], strlen(bad[i]));
-        size_t len = sizeof(resp);
-        assert(drv_call(CART_FILES_OP_OPEN, req, 1u + strlen(bad[i]), resp, &len) == CART_ERR_INVALID);
+        assert(drv_start(0u, CART_FILES_OP_OPEN, req, 1u + strlen(bad[i])) == CART_ERR_INVALID);
     }
 }
 
@@ -164,14 +167,58 @@ static void test_limits(void)
     static uint8_t zero[CART_FILES_URI_MAX + 2u];
     size_t len = 8u;
     uint8_t resp[8];
-    assert(drv_call(CART_FILES_OP_OPEN, zero, 2u, resp, &len) == CART_ERR_INVALID); /* a NUL */
-    len = 8u;
-    assert(drv_call(CART_FILES_OP_OPEN, zero, 0u, resp, &len) == CART_ERR_INVALID);
+    assert(drv_call(CART_FILES_OP_OPEN, zero, 1u, resp, &len) == CART_ERR_INVALID);
+    assert(drv_start(0u, CART_FILES_OP_OPEN, zero, 2u) == CART_ERR_INVALID); /* a NUL */
+    assert(drv_start(0u, CART_FILES_OP_OPEN, zero, 0u) == CART_ERR_INVALID);
     memset(zero + 1, 'a', sizeof(zero) - 1u);
-    len = 8u;
-    assert(drv_call(CART_FILES_OP_OPEN, zero, sizeof(zero), resp, &len) == CART_ERR_INVALID);
+    assert(drv_start(0u, CART_FILES_OP_OPEN, zero, sizeof(zero)) == CART_ERR_INVALID);
     len = 8u;
     assert(drv_call(9u, NULL, 0u, resp, &len) == CART_ERR_INVALID);
+    assert(drv_start(0u, CART_FILES_OP_LIST, zero, 8u) == CART_ERR_INVALID);
+}
+
+static void test_async(void)
+{
+    static const char *const sample[] = {"b.mp3", "a.wav", NULL};
+    names = sample;
+    static uint8_t req[CART_FILES_OPEN_MAX];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_files_open_encode(&w, types, "sub", 3u);
+    assert(!w.bad);
+    assert(!mod_files_tick(NULL) && !mod_files_tick(mod));
+
+    /* Pending until ticked; a second concurrent OPEN is rejected cleanly. */
+    asked[0] = '\0';
+    assert(drv_start(0u, CART_FILES_OP_OPEN, req, w.len) == CART_OK);
+    assert(asked[0] == '\0' && !drv_result(0u)->done);
+    assert(drv_start(1u, CART_FILES_OP_OPEN, req, w.len) == CART_ERR_BUSY);
+    assert(mod_files_tick(mod) && !mod_files_tick(mod));
+    assert(strcmp(asked, "sub") == 0);
+    const drv_result_t *r = drv_result(0u);
+    cart_files_info_t info = {0u, 0u};
+    assert(r->done && r->err == CART_OK && cart_files_info_decode(r->payload, r->len, &info) && info.count == 2u);
+    charged(BYTES);
+
+    /* Unloading while an OPEN is pending cancels it without scanning or leaking. */
+    asked[0] = '\0';
+    w = cart_wr_init(req, sizeof(req));
+    cart_files_open_encode(&w, types, "gone", 4u);
+    assert(drv_start(0u, CART_FILES_OP_OPEN, req, w.len) == CART_OK);
+    drv_launch("b");
+    charged(0u);
+    assert(!mod_files_tick(mod) && asked[0] == '\0');
+    assert(open_dir("after", &info) == CART_OK && strcmp(asked, "after") == 0 && info.count == 2u);
+    charged(BYTES);
+
+    /* Synchronous allocation failure leaves nothing pending or charged. */
+    drv_launch("home");
+    charged(0u);
+    env.fail_allocs = 1u;
+    assert(drv_start(0u, CART_FILES_OP_OPEN, req, w.len) == CART_ERR_NOMEM);
+    charged(0u);
+    assert(!mod_files_tick(mod));
+    assert(open_dir("", &info) == CART_OK);
+    charged(BYTES);
 }
 
 int main(void)
@@ -183,6 +230,7 @@ int main(void)
     assert(mod_files_create(&cfg, &l) == CART_ERR_INVALID);
     cfg.bytes = BYTES;
     assert(mod_files_create(&cfg, &l) == CART_OK);
+    mod = l;
     cart_service_t svc = mod_files_service(l);
     svc.memory.max_app_bytes = BYTES;
     hl_register(&env, &svc, NULL);
@@ -191,6 +239,7 @@ int main(void)
     test_order();
     test_types();
     test_limits();
+    test_async();
     charged(BYTES);
     drv_launch("b"); /* takes nothing over */
     charged(0u);

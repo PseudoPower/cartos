@@ -4,9 +4,9 @@
 # Always there: Core, the runtimes, ui_lvgl, the catalogue, timer and settings.
 # An outline font (mod_font) is a module like others; without it a few empty
 # functions take its place. LVGL comes along, downloaded unless CARTOS_LVGL_DIR
-# is given; so do minimp3 for mod_audio and the interpreter for .cart files.
-# mod_font and mod_ibreader want CARTOS_IBREADER_DIR, and mod_ibreader also the
-# components ibreader and inkbook in the project.
+# is given; so do minimp3 for mod_audio, stb headers for mod_font/mod_ibreader
+# (unless CARTOS_STB_DIR is given), and the interpreter for .cart files.
+# mod_ibreader also wants the components ibreader and inkbook in the project.
 get_filename_component(cartos_root ${CMAKE_CURRENT_LIST_DIR}/.. ABSOLUTE)
 
 macro(cartos_esp_component)
@@ -36,7 +36,6 @@ macro(cartos_esp_component)
     set(ce_requires "")
     if("mod_ibreader" IN_LIST ce_modules)
         set(ce_requires ibreader)
-        list(APPEND ce_srcs ${CARTOS_IBREADER_DIR}/apps/reader/font_builtin.c)
     endif()
     idf_component_register(SRCS ${ce_srcs} INCLUDE_DIRS ${ce_incs} REQUIRES ${ce_requires}
         PRIV_INCLUDE_DIRS ${cartos_root}/core/src ${cartos_root}/sdk/catalog/include
@@ -49,12 +48,17 @@ macro(cartos_esp_component)
     target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE LV_KCONFIG_IGNORE)
     target_compile_options(lvgl PRIVATE -w)
     target_include_directories(${COMPONENT_LIB} SYSTEM PRIVATE ${CARTOS_MINIMP3_SRC})
-    if("mod_font" IN_LIST ce_modules OR "mod_ibreader" IN_LIST ce_modules)
-        if(NOT EXISTS ${CARTOS_IBREADER_DIR}/third_party/stb_truetype.h)
-            message(FATAL_ERROR "mod_font and mod_ibreader need CARTOS_IBREADER_DIR, got '${CARTOS_IBREADER_DIR}'")
+    if("mod_font" IN_LIST ce_modules)
+        if(NOT EXISTS ${CARTOS_STB_TRUETYPE_DIR}/stb_truetype.h)
+            message(FATAL_ERROR "mod_font needs stb_truetype.h in '${CARTOS_STB_TRUETYPE_DIR}'")
         endif()
-        target_include_directories(${COMPONENT_LIB} SYSTEM PRIVATE
-            ${CARTOS_IBREADER_DIR}/third_party ${CARTOS_IBREADER_DIR}/apps/reader)
+        target_include_directories(${COMPONENT_LIB} SYSTEM PRIVATE ${CARTOS_STB_TRUETYPE_DIR})
+    endif()
+    if("mod_ibreader" IN_LIST ce_modules)
+        if(NOT EXISTS ${CARTOS_STB_IMAGE_DIR}/stb_image.h)
+            message(FATAL_ERROR "mod_ibreader needs stb_image.h in '${CARTOS_STB_IMAGE_DIR}'")
+        endif()
+        target_include_directories(${COMPONENT_LIB} SYSTEM PRIVATE ${CARTOS_STB_IMAGE_DIR})
     endif()
     # They call each other: LVGL takes its heap from ui_lvgl.
     target_link_libraries(${COMPONENT_LIB} PUBLIC lvgl)

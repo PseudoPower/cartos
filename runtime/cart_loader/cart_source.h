@@ -1,6 +1,7 @@
 #ifndef CARTOS_SOURCE_H
 #define CARTOS_SOURCE_H
 
+#include "cart_dir.h"
 #include "cart_icon.h"
 #include "cart_loader.h"
 #include "cart_registry.h"
@@ -28,6 +29,10 @@ typedef struct {
 
 void cart_source_init(cart_source_t *src, const cart_registry_t *builtin, cart_ext_app_t *ext, uint16_t cap);
 cart_err_t cart_source_add_file(cart_source_t *src, cart_loader_t *loader, const char *uri, bool listed);
+/* Scans dir_uri ("" for the top), sorts matching .cart files, and adds valid
+ * applications up to src->cap, skipping broken or duplicate entries. */
+cart_err_t cart_source_add_dir(cart_source_t *src, cart_loader_t *loader, const cart_dir_api_t *dirs,
+                               const char *dir_uri, bool listed);
 /* Lasts as long as the source, which must stay where it is. */
 cart_icons_t cart_source_icons(cart_source_t *src);
 cart_err_t cart_source_find_location(void *ctx, const char *id, cart_location_t *out);

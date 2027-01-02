@@ -3,18 +3,18 @@
 
 /* files v1: what is on the card, one directory at a time. Names only: opening a
  * file is up to the service that understands it, by the path directory/name.
- * Three synchronous operations.
  *
- *   OPEN  types_len:u8 types directory[0..512], UTF-8, no NUL -> count:u32 flags:u32  8 B
+ *   OPEN  async, types_len:u8 types directory[0..512], UTF-8, no NUL
+ *         -> payload count:u32 flags:u32 (8 B)
  *         reads the directory, "" for the top, and keeps it until the next OPEN
  *         or the end of the application. Directories first, then files, each by
  *         name with numbers in order, without what is hidden or what computers
  *         leave on a card. types are the endings the caller can use, in lower
  *         case with one space between: "mp3 wav". "" for every file.
- *   LIST  offset:u32 limit:u16 reserved:u16                                       8 B
+ *   LIST  sync, offset:u32 limit:u16 reserved:u16                                8 B
  *         -> next_offset:u32 count:u16 flags:u16, then count items               8 B
  *         item: kind:u8 len:u8 name[len]
- *   FIND  name                                                 -> offset:u32       4 B
+ *   FIND  sync, name                                                 -> offset:u32 4 B
  *         where an item of that name stands, CART_ERR_NOT_FOUND if there is none.
  *
  * Items come as OPEN found them, CART_ERR_NOT_FOUND before the first OPEN. An

@@ -13,7 +13,7 @@ typedef struct {
     uint32_t                   id;
     uint32_t                   parent;
     uint32_t                   kind;
-    uint32_t                   value[CART_UI_PROP_STYLE + 1]; /* numbers, by property */
+    uint32_t                   value[CART_UI_PROP_PAGE_KEYS + 1]; /* numbers, by property */
     char                       text[STUB_UI_TEXT];            /* PROP_TEXT, cut to fit */
     const cart_surface_desc_t *surface;                       /* one reference held */
 } stub_ui_node_t;

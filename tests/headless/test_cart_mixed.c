@@ -137,9 +137,81 @@ static void test_source(void)
     hl_finish(&env);
 }
 
+static cart_err_t fake_scan_ok(void *ctx, const char *uri, size_t len,
+                               bool (*each)(void *to, const char *name, bool is_dir), void *to)
+{
+    const char *const *entries = (const char *const *)ctx;
+    assert(len == 0u && uri[0] == '\0');
+    for (size_t i = 0u; entries[i]; ++i) {
+        const char *s = entries[i];
+        const size_t n = strlen(s);
+        const bool is_dir = n != 0u && s[n - 1u] == '/';
+        if (is_dir) {
+            char dir_name[64];
+            assert(n - 1u < sizeof(dir_name));
+            memcpy(dir_name, s, n - 1u);
+            dir_name[n - 1u] = '\0';
+            if (!each(to, dir_name, true)) break;
+        } else {
+            if (!each(to, s, false)) break;
+        }
+    }
+    return CART_OK;
+}
+
+static cart_err_t fake_scan_err(void *ctx, const char *uri, size_t len,
+                                bool (*each)(void *to, const char *name, bool is_dir), void *to)
+{
+    (void)ctx;
+    (void)uri;
+    (void)len;
+    (void)each;
+    (void)to;
+    return CART_ERR_NOT_FOUND;
+}
+
+static void test_add_dir(void)
+{
+    static cart_ext_app_t ext[6];
+    static cart_source_t src;
+    boot();
+    cart_source_init(&src, &reg, ext, 6u);
+    const cart_dir_api_t missing = {NULL, fake_scan_err};
+    assert(cart_source_add_dir(NULL, &env.carts, &missing, "", true) == CART_ERR_INVALID);
+    assert(cart_source_add_dir(&src, &env.carts, NULL, "", true) == CART_ERR_INVALID);
+    assert(cart_source_add_dir(&src, &env.carts, &missing, "", true) == CART_ERR_NOT_FOUND);
+    assert(src.count == 0u);
+
+    env.fail_allocs = 1u;
+    assert(cart_source_add_dir(&src, &env.carts, &missing, "", true) == CART_ERR_NOMEM);
+    env.fail_allocs = 0u;
+
+    /* Unsorted, with hidden files, directories, wrong extensions, case-insensitive
+     * .CART, missing files, and built-in collisions. */
+    static const char *const entries[] = {
+        "rogue.cart", ".hidden.cart", "sub.cart/", "readme.txt", ".cart",
+        "NOPE.CART", "home.cart", "b.cart", NULL
+    };
+    const cart_dir_api_t dirs = {(void *)(uintptr_t)entries, fake_scan_ok};
+    assert(cart_source_add_dir(&src, &env.carts, &dirs, "", true) == CART_OK);
+    assert(src.count == 2u);
+    assert(strcmp(ext[0].manifest.id, "b") == 0 && strcmp(ext[0].uri, "b.cart") == 0 && ext[0].listed);
+    assert(strcmp(ext[1].manifest.id, "rogue") == 0 && strcmp(ext[1].uri, "rogue.cart") == 0 && ext[1].listed);
+
+    /* Capacity saturation stops cleanly at src->cap. */
+    cart_source_init(&src, &reg, ext, 1u);
+    static const char *const two[] = {"rogue.cart", "b.cart", NULL};
+    const cart_dir_api_t two_dirs = {(void *)(uintptr_t)two, fake_scan_ok};
+    assert(cart_source_add_dir(&src, &env.carts, &two_dirs, "", false) == CART_OK);
+    assert(src.count == 1u && !ext[0].listed);
+    assert(cart_source_add_dir(&src, &env.carts, &two_dirs, "", false) == CART_ERR_QUOTA);
+    hl_finish(&env);
+}
+
 int main(void)
 {
     test_source();
+    test_add_dir();
     test_globals();
     test_switching();
     test_allocation_failures();

@@ -609,6 +609,7 @@ uint32_t desk_step(desk_t *d)
         }
     }
     if (!d->cfg.threads && work_inline(d)) more = true;
+    if (mod_files_tick(d->names)) more = true;
     const uint32_t status = tick_status(d);
     uint32_t wait = cart_ui_lvgl_tick(d->ui);
     if (status < wait) wait = status;
@@ -627,16 +628,8 @@ uint32_t desk_step(desk_t *d)
 
 const char *desk_foreground(const desk_t *d)
 {
-    for (uint32_t i = 0u; i < CART_STATIC_LOADER_SLOTS; ++i) {
-        if (d->loader.slots[i].load_id != 0u && d->loader.slots[i].body) return d->loader.slots[i].app->id;
-    }
-#if CARTOS_WITH_VM
-    for (uint32_t i = 0u; i < CART_LOADER_SLOTS; ++i) {
-        const cart_loader_slot_t *s = &d->cart_loader.slots[i];
-        if (s->load_id && s->body) return s->app_id;
-    }
-#endif
-    return "";
+    const char *id = d && d->host ? cart_host_app_id(d->host) : NULL;
+    return id ? id : "";
 }
 
 bool desk_audio(desk_t *d, cart_audio_state_t *out)
@@ -676,7 +669,8 @@ void desk_key(desk_t *d, uint32_t key)
     if (d->stop != CART_STOP_NONE) return;
     if (key == DESK_KEY_HOME) {
         /* Busy means a switch is under way; the next press will do. */
-        if (d->cfg.home && strcmp(desk_foreground(d), d->cfg.home) != 0) {
+        const char *front = cart_host_app_id(d->host);
+        if (d->cfg.home && (!front || strcmp(front, d->cfg.home) != 0)) {
             (void)cart_host_request_switch(d->host, d->cfg.home, NULL, 0u);
         }
         return;

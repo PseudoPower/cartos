@@ -18,6 +18,10 @@ struct mod_files {
     bool               opened, truncated;
     const char        *types; /* during OPEN */
     size_t             types_len;
+    bool               pending;
+    uint32_t           req_id;
+    uint16_t           req_len;
+    uint8_t            req[CART_FILES_OPEN_MAX];
 };
 
 static uint16_t *slot(const mod_files_t *l, uint32_t i)
@@ -86,26 +90,54 @@ static cart_err_t need_block(mod_files_t *l, cart_host_t *host, cart_mem_account
     return err;
 }
 
-static cart_err_t open_dir(mod_files_t *l, cart_host_t *host, cart_mem_account_t account,
-                           const uint8_t *req, size_t req_len, cart_wr_t *w)
+static cart_err_t files_start(void *ctx, cart_host_t *host, cart_mem_account_t account, uint32_t req_id,
+                              uint16_t op, const uint8_t *req, size_t req_len)
 {
+    mod_files_t *l = (mod_files_t *)ctx;
+    if (op != CART_FILES_OP_OPEN) return CART_ERR_INVALID;
+    if (l->pending) return CART_ERR_BUSY;
     const char *types = NULL, *dir = NULL;
     size_t types_len = 0u, dir_len = 0u;
-    if (!cart_files_open_decode(req, req_len, &types, &types_len, &dir, &dir_len)) return CART_ERR_INVALID;
-    if (w->cap < CART_FILES_INFO_SIZE) return CART_ERR_OVERFLOW;
-    cart_err_t err = need_block(l, host, account);
+    if (!cart_files_open_decode(req, req_len, &types, &types_len, &dir, &dir_len)) {
+        return CART_ERR_INVALID;
+    }
+    const cart_err_t err = need_block(l, host, account);
     if (err != CART_OK) return err;
-    l->used = l->count = 0u;
-    l->truncated = false;
-    l->types = types;
-    l->types_len = types_len;
-    err = l->dirs.scan(l->dirs.ctx, dir_len != 0u ? dir : "", dir_len, add, l);
-    l->types = NULL;
-    l->opened = err == CART_OK;
-    if (err != CART_OK) return err;
-    cart_files_info_encode(w, &(cart_files_info_t){
-        l->count, l->truncated ? (uint32_t)CART_FILES_TRUNCATED : 0u});
+    l->opened = false;
+    memcpy(l->req, req, req_len);
+    l->req_len = (uint16_t)req_len;
+    l->req_id = req_id;
+    l->pending = true;
     return CART_OK;
+}
+
+bool mod_files_tick(mod_files_t *l)
+{
+    if (!l || !l->pending) return false;
+    l->pending = false;
+    const char *types = NULL, *dir = NULL;
+    size_t types_len = 0u, dir_len = 0u;
+    cart_err_t err = cart_files_open_decode(l->req, l->req_len, &types, &types_len, &dir, &dir_len)
+                         ? CART_OK : CART_ERR_INVALID;
+    uint8_t payload[CART_FILES_INFO_SIZE];
+    size_t payload_len = 0u;
+    if (err == CART_OK) {
+        l->used = l->count = 0u;
+        l->truncated = false;
+        l->types = types;
+        l->types_len = types_len;
+        err = l->dirs.scan(l->dirs.ctx, dir_len != 0u ? dir : "", dir_len, add, l);
+        l->types = NULL;
+        l->opened = err == CART_OK;
+        if (err == CART_OK) {
+            cart_wr_t w = cart_wr_init(payload, sizeof(payload));
+            cart_files_info_encode(&w, &(cart_files_info_t){
+                l->count, l->truncated ? (uint32_t)CART_FILES_TRUNCATED : 0u});
+            payload_len = w.len;
+        }
+    }
+    (void)cart_complete_async(l->host, l->account.app_gen, l->req_id, err, payload, payload_len, NULL);
+    return true;
 }
 
 static cart_err_t list(const mod_files_t *l, cart_mem_account_t account, const uint8_t *req, size_t req_len,
@@ -148,11 +180,11 @@ static cart_err_t find(const mod_files_t *l, cart_mem_account_t account, const u
 static cart_err_t files_call(void *ctx, cart_host_t *host, cart_mem_account_t account, uint16_t op,
                                const uint8_t *req, size_t req_len, uint8_t *resp, size_t *resp_io_len)
 {
+    (void)host;
     mod_files_t *l = (mod_files_t *)ctx;
     if (!resp || !resp_io_len) return CART_ERR_INVALID;
     cart_wr_t w = cart_wr_init(resp, *resp_io_len);
-    const cart_err_t err = op == CART_FILES_OP_OPEN ? open_dir(l, host, account, req, req_len, &w)
-                         : op == CART_FILES_OP_LIST ? list(l, account, req, req_len, &w)
+    const cart_err_t err = op == CART_FILES_OP_LIST ? list(l, account, req, req_len, &w)
                          : op == CART_FILES_OP_FIND ? find(l, account, req, req_len, &w)
                                                       : CART_ERR_INVALID;
     *resp_io_len = err == CART_OK ? w.len : 0u;
@@ -163,7 +195,10 @@ static void unload(void *ctx, cart_host_t *host, uint32_t gen)
 {
     (void)host;
     mod_files_t *l = (mod_files_t *)ctx;
-    if (l->block && l->account.app_gen == gen) forget(l);
+    if (l->account.app_gen != gen) return;
+    l->pending = false;
+    l->req_id = 0u;
+    if (l->block) forget(l);
 }
 
 cart_err_t mod_files_create(const mod_files_cfg_t *cfg, mod_files_t **out)
@@ -172,11 +207,13 @@ cart_err_t mod_files_create(const mod_files_cfg_t *cfg, mod_files_t **out)
         cfg->bytes > MOD_FILES_BYTES || (cfg->bytes != 0u && cfg->bytes < 1024u)) {
         return CART_ERR_INVALID;
     }
-    *out = (mod_files_t *)cfg->sys->alloc_fn(cfg->sys->ctx, sizeof(mod_files_t));
-    if (!*out) return CART_ERR_NOMEM;
-    **out = (mod_files_t){
-        .sys = *cfg->sys, .dirs = cfg->dirs, .bytes = (cfg->bytes != 0u ? cfg->bytes : MOD_FILES_BYTES) & ~1u
-    };
+    mod_files_t *l = (mod_files_t *)cfg->sys->alloc_fn(cfg->sys->ctx, sizeof(*l));
+    if (!l) return CART_ERR_NOMEM;
+    memset(l, 0, sizeof(*l));
+    l->sys = *cfg->sys;
+    l->dirs = cfg->dirs;
+    l->bytes = (cfg->bytes != 0u ? cfg->bytes : MOD_FILES_BYTES) & ~1u;
+    *out = l;
     return CART_OK;
 }
 
@@ -188,5 +225,5 @@ void mod_files_destroy(mod_files_t *l)
 cart_service_t mod_files_service(mod_files_t *l)
 {
     return (cart_service_t){.name = CART_FILES_SERVICE, .version = CART_FILES_VERSION, .ctx = l,
-                            .call_sync = files_call, .on_app_unload = unload};
+                            .call_sync = files_call, .call_async = files_start, .on_app_unload = unload};
 }

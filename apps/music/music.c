@@ -104,7 +104,7 @@ static const char *status_text(const state_t *s)
         }
     default:
         if (s->named && a->position_ms != 0u) return "上次听到这里";
-        if (s->files.svc_id == 0u || s->compact) return "未播放"; /* the list has a line of its own */
+        if (s->files.svc_id == 0u || s->compact || s->files.req_id != 0u) return "未播放"; /* the list has a line of its own */
         return s->files.err != CART_OK ? "读取目录失败" : s->files.count == 0u ? "这里没有音乐"
                : s->files.truncated ? "未播放，曲目太多，没有列全" : "未播放";
     }
@@ -135,7 +135,8 @@ static void show_page(state_t *s)
     if (s->browsing) {
         const char *name = s->files.dir[0] != '\0' ? cart_path_name(s->files.dir) : "音乐";
         cart_ui_text(&s->ui, s->folder, CART_UI_PROP_TEXT,
-                     s->files.err != CART_OK ? "读取目录失败" : s->files.count == 0u ? "这里没有音乐"
+                     s->files.req_id != 0u ? name
+                     : s->files.err != CART_OK ? "读取目录失败" : s->files.count == 0u ? "这里没有音乐"
                      : s->files.truncated ? "曲目太多，没有列全" : name);
         set_key(s, 0u, s->files.dir[0] != '\0' ? "上级" : "桌面", CART_KEY_BACK);
         set_key(s, 1u, "上一页", CART_KEY_LEFT);

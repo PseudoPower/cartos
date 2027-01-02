@@ -4,7 +4,7 @@
 #include "cart_reader_v1.h"
 #include "mod_ibreader.h"
 
-#include "font_builtin.h"
+#include "reader/rd_font_builtin.h"
 #include "reader/rd_session.h"
 
 #include <stdatomic.h>

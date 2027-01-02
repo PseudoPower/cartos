@@ -139,7 +139,8 @@ typedef enum {
     CART_UI_PROP_STYLE      = 16, /* text: 0 body, 1 title, 2 caption; list: 0 rows, 1 tiles */
     CART_UI_PROP_KEY        = 17, /* button in a key bar: CART_KEY_*, 0 = an ordinary CLICK */
     CART_UI_PROP_ICON       = 18, /* ID of the application whose icon a tile shows */
-    CART_UI_PROP_FULL_SCREEN = 19 /* Screen: cart_ui_full_t, default CART_UI_FULL_NEVER */
+    CART_UI_PROP_FULL_SCREEN = 19, /* Screen: cart_ui_full_t, default CART_UI_FULL_NEVER */
+    CART_UI_PROP_PAGE_KEYS   = 20  /* Screen: 0/1, default 0; host page keys turn the view in front */
 } cart_ui_prop_t;
 
 typedef enum {
@@ -179,7 +180,8 @@ static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
     case CART_UI_PROP_ITEM_INDEX: return true;
     case CART_UI_PROP_PAGE_SIZE:  return value >= 1u && value <= 64u;
     case CART_UI_PROP_VISIBLE:
-    case CART_UI_PROP_ENABLED:    return value <= 1u;
+    case CART_UI_PROP_ENABLED:
+    case CART_UI_PROP_PAGE_KEYS:  return value <= 1u;
     case CART_UI_PROP_ALIGN:
     case CART_UI_PROP_FULL_SCREEN:
     case CART_UI_PROP_STYLE:      return value <= 2u;
@@ -218,7 +220,8 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     case CART_UI_PROP_ALIGN:
         return cart_ui_is_container(kind) || kind == CART_UI_TEXT;
     case CART_UI_PROP_STYLE:      return kind == CART_UI_TEXT || kind == CART_UI_LIST_VIEW;
-    case CART_UI_PROP_FULL_SCREEN: return kind == CART_UI_SCREEN;
+    case CART_UI_PROP_FULL_SCREEN:
+    case CART_UI_PROP_PAGE_KEYS:   return kind == CART_UI_SCREEN;
     case CART_UI_PROP_ITEM_INDEX:
     case CART_UI_PROP_VISIBLE:
     case CART_UI_PROP_ENABLED:

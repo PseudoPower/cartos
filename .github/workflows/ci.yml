@@ -95,7 +95,7 @@ jobs:
       - uses: actions/cache@v5
         with:
           path: deps
-          key: deps-${{ runner.os }}-${{ hashFiles('cmake/CartosDeps.cmake', 'cmake/CartosVm.cmake') }}
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/CartosDeps.cmake', 'cmake/CartosFetch.cmake', 'cmake/CartosVm.cmake') }}
       - run: cmake -S . -B build-desktop -DFETCHCONTENT_BASE_DIR="$PWD/deps" ${{ matrix.flags }}
       - run: cmake --build build-desktop -j4 -- -k 2>&1 | tee ci.log
       - name: Require VM cartridge coverage

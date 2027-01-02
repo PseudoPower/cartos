@@ -183,6 +183,22 @@ static void test_metrics(void)
     assert(cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_FULL_SCREEN, CART_UI_FULL_LATER) &&
            !cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_FULL_SCREEN, 3u) &&
            !cart_ui_prop_allowed(CART_UI_COLUMN, CART_UI_PROP_FULL_SCREEN));
+    assert(!cart_ui_prop_is_text(CART_UI_PROP_PAGE_KEYS) &&
+           cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_PAGE_KEYS, 0u) &&
+           cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_PAGE_KEYS, 1u) &&
+           !cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_PAGE_KEYS, 2u) &&
+           !cart_ui_prop_allowed(CART_UI_COLUMN, CART_UI_PROP_PAGE_KEYS) &&
+           !cart_ui_prop_allowed(CART_UI_CANVAS, CART_UI_PROP_PAGE_KEYS));
+    uint8_t pbuf[64];
+    w = cart_wr_init(pbuf, sizeof(pbuf));
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_value(&w, 1u, CART_UI_PROP_PAGE_KEYS, 1u);
+    cart_ui_put_commit(&w, CART_REFRESH_AUTO);
+    assert(!w.bad && batch_ok(pbuf, w.len));
+    cart_rd_t pr = cart_rd_init(pbuf, w.len);
+    cart_ui_cmd_t pc;
+    assert(cart_ui_cmd_next(&pr, &pc) && cart_ui_cmd_next(&pr, &pc) &&
+           pc.prop == CART_UI_PROP_PAGE_KEYS && pc.value == 1u);
     static const uint8_t yes[] = {1, 0, 0, 0, 0}, two[] = {2, 0, 0, 0};
     bool on = false;
     assert(cart_ui_full_decode(yes, 4u, &on) && on);

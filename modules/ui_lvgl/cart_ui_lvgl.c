@@ -22,6 +22,7 @@ typedef struct {
     bool     in_bar;    /* a button made for a key bar */
     bool     tiles;     /* list of tiles */
     bool     tile;      /* a button made for one */
+    bool     page_keys; /* Screen: host page keys turn the view in front */
     uint8_t  key;       /* CART_KEY_* it stands for, 0 = none */
     uint16_t pills;
     uint16_t text_len[3]; /* TEXT, DETAIL, OPTIONS */
@@ -867,6 +868,7 @@ static cart_err_t set_prop(cart_ui_lvgl_t *ui, tree_t *t, const cart_ui_cmd_t *c
         if (!ui->bar) return CART_ERR_INVALID;
         /* fall through */
     case CART_UI_PROP_VALUE:      n->value = (uint8_t)c->value; break;
+    case CART_UI_PROP_PAGE_KEYS:  n->page_keys = c->value != 0u; break;
     case CART_UI_PROP_ITEM_COUNT: n->item_count = c->value; break;
     case CART_UI_PROP_PAGE_SIZE:  n->page_size = (uint8_t)c->value; break;
     case CART_UI_PROP_ITEM_INDEX:
@@ -1808,6 +1810,12 @@ bool cart_ui_lvgl_soft_key(cart_ui_lvgl_t *ui, uint32_t nth)
         break;
     }
     return true;
+}
+
+bool cart_ui_lvgl_page_keys(const cart_ui_lvgl_t *ui)
+{
+    const node_t *screen = ui ? screen_of(&ui->tree) : NULL;
+    return screen && screen->page_keys;
 }
 
 bool cart_ui_lvgl_focused(const cart_ui_lvgl_t *ui, const char *needle)

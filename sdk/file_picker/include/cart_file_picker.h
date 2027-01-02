@@ -34,10 +34,12 @@ typedef struct {
     uint16_t          svc_id;  /* 0 = no service, and nothing below works */
     bool              endings; /* files say what they are, set by the application */
     bool              truncated;
+    bool              try_top; /* fall back to "" if the initial dir fails */
     const char       *types;
     const char       *top;     /* name of the topmost folder, on a page */
     const char       *marked;  /* path of the file in use, NULL = none */
     cart_err_t        err;     /* of the folder, or after FAILED */
+    uint32_t          req_id;  /* in-flight async OPEN, 0 = none */
     uint32_t          count;   /* of entries in dir */
     uint32_t          at;      /* the list opens here */
     uint32_t          current; /* entry that is marked, UINT32_MAX = not here */
@@ -46,6 +48,7 @@ typedef struct {
     cart_picker_row_t row[CART_PICKER_ROWS];
     char              dir[CART_PICKER_PATH_CAP];  /* shown, "" = the top */
     char              path[CART_PICKER_PATH_CAP]; /* picked last */
+    char              target[CART_FILES_NAME_MAX + 1u];
     uint8_t           io[CART_FILES_OPEN_MAX];
 } cart_picker_t;
 
