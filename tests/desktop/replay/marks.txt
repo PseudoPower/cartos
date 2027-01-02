@@ -1,0 +1,75 @@
+app inkbook_reader
+wait 300
+mark
+# A word, more of it, and not after all.
+finger 200 300
+wait 700
+finger 400 340
+lift 400 340
+wait 300
+see 实线
+changed
+tap 270 600
+wait 300
+miss 实线
+same
+# A note on it, written with the keys on the screen.
+finger 200 300
+wait 700
+lift 200 300
+wait 300
+tap 笔记
+wait 300
+tap n
+tap i
+tap 你
+tap h
+tap a
+tap o
+tap 好
+tap 保存
+wait 300
+miss 保存
+changed
+# What is marked can be changed.
+tap 200 300
+wait 300
+see 你好
+see 改笔记
+tap 反白
+wait 300
+tap 改笔记
+wait 300
+tap 取消
+wait 300
+miss 取消
+# A bookmark, and both in the list, from elsewhere.
+swipe left
+wait 300
+tap 270 600
+wait 300
+tap 这一页的书签
+wait 300
+tap 笔记
+wait 300
+see 你好
+see 书签
+tap 你好
+wait 300
+miss 笔记和书签
+tap 200 300
+wait 300
+tap 删除
+wait 300
+miss 删除
+same
+# Gone from the list too. The bookmark is still there.
+tap 270 600
+wait 300
+tap 笔记
+wait 300
+miss 你好
+see 书签
+key back
+wait 300
+miss 笔记和书签

@@ -3,7 +3,7 @@
  * the start; then there is only that book. Tapping the middle of a page brings
  * up the menu. */
 #include "cart_file_picker.h"
-#include "cart_reader_menu.h"
+#include "cart_reader_marks.h"
 #include "cart_text.h"
 
 #define TYPES "epub ikb" /* what the reader service opens */
@@ -28,6 +28,7 @@ typedef struct {
     cart_picker_t      files;
     cart_reader_ui_t   view;
     cart_reader_menu_t menu;
+    cart_reader_marks_t marks;
     char               path[CART_PICKER_PATH_CAP];
     char               line[160];
     uint8_t            batch[2048];
@@ -160,6 +161,7 @@ static cart_err_t open_book(state_t *s)
     cart_ui_set(&s->ui, s->screen, CART_UI_PROP_PAGE_KEYS, 1u);
     cart_picker_remove(&s->files, &s->ui);
     s->canvas = cart_ui_add(&s->ui, CART_UI_CANVAS, s->screen);
+    cart_reader_marks_attach(&s->marks, &s->ui, s->canvas);
     const cart_err_t err = cart_ui_commit(&s->ui, CART_REFRESH_AUTO);
     return err == CART_OK ? open_view(s) : err;
 }
@@ -167,6 +169,7 @@ static cart_err_t open_book(state_t *s)
 /* At the book read last. */
 static cart_err_t show_files(state_t *s)
 {
+    cart_reader_marks_detach(&s->marks, &s->ui);
     cart_reader_menu_hide(&s->menu, &s->ui);
     cart_reader_ui_close(&s->view);
     remove_card(s);
@@ -219,7 +222,8 @@ static void show_menu(state_t *s)
         cart_reader_menu_show(&s->menu, &s->ui, &s->view, s->screen) != CART_OK) {
         return;
     }
-    s->leave = cart_ui_add(&s->ui, CART_UI_ROW_BTN, s->menu.sheet);
+    cart_reader_marks_menu(&s->marks, &s->ui, &s->view, &s->menu);
+    s->leave = cart_ui_add(&s->ui, CART_UI_ROW_BTN, s->menu.actions);
     cart_ui_text(&s->ui, s->leave, CART_UI_PROP_TEXT, "退出阅读");
     (void)cart_ui_commit(&s->ui, CART_REFRESH_AUTO);
 }
@@ -257,6 +261,10 @@ static cart_app_result_t take(state_t *s, const cart_event_t *ev)
     }
     if (touch && s->card != 0u && e.node_id == s->card) return s->shows == CARD_FAILED ? leave(s) : CART_APP_WAIT;
 
+    const cart_reader_marks_result_t marks =
+        cart_reader_marks_event(&s->marks, &s->ui, &s->view, &s->menu, s->screen, ev);
+    if (marks == CART_READER_MARKS_MIDDLE) show_menu(s);
+    if (marks != CART_READER_MARKS_NONE) return CART_APP_WAIT;
     if (cart_reader_menu_event(&s->menu, &s->ui, &s->view, s->screen, ev)) return CART_APP_WAIT;
     if (cart_reader_ui_event(&s->view, ev)) {
         cart_err_t err = CART_OK;

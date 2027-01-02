@@ -35,6 +35,10 @@ cart_err_t cart_ui_metrics(const cart_ui_t *ui, cart_ui_metrics_t *out);
 cart_err_t cart_ui_size(const cart_ui_t *ui, uint32_t node,
                         uint16_t *out_width, uint16_t *out_height);
 
+/* What stands in a CART_UI_TEXT_INPUT, terminated. CART_ERR_OVERFLOW if cap is not
+ * more than its length; CART_UI_TEXT_MAX + 1 always is. */
+cart_err_t cart_ui_get_text(const cart_ui_t *ui, uint32_t node, char *out, size_t cap);
+
 /* Whether the screen is full now. choose: the person's wish, kept by the host for
  * this application; NULL only asks. CART_ERR_INVALID without CART_UI_CAP_STATUS_BAR. */
 cart_err_t cart_ui_full_screen(const cart_ui_t *ui, const bool *choose, bool *out_on);

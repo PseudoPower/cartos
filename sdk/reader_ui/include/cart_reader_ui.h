@@ -69,6 +69,10 @@ bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev);
 
 /* Shows the first page without waiting for the rest. The chapter should be ready. */
 cart_err_t cart_reader_ui_begin(cart_reader_ui_t *r);
+/* As a swipe does, dir -1 or 1. */
+void       cart_reader_ui_turn(cart_reader_ui_t *r, int dir);
+/* The page shown, once more, for what else is drawn on it: cart_reader_ui_go_to()
+ * with at.start. */
 cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where);
 /* Applies the style and lays the current page out again. While the document is
  * still opening, its first page comes in this style. */

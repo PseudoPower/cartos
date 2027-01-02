@@ -185,6 +185,13 @@ static void test_metrics(void)
     assert(cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_FULL_SCREEN, CART_UI_FULL_LATER) &&
            !cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_FULL_SCREEN, 3u) &&
            !cart_ui_prop_allowed(CART_UI_COLUMN, CART_UI_PROP_FULL_SCREEN));
+    assert(cart_ui_node_value_ok(CART_UI_CANVAS, CART_UI_SCREEN, CART_UI_PROP_TOUCH, 2u) &&
+           !cart_ui_node_value_ok(CART_UI_CANVAS, CART_UI_SCREEN, CART_UI_PROP_TOUCH, 3u) &&
+           !cart_ui_prop_allowed(CART_UI_IMAGE, CART_UI_PROP_TOUCH) &&
+           cart_ui_node_value_ok(CART_UI_BOTTOM_SHEET, CART_UI_SCREEN, CART_UI_PROP_STYLE, 2u) &&
+           !cart_ui_prop_allowed(CART_UI_MODAL_CARD, CART_UI_PROP_STYLE) &&
+           cart_ui_prop_allowed(CART_UI_TEXT_INPUT, CART_UI_PROP_TEXT) &&
+           !cart_ui_is_container(CART_UI_TEXT_INPUT));
     assert(!cart_ui_prop_is_text(CART_UI_PROP_PAGE_KEYS) &&
            cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_PAGE_KEYS, 0u) &&
            cart_ui_node_value_ok(CART_UI_SCREEN, 0u, CART_UI_PROP_PAGE_KEYS, 1u) &&
@@ -222,7 +229,9 @@ static bool range_ok(const uint8_t *buf, size_t len)
 static void test_events(void)
 {
     static const uint8_t golden[] = {7, 0, 0, 0, 20, 0, 0, 0, 10, 0, 0, 0};
-    const cart_ui_event_t range = {CART_UI_EV_LIST_REQUEST_RANGE, 9u, 0, 20u, 10u};
+    const cart_ui_event_t range = {
+        .kind = CART_UI_EV_LIST_REQUEST_RANGE, .node_id = 9u, .start = 20u, .count = 10u
+    };
     cart_event_t ev = cart_ui_event_encode(&range, 3u, 4u);
     assert(ev.type == CART_EV_UI && ev.source_svc_id == 3u && ev.target_app_gen == 4u);
     assert(ev.coalesce_key == 9u && ev.payload_len == sizeof(golden));
@@ -247,6 +256,20 @@ static void test_events(void)
     const cart_ui_event_t room = {.kind = CART_UI_EV_RESIZED, .node_id = 1u};
     ev = cart_ui_event_encode(&room, 3u, 4u);
     assert(ev.coalesce_key == 1u && cart_ui_event_decode(&ev, 3u, &out) && out.kind == CART_UI_EV_RESIZED);
+    cart_ui_event_t touch = {
+        .kind = CART_UI_EV_TOUCH, .node_id = 5u, .value = CART_UI_TOUCH_MOVE, .x = -2, .y = 300
+    };
+    ev = cart_ui_event_encode(&touch, 3u, 4u);
+    assert(ev.coalesce_key == 5u && ev.payload_len == 8u && cart_ui_event_decode(&ev, 3u, &out) &&
+           out.value == CART_UI_TOUCH_MOVE && out.x == -2 && out.y == 300);
+    ev.payload_len = 6u;
+    assert(!cart_ui_event_decode(&ev, 3u, &out));
+    touch.value = CART_UI_TOUCH_UP;
+    ev = cart_ui_event_encode(&touch, 3u, 4u);
+    assert(ev.coalesce_key == 0u && cart_ui_event_decode(&ev, 3u, &out));
+    touch.value = 6;
+    ev = cart_ui_event_encode(&touch, 3u, 4u);
+    assert(!cart_ui_event_decode(&ev, 3u, &out));
     const cart_ui_event_t nowhere = {.kind = CART_UI_EV_STEP, .node_id = 5u, .value = 0};
     ev = cart_ui_event_encode(&nowhere, 3u, 4u);
     assert(!cart_ui_event_decode(&ev, 3u, &out));

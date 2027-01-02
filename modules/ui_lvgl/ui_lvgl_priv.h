@@ -48,4 +48,25 @@ void uil_visual_destroy(uil_visual_t *v);
 bool uil_visual_draw(uil_visual_t *v, const cart_panel_t *p, const lv_area_t *at, uint32_t style, uint32_t ms,
                      bool stale);
 
+/* ---- uil_input.c: lines to write in, with a keyboard ---- */
+typedef struct uil_input uil_input_t;
+
+typedef struct {
+    const lv_font_t *font;  /* of the text and of letters on keys */
+    const lv_font_t *small; /* of words on keys */
+    int32_t          key_h, line, radius;
+} uil_input_look_t;
+
+/* Draws in obj, which the caller made and deletes before lv_free() of this. */
+uil_input_t *uil_input_create(lv_obj_t *obj, const uil_input_look_t *look);
+void         uil_input_set(uil_input_t *in, const uint8_t *text, size_t len); /* at most CART_UI_TEXT_MAX */
+const char  *uil_input_get(uil_input_t *in, size_t *out_len);
+/* A key counts where the finger is lifted if that is where it came down. */
+void uil_input_down(uil_input_t *in, int32_t x, int32_t y);
+void uil_input_up(uil_input_t *in, int32_t x, int32_t y);
+/* The finger has stayed. True if that did something and will again. */
+bool uil_input_hold(uil_input_t *in);
+/* For replay and tests: the middle of the key with this text. */
+bool uil_input_find(const uil_input_t *in, const char *text, int32_t *out_x, int32_t *out_y);
+
 #endif /* CARTOS_UI_LVGL_PRIV_H */

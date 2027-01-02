@@ -426,7 +426,7 @@ static void test_estimates(bool small)
 {
     static char lots[CART_UI_TEXT_MAX];
     memset(lots, 'm', sizeof(lots));
-    for (uint32_t kind = CART_UI_TOP_BAR; kind <= CART_UI_PROGRESS; ++kind) {
+    for (uint32_t kind = CART_UI_TOP_BAR; kind <= (small ? CART_UI_PROGRESS : CART_UI_TEXT_INPUT); ++kind) {
         if (small) boot_small();
         else boot(CART_PIX_L8);
         begin();
@@ -537,7 +537,9 @@ static void tap(int32_t x, int32_t y)
 static void tap_text(const char *s)
 {
     int32_t x = 0, y = 0;
-    assert(cart_ui_lvgl_find(ui, s, &x, &y));
+    const bool there = cart_ui_lvgl_find(ui, s, &x, &y);
+    if (!there) (void)fprintf(stderr, "not there: %s\n", s);
+    assert(there);
     tap(x, y);
 }
 
@@ -1635,8 +1637,216 @@ static void test_page_keys(void)
     finish();
 }
 
+static void expect_touch(cart_ui_touch_t what, int x, int y)
+{
+    const cart_ui_event_t e = next();
+    assert(e.kind == CART_UI_EV_TOUCH && e.node_id == 4u && e.value == (int32_t)what && e.x == x && e.y == y);
+}
+
+/* A canvas that is told where the finger is, below a bar, and a panel over it. */
+static void test_follow(void)
+{
+    boot(CART_PIX_L8);
+    seen = 0u;
+    canvas_tree();
+    begin();
+    cart_ui_put_remove(&w, 1u);
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_TOP_BAR, 1u);
+    text(2u, CART_UI_PROP_TEXT, "Bar");
+    cart_ui_put_create(&w, 4u, CART_UI_CANVAS, 1u);
+    cart_ui_put_value(&w, 4u, CART_UI_PROP_TOUCH, 1u);
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    uint16_t cw = 0u, ch = 0u;
+    assert(size_of(4u, &cw, &ch) == CART_OK);
+    const int top = H - ch;
+    assert(top > 20);
+    /* A tap is a tap anywhere, a swipe is what it was. */
+    tap(10, 400);
+    expect_touch(CART_UI_TOUCH_TAP, 12, 399 - top);
+    swipe(400, 400, 100, 400);
+    expect(CART_UI_EV_SWIPE_PAGE, 4u, 1);
+    none();
+    /* Held, and from then on followed, be it ever so little. */
+    cart_ui_lvgl_pointer(ui, 200, 300, true);
+    pass(600u);
+    expect_touch(CART_UI_TOUCH_HOLD, 200, 300 - top);
+    cart_ui_lvgl_pointer(ui, 200, 300, true);
+    none();
+    cart_ui_lvgl_pointer(ui, 240, 340, true);
+    cart_ui_lvgl_pointer(ui, 250, 350, true); /* only the latest counts */
+    expect_touch(CART_UI_TOUCH_MOVE, 250, 350 - top);
+    begin(); /* this finger began as it did */
+    cart_ui_put_value(&w, 4u, CART_UI_PROP_TOUCH, 2u);
+    assert(send() == CART_OK);
+    cart_ui_lvgl_pointer(ui, 260, 2, true);
+    cart_ui_lvgl_pointer(ui, 260, 2, false);
+    expect_touch(CART_UI_TOUCH_MOVE, 260, 2 - top);
+    expect_touch(CART_UI_TOUCH_UP, 260, 2 - top);
+    none();
+    /* From the first moment. */
+    swipe(400, 400, 100, 400);
+    expect_touch(CART_UI_TOUCH_DOWN, 400, 400 - top);
+    expect_touch(CART_UI_TOUCH_MOVE, 100, 400 - top);
+    expect_touch(CART_UI_TOUCH_UP, 100, 400 - top);
+    tap(10, 400);
+    expect_touch(CART_UI_TOUCH_DOWN, 10, 400 - top);
+    expect_touch(CART_UI_TOUCH_UP, 12, 399 - top);
+    cart_ui_lvgl_pointer(ui, 200, 300, true);
+    pass(600u); /* no long press */
+    cart_ui_lvgl_pointer(ui, 200, 300, false);
+    expect_touch(CART_UI_TOUCH_DOWN, 200, 300 - top);
+    expect_touch(CART_UI_TOUCH_UP, 200, 300 - top);
+    none();
+    /* A panel takes what it covers and leaves the rest. */
+    for (uint32_t style = 1u; style <= 2u; ++style) {
+        begin();
+        cart_ui_put_create(&w, 20u, CART_UI_BOTTOM_SHEET, 1u);
+        cart_ui_put_value(&w, 20u, CART_UI_PROP_STYLE, style);
+        cart_ui_put_create(&w, 21u, CART_UI_ROW, 20u);
+        cart_ui_put_create(&w, 22u, CART_UI_ROW_BTN, 21u);
+        text(22u, CART_UI_PROP_TEXT, "Act");
+        assert(send() == CART_OK);
+        (void)cart_ui_lvgl_tick(ui);
+        int32_t x = 0, y = 0;
+        assert(cart_ui_lvgl_find(ui, "Act", &x, &y) && (style == 1u ? y > H - 100 : y < 100));
+        tap_text("Act");
+        expect(CART_UI_EV_CLICK, 22u, 0);
+        tap(200, 400);
+        expect_touch(CART_UI_TOUCH_DOWN, 200, 400 - top);
+        expect_touch(CART_UI_TOUCH_UP, 202, 399 - top);
+        tap(3, style == 1u ? H - 3 : 3); /* its edge */
+        none();
+        begin();
+        cart_ui_put_remove(&w, 20u);
+        assert(send() == CART_OK);
+    }
+    finish();
+}
+
+static cart_err_t get_text(uint32_t id, char *out, size_t cap)
+{
+    uint8_t req[4];
+    cart_wr_t r = cart_wr_init(req, sizeof(req));
+    cart_ui_size_req_encode(&r, id);
+    size_t len = cap - 1u;
+    const cart_mem_account_t account = {cart_host_app_gen(env.host), ui_id, CART_MEM_APP};
+    const cart_err_t err = svc.call_sync(svc.ctx, env.host, account, CART_UI_OP_GET_TEXT, req, r.len,
+                                         (uint8_t *)out, &len);
+    out[err == CART_OK ? len : 0u] = '\0';
+    return err;
+}
+
+static char written[CART_UI_TEXT_MAX + 1u];
+static const char *now_written(void)
+{
+    assert(get_text(4u, written, sizeof(written)) == CART_OK);
+    return written;
+}
+
+static void type(const char *keys)
+{
+    for (; *keys; ++keys) {
+        const char one[2] = {*keys, '\0'};
+        tap_text(one);
+    }
+}
+
+static void test_input(void)
+{
+    boot(CART_PIX_L8);
+    seen = 0u;
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_BOTTOM_SHEET, 1u);
+    cart_ui_put_create(&w, 4u, CART_UI_TEXT_INPUT, 2u);
+    text(4u, CART_UI_PROP_TEXT, "旧");
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(strcmp(now_written(), "旧") == 0);
+    /* Two syllables, one after the other, then the first choice with the space bar. */
+    type("nihao");
+    tap_text("你");
+    tap_text("空格");
+    assert(strcmp(now_written(), "旧你好") == 0);
+    /* More than one page of choices. */
+    type("yi");
+    tap_text(">");
+    tap_text(">");
+    tap_text("<");
+    tap_text("艺");
+    tap_text("。");
+    tap_text("换行");
+    assert(strcmp(now_written(), "旧你好艺。\n") == 0);
+    /* Not finished: as it stands. Taken back letter by letter, then the text. */
+    type("nv");
+    tap_text("删除");
+    assert(strcmp(now_written(), "旧你好艺。\nn") == 0);
+    for (uint32_t i = 0u; i < 4u; ++i) tap_text("删除");
+    assert(strcmp(now_written(), "旧你好") == 0);
+    /* Latin, capitals for one letter, and the signs. */
+    tap_text("中文");
+    tap_text("大写");
+    tap_text("A");
+    type("bc");
+    tap_text("space");
+    tap_text("符号");
+    type("42");
+    tap_text("字母");
+    type("x");
+    assert(strcmp(now_written(), "旧你好Abc 42x") == 0);
+    /* Held, it goes on deleting. */
+    int32_t x = 0, y = 0;
+    assert(cart_ui_lvgl_find(ui, "删除", &x, &y));
+    cart_ui_lvgl_pointer(ui, x, y, true);
+    for (uint32_t i = 0u; i < 50u; ++i) pass(200u);
+    cart_ui_lvgl_pointer(ui, x, y, false);
+    assert(strcmp(now_written(), "") == 0);
+    /* Lifted elsewhere, a key does nothing. */
+    assert(cart_ui_lvgl_find(ui, "q", &x, &y));
+    cart_ui_lvgl_pointer(ui, x, y, true);
+    cart_ui_lvgl_pointer(ui, x + 200, y, true);
+    cart_ui_lvgl_pointer(ui, x + 200, y, false);
+    assert(strcmp(now_written(), "") == 0);
+    /* Full, to the byte, with the cursor in the middle of it. */
+    static char most[CART_UI_TEXT_MAX + 1u];
+    memset(most, 'm', sizeof(most) - 1u);
+    begin();
+    text(4u, CART_UI_PROP_TEXT, most);
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    type("q");
+    assert(strcmp(now_written(), most) == 0);
+    char little[8];
+    assert(get_text(4u, little, sizeof(little)) == CART_ERR_OVERFLOW);
+    assert(get_text(2u, little, sizeof(little)) == CART_ERR_INVALID);
+    assert(get_text(9u, little, sizeof(little)) == CART_ERR_NOT_FOUND);
+    begin();
+    text(4u, CART_UI_PROP_TEXT, "ab");
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    uint16_t iw = 0u, ih = 0u;
+    assert(size_of(4u, &iw, &ih) == CART_OK && ih < 600u && ih > 5u * 78u);
+    tap(11, H - ih + 4); /* before the first letter */
+    type("q");
+    assert(strcmp(now_written(), "qab") == 0);
+    (void)cart_ui_lvgl_tick(ui);
+    none();
+    finish();
+
+    boot_small(); /* nowhere to put the keys */
+    begin();
+    cart_ui_put_create(&w, 1u, CART_UI_SCREEN, 0u);
+    cart_ui_put_create(&w, 2u, CART_UI_TEXT_INPUT, 1u);
+    assert(send() == CART_ERR_VERSION);
+    finish();
+}
+
 int main(void)
 {
+    test_follow();
+    test_input();
     test_page_keys();
     test_fingers();
     test_status_bar();

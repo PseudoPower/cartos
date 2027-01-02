@@ -8,6 +8,8 @@
  *   tap TEXT | tap X Y        press and release; TEXT is any part of a label
  *   hold TEXT | hold X Y      long enough for a long press
  *   swipe left|right|up|down  across the middle
+ *   finger X Y | TEXT   down, or there if it is down already; stays
+ *   lift X Y | TEXT     there, and up
  *   key back|menu|select|prev|next|home
  *   wait MS                   lets time pass
  *   shot FILE.png

@@ -154,7 +154,7 @@ static bool selection_ok(const uint8_t *b, size_t n)
 {
     cart_reader_selection_t s;
     return cart_reader_selection_decode(b, n, &s) && s.at.chapter == 1u && s.at.offset == 2u && s.length == 3u &&
-           s.mark == 4u && s.top == 5u && s.bottom == 6u;
+           s.mark == 4u && s.style == CART_READER_REVERSE && s.top == 5u && s.bottom == 6u;
 }
 
 static bool mark_req_ok(const uint8_t *b, size_t n)
@@ -190,9 +190,9 @@ static void test_marks(void)
     golden_poke(select, sizeof(select), 4u, 5u, select_ok);
     golden_poke(select, sizeof(select), 6u, 1u, select_ok);
 
-    static const uint8_t selection[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 6, 0};
+    static const uint8_t selection[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 3, 0, 5, 0, 6, 0, 0, 0};
     w = fresh();
-    cart_reader_selection_encode(&w, &(cart_reader_selection_t){{1u, 2u}, 3u, 4u, 5u, 6u});
+    cart_reader_selection_encode(&w, &(cart_reader_selection_t){{1u, 2u}, 3u, 4u, CART_READER_REVERSE, 5u, 6u});
     GOLDEN_ENCODED(w, selection);
     golden_cuts(selection, sizeof(selection), selection_ok);
 

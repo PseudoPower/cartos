@@ -24,6 +24,10 @@
  * FULL_SCREEN: request empty to ask, or on:u32 for what the person chose, response
  *   on:u32, whether the screen is full now                                4 B
  *
+ * GET_TEXT: request node_id:u32, response the UTF-8 in a TextInput as it is now,
+ *   at most CART_UI_TEXT_MAX bytes, not terminated. CART_ERR_OVERFLOW if the
+ *   room given is less than that text.
+ *
  * Exactly one Screen may exist. It is the only node with parent 0. To replace
  * it, REMOVE the old one and CREATE the new one in a single batch.
  *
@@ -37,6 +41,16 @@
  * Canvas: a horizontal swipe, a tap in the left or right third, and the page
  * keys are all SWIPE_PAGE. A tap in the middle third is CLICK.
  *
+ * With TOUCH a Canvas tells where the finger is, in its own pixels, as TOUCH events.
+ * 1: a tap anywhere is TAP, in place of CLICK and the thirds; after a long press
+ * HOLD, then MOVE and UP. A swipe stays SWIPE_PAGE. 2: DOWN, MOVE and UP from the
+ * first moment, and no swipes; a tap is DOWN and UP alone. A change of TOUCH does
+ * not affect a finger that is down. Of several MOVE only the latest may be kept, so
+ * UP says once more where the finger was.
+ *
+ * BottomSheet with STYLE 1 is a panel along the lower edge, with 2 along the upper.
+ * It takes the height it needs, and whatever is beside it can still be used.
+ *
  * Later additions; a backend without them refuses to create the node:
  * KeyBar: up to five RowBtn along the lower edge, which a device may have keys
  * for right below. Without TEXT a place stays empty. With KEY a button stands for
@@ -49,6 +63,9 @@
  * ICON with TEXT below. How many stand beside each other is the host's choice.
  * LEFT and RIGHT go from tile to tile, UP and DOWN from line to line. ICON names
  * an application; the first letter of TEXT stands in for one without.
+ * TextInput: lines to write in, with a keyboard of the host below, only with
+ * CART_UI_CAP_TOUCH. TEXT is what stands there at first. It sends nothing: ask with
+ * GET_TEXT when a button of the application is pressed.
  *
  * With CART_UI_CAP_STATUS_BAR the host keeps a bar of its own above every Screen,
  * and only then may FULL_SCREEN be used. The host remembers what the person chose
@@ -67,7 +84,7 @@
 #define CART_UI_VERSION 1u
 
 enum { CART_UI_OP_APPLY_BATCH = 1, CART_UI_OP_GET_METRICS = 2, CART_UI_OP_GET_SIZE = 3,
-       CART_UI_OP_SURFACE = 4, CART_UI_OP_FULL_SCREEN = 5 };
+       CART_UI_OP_SURFACE = 4, CART_UI_OP_FULL_SCREEN = 5, CART_UI_OP_GET_TEXT = 6 };
 
 /* SURFACE: an 8-byte header, then height raw rows including padding. Returns
  * one application-owned handle (u32). Pixels are copied before returning. */
@@ -122,7 +139,8 @@ typedef enum {
     CART_UI_IMAGE = 11, CART_UI_CANVAS = 12,
     CART_UI_LIST_VIEW = 13,
     CART_UI_KEY_BAR = 14, CART_UI_STEP_ROW = 15, CART_UI_VISUAL = 16,
-    CART_UI_PROGRESS = 17 /* a bar; VALUE 0..100 */
+    CART_UI_PROGRESS = 17, /* a bar; VALUE 0..100 */
+    CART_UI_TEXT_INPUT = 18
 } cart_ui_kind_t;
 
 typedef enum {
@@ -141,12 +159,14 @@ typedef enum {
     CART_UI_PROP_PADDING    = 13, /* logical pixels, up to 255 */
     CART_UI_PROP_WEIGHT     = 14, /* share of free space in the parent, up to 255 */
     CART_UI_PROP_ALIGN      = 15, /* 0 start, 1 center, 2 end */
-    CART_UI_PROP_STYLE      = 16, /* text: 0 body, 1 title, 2 caption; list: 0 rows, 1 tiles */
+    CART_UI_PROP_STYLE      = 16, /* text: 0 body, 1 title, 2 caption; list: 0 rows, 1 tiles;
+                                     bottom sheet: 0 over everything, 1 lower, 2 upper panel */
     CART_UI_PROP_KEY        = 17, /* button in a key bar: CART_KEY_*, 0 = an ordinary CLICK */
     CART_UI_PROP_ICON       = 18, /* ID of the application whose icon a tile shows */
     CART_UI_PROP_FULL_SCREEN = 19, /* Screen: cart_ui_full_t, default CART_UI_FULL_NEVER */
     CART_UI_PROP_PAGE_KEYS   = 20, /* Screen: 0/1, default 0; host page keys turn the view in front */
-    CART_UI_PROP_CLEAR_EVERY = 21  /* Screen: pictures, or CART_UI_CLEAR_*, default CART_UI_CLEAR_AUTO */
+    CART_UI_PROP_CLEAR_EVERY = 21, /* Screen: pictures, or CART_UI_CLEAR_*, default CART_UI_CLEAR_AUTO */
+    CART_UI_PROP_TOUCH       = 22  /* Canvas: 0..2, see above, default 0 */
 } cart_ui_prop_t;
 
 typedef enum {
@@ -196,6 +216,7 @@ static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
     case CART_UI_PROP_PAGE_KEYS:  return value <= 1u;
     case CART_UI_PROP_ALIGN:
     case CART_UI_PROP_FULL_SCREEN:
+    case CART_UI_PROP_TOUCH:
     case CART_UI_PROP_STYLE:      return value <= 2u;
     case CART_UI_PROP_KEY:        return value <= CART_KEY_RIGHT;
     default:                      return false;
@@ -215,7 +236,7 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     case CART_UI_PROP_TEXT:
         return kind == CART_UI_TOP_BAR || kind == CART_UI_BOTTOM_SHEET ||
                kind == CART_UI_MODAL_CARD || (kind >= CART_UI_TEXT && kind <= CART_UI_PILL_GROUP) ||
-               kind == CART_UI_STEP_ROW;
+               kind == CART_UI_STEP_ROW || kind == CART_UI_TEXT_INPUT;
     case CART_UI_PROP_DETAIL:
         return kind == CART_UI_ROW_BTN || kind == CART_UI_SWITCH_ROW || kind == CART_UI_STEP_ROW;
     case CART_UI_PROP_KEY:
@@ -232,7 +253,9 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
     case CART_UI_PROP_PADDING:    return cart_ui_is_container(kind);
     case CART_UI_PROP_ALIGN:
         return cart_ui_is_container(kind) || kind == CART_UI_TEXT;
-    case CART_UI_PROP_STYLE:      return kind == CART_UI_TEXT || kind == CART_UI_LIST_VIEW;
+    case CART_UI_PROP_STYLE:
+        return kind == CART_UI_TEXT || kind == CART_UI_LIST_VIEW || kind == CART_UI_BOTTOM_SHEET;
+    case CART_UI_PROP_TOUCH:      return kind == CART_UI_CANVAS;
     case CART_UI_PROP_FULL_SCREEN:
     case CART_UI_PROP_CLEAR_EVERY:
     case CART_UI_PROP_PAGE_KEYS:   return kind == CART_UI_SCREEN;
@@ -346,7 +369,7 @@ static inline bool cart_ui_cmd_next(cart_rd_t *r, cart_ui_cmd_t *out)
         out->kind = cart_rd_u16(&b);
         cart_rd_zero(&b, 2u);
         out->parent_id = cart_rd_u32(&b);
-        ok = out->kind >= CART_UI_SCREEN && out->kind <= CART_UI_PROGRESS &&
+        ok = out->kind >= CART_UI_SCREEN && out->kind <= CART_UI_TEXT_INPUT &&
              (out->kind == CART_UI_SCREEN) == (out->parent_id == 0u) &&
              out->parent_id != out->node_id;
         break;
@@ -497,7 +520,7 @@ static inline bool cart_ui_full_decode(const uint8_t *buf, size_t len, bool *out
 /* ---- Events ----------------------------------------------------------- */
 
 /* CART_EV_UI: arg0 = node_id, arg1 = value, payload = kind:u16 reserved:u16,
- * and for LIST_REQUEST_RANGE also start:u32 count:u32 (count > 0). */
+ * for LIST_REQUEST_RANGE also start:u32 count:u32 (count > 0), for TOUCH x:i16 y:i16. */
 typedef enum {
     CART_UI_EV_CLICK = 1,
     CART_UI_EV_LONG_PRESS = 2,
@@ -507,8 +530,14 @@ typedef enum {
     CART_UI_EV_SHEET_DISMISSED = 6,
     CART_UI_EV_LIST_REQUEST_RANGE = 7, /* only the latest range per list is kept */
     CART_UI_EV_STEP = 8,               /* value = -1 down, 1 up */
-    CART_UI_EV_RESIZED = 9             /* the Screen; only the latest is kept */
+    CART_UI_EV_RESIZED = 9,            /* the Screen; only the latest is kept */
+    CART_UI_EV_TOUCH = 10              /* value = cart_ui_touch_t; may lie outside the canvas */
 } cart_ui_event_kind_t;
+
+typedef enum {
+    CART_UI_TOUCH_TAP = 1, CART_UI_TOUCH_HOLD = 2, CART_UI_TOUCH_DOWN = 3, CART_UI_TOUCH_MOVE = 4,
+    CART_UI_TOUCH_UP = 5
+} cart_ui_touch_t;
 
 typedef struct {
     cart_ui_event_kind_t kind;
@@ -516,6 +545,7 @@ typedef struct {
     int32_t              value;
     uint32_t             start; /* LIST_REQUEST_RANGE */
     uint32_t             count;
+    int16_t              x, y;  /* TOUCH */
 } cart_ui_event_t;
 
 static inline bool cart_ui_event_value_ok(uint32_t kind, int32_t value)
@@ -523,6 +553,7 @@ static inline bool cart_ui_event_value_ok(uint32_t kind, int32_t value)
     switch (kind) {
     case CART_UI_EV_TOGGLE_CHANGED: return value == 0 || value == 1;
     case CART_UI_EV_PILL_SELECTED:  return value >= 0 && value <= 255;
+    case CART_UI_EV_TOUCH:          return value >= CART_UI_TOUCH_TAP && value <= CART_UI_TOUCH_UP;
     case CART_UI_EV_STEP:
     case CART_UI_EV_SWIPE_PAGE:     return value == -1 || value == 1;
     case CART_UI_EV_CLICK:
@@ -534,14 +565,15 @@ static inline bool cart_ui_event_value_ok(uint32_t kind, int32_t value)
     }
 }
 
-/* Backend side. Clicks never coalesce; range requests do, per list, and sizes. */
+/* Backend side. Clicks never coalesce; range requests do, per list, sizes and MOVE. */
 static inline cart_event_t cart_ui_event_encode(const cart_ui_event_t *e, uint16_t svc_id,
                                                 uint32_t app_gen)
 {
-    const bool range = e->kind == CART_UI_EV_LIST_REQUEST_RANGE;
+    const bool range = e->kind == CART_UI_EV_LIST_REQUEST_RANGE, touch = e->kind == CART_UI_EV_TOUCH;
+    const bool latest = range || e->kind == CART_UI_EV_RESIZED || (touch && e->value == CART_UI_TOUCH_MOVE);
     cart_event_t ev = {
         .type = CART_EV_UI, .source_svc_id = svc_id, .target_app_gen = app_gen,
-        .coalesce_key = range || e->kind == CART_UI_EV_RESIZED ? e->node_id : 0u, .arg0 = e->node_id, .arg1 = e->value
+        .coalesce_key = latest ? e->node_id : 0u, .arg0 = e->node_id, .arg1 = e->value
     };
     cart_wr_t w = cart_wr_init(ev.payload, sizeof(ev.payload));
     cart_wr_u16(&w, (uint16_t)e->kind);
@@ -549,6 +581,10 @@ static inline cart_event_t cart_ui_event_encode(const cart_ui_event_t *e, uint16
     if (range) {
         cart_wr_u32(&w, e->start);
         cart_wr_u32(&w, e->count);
+    }
+    if (touch) {
+        cart_wr_u16(&w, (uint16_t)e->x);
+        cart_wr_u16(&w, (uint16_t)e->y);
     }
     ev.payload_len = (uint16_t)w.len;
     return ev;
@@ -573,6 +609,11 @@ static inline bool cart_ui_event_decode(const cart_event_t *ev, uint16_t svc_id,
         out->start = cart_rd_u32(&r);
         out->count = cart_rd_u32(&r);
         if (out->count == 0u || out->count > UINT32_MAX - out->start) return false;
+    }
+    if (kind == CART_UI_EV_TOUCH) {
+        const uint16_t x = cart_rd_u16(&r), y = cart_rd_u16(&r);
+        memcpy(&out->x, &x, sizeof(out->x));
+        memcpy(&out->y, &y, sizeof(out->y));
     }
     return cart_rd_done(&r);
 }

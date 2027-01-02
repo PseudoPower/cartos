@@ -16,6 +16,7 @@ typedef struct {
     const char *app;
     const char *args;
     const char *replay;
+    bool        keep;
     bool        launcher;
     desk_cfg_t  desk;
     char        folder[1024]; /* parent of a single book or cartridge */
@@ -36,6 +37,7 @@ static int usage(const char *problem, const char *detail)
                 "                    3 to 7 the buttons below, arrows and Enter, Esc back,\n"
                 "                    Tab play or pause, - and = volume\n"
                 "  --headless-replay SCRIPT\n"
+                "  --keep            a script may write to the library too\n"
                 "  --status-bar      time, what plays and the battery above every application\n"
                 "  --battery N       pretends to have a battery with N per cent, also \"N usb\",\n"
                 "                    \"N charging\" and \"N full\"\n"
@@ -124,6 +126,10 @@ static int parse(int argc, char **argv, const host_product_t *product, options_t
         }
         if (strcmp(a, "--status-bar") == 0) {
             o->desk.status_bar = true;
+            continue;
+        }
+        if (strcmp(a, "--keep") == 0) {
+            o->keep = true;
             continue;
         }
         if (strcmp(a, "--disk") == 0 && product->disk_apps) {
@@ -349,7 +355,7 @@ int cartos_host_main(int argc, char **argv, const host_product_t *product)
         }
     }
     if (!o.desk.library) o.desk.library = ".";
-    o.desk.untouched = o.replay != NULL;
+    o.desk.untouched = o.replay != NULL && !o.keep;
     if (o.desk.font && strcmp(o.desk.font, "none") == 0) o.desk.font = NULL;
     else if (!o.desk.font && !o.command && !o.desk.player) o.desk.font = system_font();
     o.desk.apps = o.desk.disk ? product->disk_apps : o.desk.player ? product->player_apps : product->apps;

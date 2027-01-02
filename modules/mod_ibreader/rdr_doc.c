@@ -602,6 +602,7 @@ cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t a
     if (how == CART_READER_SELECT_LOOK) {
         out->mark = hit.exact ? mark_at(d, t.chapter, hit.offset) : 0u;
         const rdr_mark_t *k = out->mark != 0u ? &d->marks.mark[out->mark - 1u] : NULL;
+        if (k) out->style = k->style;
         if (!k) return CART_OK;
         out->at.offset = k->offset;
         out->length = k->length;

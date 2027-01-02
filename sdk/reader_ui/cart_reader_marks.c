@@ -1,0 +1,533 @@
+#include "cart_reader_marks.h"
+
+#include "cart_text.h"
+
+enum { IDLE = 0, HOLDING /* the finger that selects is still down */, SELECTED, CHANGING /* a mark */, WRITING, LISTING };
+enum { NOTHING = 0 /* no longer wanted */, LOOK, SELECT, CLEAR, NOTE, MARK, UNMARK, BOOKMARK, COUNT, ROWS };
+
+static const char *const styles[4] = {"实线", "虚线", "波浪", "反白"};
+
+static cart_err_t start(cart_reader_marks_t *m, const cart_reader_ui_t *r, uint8_t what, uint16_t op,
+                        const cart_wr_t *w)
+{
+    m->err = w->bad ? CART_ERR_OVERFLOW : cart_svc_start(r->svc_id, op, w->buf, w->len, &m->request);
+    if (m->err != CART_OK) m->request = 0u;
+    m->what = m->err == CART_OK ? what : (uint8_t)NOTHING;
+    return m->err;
+}
+
+static cart_err_t start_pair(cart_reader_marks_t *m, const cart_reader_ui_t *r, uint8_t what, uint16_t op, uint32_t v)
+{
+    uint8_t req[8];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_reader_pair_encode(&w, r->doc, v);
+    return start(m, r, what, op, &w);
+}
+
+static cart_err_t start_select(cart_reader_marks_t *m, const cart_reader_ui_t *r, uint8_t what,
+                               cart_reader_select_t how, int16_t x, int16_t y)
+{
+    uint8_t req[CART_READER_SELECT_SIZE];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_reader_select_encode(&w, r->doc, how, x, y);
+    return start(m, r, what, CART_READER_OP_SELECT, &w);
+}
+
+/* mark 0: what is selected. Too long for the stack: behind whatever the builder holds. */
+static cart_err_t start_mark(cart_reader_marks_t *m, const cart_ui_t *ui, const cart_reader_ui_t *r, uint16_t style,
+                             bool note)
+{
+    if (m->request != 0u) return CART_ERR_BUSY;
+    cart_wr_t w = cart_wr_init(ui->w.buf + ui->w.len, ui->w.cap - ui->w.len);
+    const cart_reader_mark_req_t q = {
+        .doc = r->doc, .mark = m->mark, .style = style, .note = (const uint8_t *)m->text,
+        .note_len = note ? (uint16_t)strlen(m->text) : CART_READER_KEEP
+    };
+    cart_reader_mark_req_encode(&w, &q);
+    return start(m, r, MARK, CART_READER_OP_MARK, &w);
+}
+
+static void ask_rows(cart_reader_marks_t *m, const cart_reader_ui_t *r, uint8_t what)
+{
+    uint8_t req[CART_READER_TOC_REQ_SIZE];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    m->asked = m->want;
+    m->want_count = 0u;
+    const cart_reader_toc_req_t q = {.doc = r->doc, .offset = m->asked, .limit = CART_READER_MARKS_ROWS};
+    cart_reader_toc_req_encode(&w, &q);
+    (void)start(m, r, what, CART_READER_OP_GET_MARKS, &w);
+}
+
+/* ---- What is on the screen ---- */
+
+static uint32_t button(cart_ui_t *ui, uint32_t parent, const char *text)
+{
+    const uint32_t id = cart_ui_add(ui, CART_UI_ROW_BTN, parent);
+    cart_ui_text(ui, id, CART_UI_PROP_TEXT, text);
+    return id;
+}
+
+static void follow_finger(const cart_reader_marks_t *m, cart_ui_t *ui, bool always)
+{
+    if (!m->touch) return;
+    cart_ui_set(ui, m->canvas, CART_UI_PROP_TOUCH, always ? 2u : 1u);
+}
+
+/* In the batch under way. */
+static void take_sheet(cart_reader_marks_t *m, cart_ui_t *ui)
+{
+    if (m->sheet != 0u) cart_ui_remove(ui, m->sheet);
+    for (uint32_t i = 0u; i < 4u; ++i) m->button[i] = 0u;
+    m->sheet = m->pills = m->write = m->remove = m->save = m->cancel = m->input = m->list = 0u;
+}
+
+static void commit(cart_reader_marks_t *m, cart_ui_t *ui)
+{
+    const cart_err_t err = cart_ui_commit(ui, CART_REFRESH_AUTO);
+    if (err != CART_OK) m->err = err;
+}
+
+/* Back to the page alone. */
+static void put_away(cart_reader_marks_t *m, cart_ui_t *ui)
+{
+    const bool seen = m->sheet != 0u || m->mode != IDLE;
+    take_sheet(m, ui);
+    if (seen) {
+        follow_finger(m, ui, false);
+        commit(m, ui);
+    }
+    m->clear = m->clear || m->mode == HOLDING || m->mode == SELECTED || (m->mode == WRITING && m->mark == 0u);
+    m->mode = IDLE;
+    m->mark = m->length = 0u;
+    m->grab = m->extend = m->lifted = false;
+}
+
+static uint32_t new_sheet(cart_reader_marks_t *m, cart_ui_t *ui, uint32_t screen, uint32_t style, const char *title)
+{
+    take_sheet(m, ui);
+    m->sheet = cart_ui_add(ui, CART_UI_BOTTOM_SHEET, screen);
+    if (style != 0u) cart_ui_set(ui, m->sheet, CART_UI_PROP_STYLE, style);
+    cart_ui_text(ui, m->sheet, CART_UI_PROP_TEXT, title);
+    return m->sheet;
+}
+
+/* A panel keeps clear of what it is for. */
+static uint32_t new_panel(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r, uint32_t screen)
+{
+    m->above = m->bottom > r->height / 3u * 2u && m->top > r->height / 3u;
+    return new_sheet(m, ui, screen, m->above ? 2u : 1u, "");
+}
+
+static void offer_styles(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r, uint32_t screen)
+{
+    const uint32_t row = cart_ui_add(ui, CART_UI_ROW, new_panel(m, ui, r, screen));
+    for (uint32_t i = 0u; i < 4u; ++i) m->button[i] = button(ui, row, styles[i]);
+    m->write = button(ui, row, "笔记");
+    follow_finger(m, ui, true);
+    commit(m, ui);
+    m->mode = SELECTED;
+    m->mark = 0u;
+    m->text[0] = '\0';
+    m->too_long = false;
+}
+
+static void offer_changes(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r, uint32_t screen)
+{
+    const uint32_t panel = new_panel(m, ui, r, screen);
+    if (m->text[0] != '\0') {
+        char some[256];
+        cart_text_t t = cart_text(some, sizeof(some) - 4u);
+        cart_text_add(&t, m->text);
+        if (t.full) { /* the rest when it is opened */
+            t.full = false;
+            t.cap = sizeof(some);
+            cart_text_add(&t, "…");
+        }
+        cart_ui_text(ui, cart_ui_add(ui, CART_UI_TEXT, panel), CART_UI_PROP_TEXT, some);
+    }
+    if (!m->bare) {
+        m->pills = cart_ui_add(ui, CART_UI_PILL_GROUP, panel);
+        cart_ui_text(ui, m->pills, CART_UI_PROP_OPTIONS, "实线\n虚线\n波浪\n反白");
+        cart_ui_set(ui, m->pills, CART_UI_PROP_VALUE, m->style);
+    }
+    const uint32_t row = cart_ui_add(ui, CART_UI_ROW, panel);
+    if (!m->bare && (m->touch || m->too_long)) m->write = button(ui, row, m->text[0] == '\0' ? "写笔记" : m->too_long ? "看笔记" : "改笔记");
+    m->remove = button(ui, row, "删除");
+    follow_finger(m, ui, false);
+    commit(m, ui);
+    m->mode = CHANGING;
+}
+
+static void open_note(cart_reader_marks_t *m, cart_ui_t *ui, uint32_t screen)
+{
+    const uint32_t sheet = new_sheet(m, ui, screen, 0u, m->too_long ? "笔记（太长，在这里只能看开头）" : "笔记");
+    const uint32_t row = cart_ui_add(ui, CART_UI_ROW, sheet);
+    m->cancel = button(ui, row, m->too_long ? "关闭" : "取消");
+    if (m->too_long) {
+        cart_ui_text(ui, cart_ui_add(ui, CART_UI_TEXT, sheet), CART_UI_PROP_TEXT, m->text);
+    } else {
+        m->save = button(ui, row, "保存");
+        m->input = cart_ui_add(ui, CART_UI_TEXT_INPUT, sheet);
+        cart_ui_text(ui, m->input, CART_UI_PROP_TEXT, m->text);
+    }
+    m->mode = WRITING;
+    m->err = cart_ui_commit(ui, CART_REFRESH_AUTO);
+}
+
+static void open_list(cart_reader_marks_t *m, cart_ui_t *ui, uint32_t screen)
+{
+    const uint32_t sheet = new_sheet(m, ui, screen, 0u, "笔记和书签");
+    if (m->total == 0u) {
+        cart_ui_text(ui, cart_ui_add(ui, CART_UI_TEXT, sheet), CART_UI_PROP_TEXT,
+                     "这本书里还没有笔记。\n在书页上长按文字，就可以划线、写笔记。");
+    } else {
+        m->list = cart_ui_add(ui, CART_UI_LIST_VIEW, sheet);
+        cart_ui_set(ui, m->list, CART_UI_PROP_ITEM_COUNT, m->total);
+        cart_ui_set(ui, m->list, CART_UI_PROP_PAGE_SIZE, CART_READER_MARKS_ROWS);
+        for (uint32_t i = 0u; i < CART_READER_MARKS_ROWS; ++i) { /* out of sight until loaded */
+            m->row[i] = cart_ui_add(ui, CART_UI_ROW_BTN, m->list);
+            cart_ui_set(ui, m->row[i], CART_UI_PROP_ITEM_INDEX, UINT32_MAX);
+            m->id[i] = 0u;
+        }
+    }
+    m->mode = LISTING;
+    commit(m, ui);
+}
+
+/* ---- Answers ---- */
+
+static void refresh(const cart_reader_marks_t *m, cart_reader_ui_t *r)
+{
+    (void)m;
+    if (r->status == CART_READER_UI_READY && r->request == 0u && !r->has_goal) (void)cart_reader_ui_go_to(r, r->at.start);
+    else if (r->status == CART_READER_UI_READY && !r->has_goal && r->turns == 0) (void)cart_reader_ui_go_to(r, r->asked);
+}
+
+static cart_reader_marks_result_t plain_tap(const cart_reader_marks_t *m, cart_reader_ui_t *r)
+{
+    const int32_t third = (int32_t)r->width / 3;
+    if (m->x0 >= third && m->x0 < (int32_t)r->width - third) return CART_READER_MARKS_MIDDLE;
+    cart_reader_ui_turn(r, m->x0 < third ? -1 : 1);
+    return CART_READER_MARKS_DONE;
+}
+
+static cart_reader_marks_result_t looked(cart_reader_marks_t *m, const cart_ui_t *ui, cart_reader_ui_t *r,
+                                         const cart_event_t *ev)
+{
+    (void)ui;
+    cart_reader_selection_t s;
+    if (ev->arg1 != CART_OK || !cart_reader_selection_decode(ev->payload, ev->payload_len, &s) || s.mark == 0u) {
+        return plain_tap(m, r);
+    }
+    m->mark = s.mark;
+    m->style = s.style;
+    m->top = s.top;
+    m->bottom = s.bottom;
+    m->bare = false;
+    (void)start_pair(m, r, NOTE, CART_READER_OP_GET_NOTE, s.mark);
+    return CART_READER_MARKS_DONE;
+}
+
+static void selected(cart_reader_marks_t *m, cart_reader_ui_t *r, const cart_event_t *ev)
+{
+    cart_reader_selection_t s;
+    if (m->mode != HOLDING && m->mode != SELECTED) return;
+    if (ev->arg1 != CART_OK || !cart_reader_selection_decode(ev->payload, ev->payload_len, &s)) return;
+    const bool other = s.length != m->length || s.top != m->top || s.bottom != m->bottom;
+    m->length = s.length;
+    m->top = s.top;
+    m->bottom = s.bottom;
+    if (other) refresh(m, r);
+}
+
+static void read_note(cart_reader_marks_t *m, const cart_event_t *ev)
+{
+    size_t len = CART_READER_NOTE_MAX;
+    uint32_t total = 0u;
+    m->too_long = false;
+    m->text[0] = '\0';
+    if (ev->arg1 != CART_OK || ev->handle == CART_HANDLE_INVALID) return;
+    if (cart_blob_read(ev->handle, 0u, (uint8_t *)m->text, &len, &total) != CART_OK) return;
+    m->too_long = total > len;
+    while (m->too_long && len != 0u && !cart_utf8_valid((const uint8_t *)m->text, len)) --len;
+    m->text[len] = '\0';
+}
+
+static cart_err_t show_row(cart_reader_marks_t *m, cart_ui_t *ui, cart_handle_t blob, uint32_t i)
+{
+    uint8_t raw[CART_READER_MARK_SIZE];
+    size_t len = sizeof(raw);
+    const cart_err_t err = cart_blob_read(blob, i * CART_READER_MARK_SIZE, raw, &len, NULL);
+    if (err != CART_OK) return err;
+    cart_rd_t rd = cart_rd_init(raw, len);
+    cart_reader_mark_t e;
+    if (!cart_reader_mark_decode(&rd, &e)) return CART_ERR_FAULT;
+    const bool bookmark = (e.flags & CART_READER_MARK_BOOKMARK) != 0u;
+    cart_ui_set(ui, m->row[i], CART_UI_PROP_ITEM_INDEX, m->asked + i);
+    cart_ui_text(ui, m->row[i], CART_UI_PROP_TEXT, e.text[0] != '\0' ? e.text : "书签");
+    cart_ui_text(ui, m->row[i], CART_UI_PROP_DETAIL,
+                 (e.flags & CART_READER_MARK_LOST) != 0u ? "原文改过，找不到这里了" : bookmark ? "书签"
+                 : e.note[0] != '\0' ? e.note : styles[e.style]);
+    m->at[i] = e.at;
+    m->id[i] = e.mark;
+    m->flags[i] = e.flags;
+    m->look[i] = (uint8_t)e.style;
+    return CART_OK;
+}
+
+static void show_rows(cart_reader_marks_t *m, cart_ui_t *ui, const cart_event_t *ev)
+{
+    cart_reader_marks_head_t h;
+    if (m->mode != LISTING || m->list == 0u || m->want_count != 0u) return;
+    m->err = (cart_err_t)ev->arg1;
+    if (m->err == CART_OK && !cart_reader_marks_head_decode(ev->payload, ev->payload_len, &h)) m->err = CART_ERR_FAULT;
+    for (uint32_t i = 0u; i < CART_READER_MARKS_ROWS && m->err == CART_OK; ++i) {
+        m->id[i] = 0u;
+        if (i < h.count) m->err = show_row(m, ui, ev->handle, i);
+        else cart_ui_set(ui, m->row[i], CART_UI_PROP_ITEM_INDEX, UINT32_MAX);
+    }
+    commit(m, ui);
+}
+
+static void saved(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r, uint8_t what, cart_err_t err)
+{
+    if (err != CART_OK) {
+        m->err = err;
+        if (m->sheet == 0u) return;
+        cart_ui_text(ui, m->sheet, CART_UI_PROP_TEXT, "没有保存，请检查存储卡");
+        commit(m, ui);
+        return;
+    }
+    const bool stay = what == BOOKMARK || (what == MARK && m->mode == CHANGING);
+    m->mode = m->mode == IDLE ? IDLE : CHANGING; /* nothing is selected any more */
+    if (!stay) put_away(m, ui);
+    refresh(m, r);
+}
+
+static cart_reader_marks_result_t answered(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r, uint32_t screen,
+                                           const cart_event_t *ev)
+{
+    const uint8_t what = m->what;
+    cart_reader_marks_result_t result = CART_READER_MARKS_DONE;
+    cart_reader_marks_head_t h;
+    m->request = 0u;
+    m->what = NOTHING;
+    switch (what) {
+    case LOOK:   result = looked(m, ui, r, ev); break;
+    case SELECT: selected(m, r, ev); break;
+    case CLEAR:  refresh(m, r); break;
+    case NOTE:
+        read_note(m, ev);
+        offer_changes(m, ui, r, screen);
+        break;
+    case MARK:
+    case UNMARK:
+    case BOOKMARK: saved(m, ui, r, what, (cart_err_t)ev->arg1); break;
+    case COUNT:
+        m->total = ev->arg1 == CART_OK && cart_reader_marks_head_decode(ev->payload, ev->payload_len, &h) ? h.total : 0u;
+        open_list(m, ui, screen);
+        break;
+    case ROWS:   show_rows(m, ui, ev); break;
+    default:     break;
+    }
+    if (ev->handle != CART_HANDLE_INVALID) (void)cart_handle_drop(ev->handle);
+    return result;
+}
+
+/* Starts what waits, one after the other. */
+static void proceed(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r, uint32_t screen)
+{
+    if (m->request != 0u || r->doc == CART_HANDLE_INVALID) return;
+    if (m->clear) {
+        m->clear = false;
+        (void)start_select(m, r, CLEAR, CART_READER_SELECT_CLEAR, 0, 0);
+    } else if (m->grab) {
+        m->grab = false;
+        (void)start_select(m, r, SELECT, m->mode == HOLDING ? CART_READER_SELECT_WORD : CART_READER_SELECT_GRAB, m->x0,
+                           m->y0);
+    } else if (m->extend) {
+        m->extend = false;
+        (void)start_select(m, r, SELECT, CART_READER_SELECT_EXTEND, m->x, m->y);
+    } else if (m->lifted) {
+        m->lifted = false;
+        if (m->length != 0u) offer_styles(m, ui, r, screen);
+        else m->mode = IDLE; /* no word there */
+    } else if (m->list != 0u && m->want_count != 0u) {
+        m->want_count = 0u;
+        ask_rows(m, r, ROWS);
+    }
+}
+
+/* ---- The person ---- */
+
+static cart_reader_marks_result_t touched(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r,
+                                          const cart_ui_event_t *e)
+{
+    const bool down = e->value == CART_UI_TOUCH_DOWN || e->value == CART_UI_TOUCH_HOLD || e->value == CART_UI_TOUCH_TAP;
+    m->x = e->x;
+    m->y = e->y;
+    if (down) {
+        m->x0 = e->x;
+        m->y0 = e->y;
+        m->moved = false;
+    }
+    if (r->status != CART_READER_UI_READY) return CART_READER_MARKS_DONE;
+    switch (e->value) {
+    case CART_UI_TOUCH_TAP:
+        if (m->mode != IDLE) { /* beside the panel */
+            put_away(m, ui);
+            return CART_READER_MARKS_DONE;
+        }
+        if ((r->at.flags & CART_READER_PAGE_MARKS) != 0u && m->request == 0u &&
+            start_select(m, r, LOOK, CART_READER_SELECT_LOOK, m->x, m->y) == CART_OK) {
+            return CART_READER_MARKS_DONE;
+        }
+        return plain_tap(m, r);
+    case CART_UI_TOUCH_HOLD:
+        put_away(m, ui);
+        m->mode = HOLDING;
+        m->grab = true;
+        break;
+    case CART_UI_TOUCH_MOVE:
+        if (m->mode == SELECTED && !m->moved) m->grab = true;
+        m->moved = true;
+        m->extend = m->mode == HOLDING || m->mode == SELECTED;
+        break;
+    case CART_UI_TOUCH_UP:
+        if (m->mode == SELECTED && !m->moved) {
+            put_away(m, ui);
+        } else if (m->mode == HOLDING || m->mode == SELECTED) {
+            m->extend = m->moved;
+            m->lifted = true;
+        }
+        break;
+    default: break;
+    }
+    return CART_READER_MARKS_DONE;
+}
+
+static void save_note(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r)
+{
+    if (m->request != 0u) return;
+    m->err = cart_ui_get_text(ui, m->input, m->text, sizeof(m->text));
+    if (m->err != CART_OK) return;
+    (void)start_mark(m, ui, r, m->mark != 0u ? CART_READER_KEEP : CART_READER_LINE, true);
+}
+
+static void pick_row(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r, uint32_t i)
+{
+    if (m->id[i] == 0u || m->request != 0u) return;
+    if ((m->flags[i] & CART_READER_MARK_LOST) == 0u) {
+        const cart_reader_loc_t where = m->at[i];
+        put_away(m, ui);
+        m->err = cart_reader_ui_go_to(r, where);
+        return;
+    }
+    m->mark = m->id[i];
+    m->style = m->look[i];
+    m->bare = (m->flags[i] & CART_READER_MARK_BOOKMARK) != 0u;
+    m->top = m->bottom = 0u;
+    (void)start_pair(m, r, NOTE, CART_READER_OP_GET_NOTE, m->mark);
+}
+
+static bool pressed(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r, cart_reader_menu_t *menu, uint32_t screen,
+                    const cart_ui_event_t *e)
+{
+    const bool click = e->kind == CART_UI_EV_CLICK;
+    if (e->node_id == m->open_list && click) {
+        cart_reader_menu_hide(menu, ui);
+        m->want = 0u;
+        if (m->request == 0u) ask_rows(m, r, COUNT);
+        return true;
+    }
+    if (e->node_id == m->bookmark && e->kind == CART_UI_EV_TOGGLE_CHANGED) {
+        if (m->request == 0u) (void)start_pair(m, r, BOOKMARK, CART_READER_OP_BOOKMARK, (uint32_t)e->value);
+        return true;
+    }
+    if (m->sheet == 0u) return false;
+    if (e->node_id == m->sheet) { /* a note is not thrown away by a slip of the finger */
+        if (e->kind == CART_UI_EV_SHEET_DISMISSED && m->mode != WRITING) put_away(m, ui);
+        return true;
+    }
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (e->node_id != m->button[i]) continue;
+        if (click) (void)start_mark(m, ui, r, (uint16_t)i, false);
+        return true;
+    }
+    if (e->node_id == m->pills) {
+        if (e->kind == CART_UI_EV_PILL_SELECTED && e->value < 4) (void)start_mark(m, ui, r, (uint16_t)e->value, false);
+        return true;
+    }
+    if (e->node_id == m->list) {
+        if (e->kind == CART_UI_EV_LIST_REQUEST_RANGE) {
+            m->want = e->start;
+            m->want_count = e->count;
+        }
+        return true;
+    }
+    for (uint32_t i = 0u; m->list != 0u && i < CART_READER_MARKS_ROWS; ++i) {
+        if (e->node_id != m->row[i]) continue;
+        if (click) pick_row(m, ui, r, i);
+        return true;
+    }
+    if (!click) return false;
+    if (e->node_id == m->write) open_note(m, ui, screen);
+    else if (e->node_id == m->remove && m->request == 0u) (void)start_pair(m, r, UNMARK, CART_READER_OP_UNMARK, m->mark);
+    else if (e->node_id == m->save) save_note(m, ui, r);
+    else if (e->node_id == m->cancel) put_away(m, ui);
+    else return false;
+    return true;
+}
+
+void cart_reader_marks_attach(cart_reader_marks_t *m, cart_ui_t *ui, uint32_t canvas)
+{
+    if (!m || !ui) return;
+    *m = (cart_reader_marks_t){.canvas = canvas, .request = m->request}; /* its answer is for nobody */
+    cart_ui_metrics_t metrics;
+    m->touch = cart_ui_metrics(ui, &metrics) == CART_OK && (metrics.caps & (uint32_t)CART_UI_CAP_TOUCH) != 0u;
+    follow_finger(m, ui, false);
+}
+
+void cart_reader_marks_detach(cart_reader_marks_t *m, cart_ui_t *ui)
+{
+    if (!m || !ui || m->canvas == 0u) return;
+    put_away(m, ui);
+    *m = (cart_reader_marks_t){.request = m->request};
+}
+
+void cart_reader_marks_menu(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r,
+                            const cart_reader_menu_t *menu)
+{
+    if (!m || !ui || !r || !menu || menu->sheet == 0u) return;
+    m->open_list = button(ui, menu->actions, "笔记");
+    m->bookmark = cart_ui_add(ui, CART_UI_SWITCH_ROW, menu->sheet);
+    cart_ui_text(ui, m->bookmark, CART_UI_PROP_TEXT, "这一页的书签");
+    cart_ui_set(ui, m->bookmark, CART_UI_PROP_VALUE, (r->at.flags & CART_READER_PAGE_BOOKMARK) != 0u ? 1u : 0u);
+}
+
+cart_reader_marks_result_t cart_reader_marks_event(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r,
+                                                   cart_reader_menu_t *menu, uint32_t screen, const cart_event_t *ev)
+{
+    if (!m || !ui || !r || !menu || !ev) return CART_READER_MARKS_NONE;
+    cart_reader_marks_result_t result = CART_READER_MARKS_NONE;
+    cart_ui_event_t e;
+    if (ev->type == CART_EV_ASYNC_DONE) {
+        if (m->request == 0u || ev->arg0 != m->request) return CART_READER_MARKS_NONE;
+        result = answered(m, ui, r, screen, ev);
+    } else if (m->canvas == 0u) {
+        return CART_READER_MARKS_NONE;
+    } else if (ev->type == CART_EV_KEY && (ev->arg0 == CART_KEY_BACK || ev->arg0 == CART_KEY_MENU) && m->mode != IDLE) {
+        put_away(m, ui);
+        result = CART_READER_MARKS_DONE;
+    } else if (cart_ui_event_decode(ev, ui->svc_id, &e)) {
+        if (e.node_id == m->canvas && e.kind == CART_UI_EV_TOUCH) {
+            result = touched(m, ui, r, &e);
+        } else if ((e.node_id == m->canvas && e.kind == CART_UI_EV_SWIPE_PAGE) || e.kind == CART_UI_EV_RESIZED) {
+            if (m->mode != WRITING && m->mode != LISTING) put_away(m, ui); /* and the page turns */
+        } else if (pressed(m, ui, r, menu, screen, &e)) {
+            result = CART_READER_MARKS_DONE;
+        }
+    }
+    proceed(m, ui, r, screen);
+    return result;
+}

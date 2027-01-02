@@ -29,7 +29,7 @@
  *   SELECT        doc:u32 how:u16 reserved:u16 x:i16 y:i16              12 B
  *                 in the page last rendered, see cart_reader_select_t
  *                 -> no handle, selection: location length:u32 mark:u32
- *                    top:u16 bottom:u16                                  20 B
+ *                    style:u16 top:u16 bottom:u16 reserved:u16           24 B
  *   MARK          doc:u32 mark:u32 style:u16 note_len:u16 note
  *                 mark 0 makes one of the selection, which ends with that.
  *                 CART_READER_KEEP leaves the style or the note as it is
@@ -93,7 +93,7 @@ enum {
 #define CART_READER_STYLE_SIZE    16u
 #define CART_READER_STATE_SIZE    20u
 #define CART_READER_SELECT_SIZE   12u
-#define CART_READER_SELECTION_SIZE 20u
+#define CART_READER_SELECTION_SIZE 24u
 #define CART_READER_MARK_HEAD_SIZE 12u
 #define CART_READER_MARKS_HEAD_SIZE 12u
 #define CART_READER_MARK_SIZE     212u
@@ -447,6 +447,7 @@ typedef struct {
     cart_reader_loc_t at;
     uint32_t          length;
     uint32_t          mark; /* LOOK only, 0 = none */
+    uint16_t          style; /* of the mark, cart_reader_line_t */
     uint16_t          top;
     uint16_t          bottom;
 } cart_reader_selection_t;
@@ -456,8 +457,10 @@ static inline void cart_reader_selection_encode(cart_wr_t *w, const cart_reader_
     cart_reader_loc_encode(w, s->at);
     cart_wr_u32(w, s->length);
     cart_wr_u32(w, s->mark);
+    cart_wr_u16(w, s->style);
     cart_wr_u16(w, s->top);
     cart_wr_u16(w, s->bottom);
+    cart_wr_u16(w, 0u);
 }
 
 static inline bool cart_reader_selection_decode(const uint8_t *buf, size_t len, cart_reader_selection_t *out)
@@ -466,9 +469,11 @@ static inline bool cart_reader_selection_decode(const uint8_t *buf, size_t len, 
     out->at = cart_reader_loc_decode(&r);
     out->length = cart_rd_u32(&r);
     out->mark = cart_rd_u32(&r);
+    out->style = cart_rd_u16(&r);
     out->top = cart_rd_u16(&r);
     out->bottom = cart_rd_u16(&r);
-    return cart_rd_done(&r);
+    cart_rd_zero(&r, 2u);
+    return cart_rd_done(&r) && out->style <= 3u;
 }
 
 typedef enum {

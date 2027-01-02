@@ -12,7 +12,8 @@
 
 typedef struct {
     uint32_t          sheet;    /* 0 = hidden. The app may add rows of its own */
-    uint32_t          contents; /* row that opens the table of contents */
+    uint32_t          actions;  /* a row of buttons in it, last, for the app too */
+    uint32_t          contents; /* button that opens the table of contents */
     uint32_t          size, line, margin, justify, full;
     uint32_t          list;     /* 0 unless the contents are shown */
     uint32_t          row[CART_READER_MENU_ROWS];

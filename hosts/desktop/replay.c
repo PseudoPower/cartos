@@ -83,6 +83,17 @@ static bool press(run_t *x, const char *arg, uint32_t ms)
     return true;
 }
 
+/* One finger, step by step: down, somewhere else, up. */
+static bool finger(run_t *x, const char *arg, bool down)
+{
+    int32_t px = 0, py = 0;
+    if (!place(x, arg, &px, &py)) return false;
+    cart_ui_lvgl_pointer(x->d->ui, px, py, true);
+    pass(x, 20u);
+    if (!down) cart_ui_lvgl_pointer(x->d->ui, px, py, false);
+    return true;
+}
+
 static bool swipe(run_t *x, const char *arg)
 {
     static const struct { const char *name; int dx, dy; } way[] = {
@@ -200,6 +211,8 @@ static bool command(run_t *x, const char *cmd, const char *arg)
 
     if (strcmp(cmd, "tap") == 0) return press(x, arg, 20u);
     if (strcmp(cmd, "hold") == 0) return press(x, arg, 800u);
+    if (strcmp(cmd, "finger") == 0) return finger(x, arg, true);
+    if (strcmp(cmd, "lift") == 0) return finger(x, arg, false);
     if (strcmp(cmd, "swipe") == 0) return swipe(x, arg);
     if (strcmp(cmd, "key") == 0) return key(x, arg);
     if (strcmp(cmd, "audio") == 0) return audio(x, arg);

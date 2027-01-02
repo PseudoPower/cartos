@@ -68,7 +68,7 @@ set(CARTOS_CART_SDK_OBJECTS "")
 set(out ${CMAKE_BINARY_DIR}/cart_sdk)
 file(MAKE_DIRECTORY ${out})
 foreach(source cart/calls.S catalog/cart_catalog.c ui_builder/cart_ui.c file_picker/cart_file_picker.c reader_ui/cart_reader_ui.c
-        reader_ui/cart_reader_menu.c)
+        reader_ui/cart_reader_menu.c reader_ui/cart_reader_marks.c)
     get_filename_component(stem ${source} NAME)
     _cartos_cart_object(CARTOS_CART_SDK_OBJECTS ${CARTOS_CART_SDK}/${source} ${out}/${stem}.o)
 endforeach()

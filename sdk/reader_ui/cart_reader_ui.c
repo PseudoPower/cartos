@@ -154,7 +154,10 @@ static void rendered(cart_reader_ui_t *r, const cart_event_t *ev)
     const bool back = r->page != CART_HANDLE_INVALID &&
                       (at.start.chapter < r->at.start.chapter ||
                        (at.start.chapter == r->at.start.chapter && at.start.offset < r->at.start.offset));
-    r->look_ahead = !back; /* someone leafing back is not about to turn on */
+    const bool same = r->page != CART_HANDLE_INVALID && at.start.chapter == r->at.start.chapter &&
+                      at.start.offset == r->at.start.offset && at.next.chapter == r->at.next.chapter &&
+                      at.next.offset == r->at.next.offset;
+    if (!same) r->look_ahead = !back; /* someone leafing back is not about to turn on */
     drop(&r->page); /* only now: the canvas let go of it */
     r->page = fresh;
     r->at = at;
@@ -231,14 +234,17 @@ bool cart_reader_ui_event(cart_reader_ui_t *r, const cart_event_t *ev)
         return false;
     }
     if (e.node_id != r->canvas || e.kind != CART_UI_EV_SWIPE_PAGE) return false;
-    if (r->status == CART_READER_UI_READY) {
-        const int next = (int)r->turns + e.value;
-        if (next >= -MAX_TURNS && next <= MAX_TURNS) {
-            r->turns = (int8_t)next;
-            (void)proceed(r);
-        }
-    }
+    cart_reader_ui_turn(r, (int)e.value);
     return true;
+}
+
+void cart_reader_ui_turn(cart_reader_ui_t *r, int dir)
+{
+    if (!r || r->status != CART_READER_UI_READY) return;
+    const int next = (int)r->turns + (dir < 0 ? -1 : 1);
+    if (next < -MAX_TURNS || next > MAX_TURNS) return;
+    r->turns = (int8_t)next;
+    (void)proceed(r);
 }
 
 cart_err_t cart_reader_ui_begin(cart_reader_ui_t *r)
