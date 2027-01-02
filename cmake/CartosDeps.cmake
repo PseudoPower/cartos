@@ -39,7 +39,7 @@ if(CARTOS_IBREADER_DIR)
 else()
     FetchContent_Declare(cartos_ibreader
         GIT_REPOSITORY https://github.com/PseudoPower/ibreader.git
-        GIT_TAG eafee1b06c24de085aa4cf8811cec836120a770c
+        GIT_TAG 387723bee25c67754720e5d57cecd4ad4250faab
         SOURCE_SUBDIR cartos-adds-it-below
     )
     FetchContent_MakeAvailable(cartos_ibreader)
