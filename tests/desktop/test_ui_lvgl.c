@@ -448,6 +448,7 @@ static void test_estimates(bool small)
                 else if (cart_ui_prop_is_text(p)) cart_ui_put_text(&w, id, (cart_ui_prop_t)p, lots, id % 5u * 200u);
                 else cart_ui_put_value(&w, id, (cart_ui_prop_t)p, 1u);
             }
+            if (kind == CART_UI_TEXT) cart_ui_put_value(&w, id, CART_UI_PROP_FONT_PX, 20u + id % 8u);
             err = send();
             if (err == CART_OK) ++made;
             else assert(err == CART_ERR_QUOTA);
@@ -648,6 +649,10 @@ static void test_touch(void)
     none();
     assert(!cart_ui_lvgl_turn(ui, 1));
     tap(W / 2, 30);
+    expect(CART_UI_EV_SHEET_DISMISSED, 20u, 0);
+    cart_ui_lvgl_pointer(ui, W / 2, 20, true); /* by a finger that slips too, but not from or to the panel */
+    cart_ui_lvgl_pointer(ui, W / 2 + 40, 24, true);
+    cart_ui_lvgl_pointer(ui, W / 2 + 40, 24, false);
     expect(CART_UI_EV_SHEET_DISMISSED, 20u, 0);
     begin();
     cart_ui_put_remove(&w, 20u);

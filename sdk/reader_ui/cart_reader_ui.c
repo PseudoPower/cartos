@@ -289,8 +289,9 @@ cart_err_t cart_reader_ui_style(cart_reader_ui_t *r, const cart_reader_style_t *
     if (r->doc == CART_HANDLE_INVALID) return CART_OK;
     const cart_err_t err = send_style(r);
     if (err != CART_OK) return err;
-    /* Stay on course: a turn already under way must not be undone. */
-    if (!r->has_goal) r->goal = r->request != 0u || r->missing ? r->asked : r->at.start;
+    /* Where the page now shown or under way was asked for. Not its start: that moves
+     * back a little with every size, and would not return with the first one. */
+    if (!r->has_goal) r->goal = r->asked;
     r->has_goal = true;
     return proceed(r);
 }
@@ -308,7 +309,7 @@ cart_err_t cart_reader_ui_relayout(cart_reader_ui_t *r)
     r->width = w;
     r->height = h;
     if (r->doc == CART_HANDLE_INVALID) return CART_OK;
-    if (!r->has_goal) r->goal = r->request != 0u || r->missing ? r->asked : r->at.start;
+    if (!r->has_goal) r->goal = r->asked;
     r->has_goal = true;
     return proceed(r);
 }

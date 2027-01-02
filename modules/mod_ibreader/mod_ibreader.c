@@ -62,6 +62,7 @@ struct mod_ibreader {
     /* How pages look, for all books. Under sys's lock. */
     struct {
         cart_reader_style_t now;
+        uint8_t             taps[CART_READER_TAPS];
         bool                known;   /* chosen or read, or there is none to read */
         bool                unsaved;
         bool                writing;
@@ -86,7 +87,8 @@ static rdr_writer_t writer(const mod_ibreader_t *m)
 
 #define STYLE_PATH "cartos/user/reading.set"
 #define STYLE_WORK "cartos/user/reading.new"
-#define STYLE_FILE (4u + CART_READER_STYLE_SIZE + 4u) /* "CRS1", as SET_STYLE has it, sum */
+/* "CRS2", as SET_STYLE has it, as SET_TAPS has it, sum. "CRS1" was without the taps. */
+#define STYLE_FILE (4u + CART_READER_STYLE_SIZE + CART_READER_TAPS_SIZE + 4u)
 
 /* Any thread. */
 static void save_style(mod_ibreader_t *m)
@@ -96,6 +98,8 @@ static void save_style(mod_ibreader_t *m)
     lock(m);
     const bool go = m->style.unsaved && !m->style.writing;
     const cart_reader_style_t now = m->style.now;
+    uint8_t taps[CART_READER_TAPS];
+    memcpy(taps, m->style.taps, sizeof(taps));
     if (go) {
         m->style.unsaved = false;
         m->style.writing = true;
@@ -103,8 +107,9 @@ static void save_style(mod_ibreader_t *m)
     unlock(m);
     if (!go) return;
     cart_wr_t w = cart_wr_init(file, sizeof(file));
-    cart_wr_bytes(&w, "CRS1", 4u);
+    cart_wr_bytes(&w, "CRS2", 4u);
     cart_reader_style_encode(&w, 0u, &now);
+    cart_reader_taps_encode(&w, taps);
     cart_wr_u32(&w, ikb_crc32(file, w.len));
     const cart_store_api_t *store = &m->cfg.store;
     if (!w.bad && store->create(store->ctx, STYLE_WORK, sizeof(STYLE_WORK) - 1u, &f) == CART_OK) {
@@ -124,20 +129,26 @@ static void first_style(mod_ibreader_t *m, rdr_doc_t *d)
     uint64_t size = 0u;
     cart_handle_t none;
     cart_reader_style_t kept;
-    bool ok = false;
+    uint8_t taps[CART_READER_TAPS];
+    bool ok = false, with_taps = false;
     lock(m);
     const bool known = m->style.known;
     unlock(m);
     if (!known && m->cfg.store.create && m->cfg.files.open &&
         m->cfg.files.open(m->cfg.files.ctx, STYLE_PATH, sizeof(STYLE_PATH) - 1u, &f, &size) == CART_OK) {
-        ok = size == sizeof(file) && m->cfg.files.read_at(m->cfg.files.ctx, f, 0u, file, sizeof(file)) == CART_OK;
+        const size_t n = size == sizeof(file) - CART_READER_TAPS_SIZE ? (size_t)size : sizeof(file);
+        ok = size == n && m->cfg.files.read_at(m->cfg.files.ctx, f, 0u, file, n) == CART_OK;
         m->cfg.files.close(m->cfg.files.ctx, f);
-        cart_rd_t sum = cart_rd_init(file + sizeof(file) - 4u, 4u);
-        ok = ok && memcmp(file, "CRS1", 4u) == 0 && cart_rd_u32(&sum) == ikb_crc32(file, sizeof(file) - 4u) &&
+        cart_rd_t sum = cart_rd_init(file + n - 4u, 4u);
+        ok = ok && memcmp(file, n == sizeof(file) ? "CRS2" : "CRS1", 4u) == 0 &&
+             cart_rd_u32(&sum) == ikb_crc32(file, n - 4u) &&
              cart_reader_style_decode(file + 4, CART_READER_STYLE_SIZE, &none, &kept);
+        with_taps = ok && n == sizeof(file) &&
+                    cart_reader_taps_decode(file + 4 + CART_READER_STYLE_SIZE, CART_READER_TAPS_SIZE, taps);
     }
     lock(m);
     if (ok && !m->style.known) m->style.now = kept;
+    if (with_taps && !m->style.known) memcpy(m->style.taps, taps, sizeof(taps));
     m->style.known = true;
     d->style = m->style.now;
     unlock(m);
@@ -904,15 +915,26 @@ static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t acc
         d = find(host, h);
         if (!d) return CART_ERR_NOT_FOUND;
         lock(m);
-        const cart_reader_style_t *was = &m->style.now;
-        const bool other = was->font_px != style.font_px || was->line_percent != style.line_percent ||
-                           was->margin_x != style.margin_x || was->margin_y != style.margin_y ||
-                           was->justify != style.justify || was->vocabulary != style.vocabulary;
+        const bool other = !cart_reader_style_same(&m->style.now, &style);
         d->style = m->style.now = style;
         m->style.known = true;
         if (other && m->cfg.store.create) m->style.unsaved = true;
         unlock(m);
         if (other) cart_notify(&m->cfg.notify);
+    } else if (op == CART_READER_OP_SET_TAPS) {
+        uint8_t taps[CART_READER_TAPS];
+        if (!cart_reader_taps_decode(req, len, taps)) return CART_ERR_INVALID;
+        lock(m);
+        const bool other = memcmp(m->style.taps, taps, sizeof(taps)) != 0;
+        memcpy(m->style.taps, taps, sizeof(taps));
+        if (other && m->cfg.store.create) m->style.unsaved = true;
+        unlock(m);
+        if (other) cart_notify(&m->cfg.notify);
+    } else if (op == CART_READER_OP_GET_TAPS) {
+        if (len != 0u) return CART_ERR_INVALID;
+        lock(m);
+        cart_reader_taps_encode(&w, m->style.taps);
+        unlock(m);
     } else if (op == CART_READER_OP_GET_STYLE) {
         cart_rd_t r = cart_rd_init(req, len);
         h = cart_rd_u32(&r);
@@ -1009,6 +1031,10 @@ cart_err_t mod_ibreader_create(const mod_ibreader_cfg_t *cfg, mod_ibreader_t **o
     m->style.now = (cart_reader_style_t){
         .font_px = 32u, .line_percent = 160u, .margin_x = 36u, .margin_y = 40u, .justify = true
     };
+    for (uint32_t i = 0u; i < CART_READER_TAPS; ++i) {
+        static const uint8_t line[3] = {CART_READER_TAP_PREV, CART_READER_TAP_MENU, CART_READER_TAP_NEXT};
+        m->style.taps[i] = line[i % 3u];
+    }
     m->dict.sys = &m->sys;
     m->dict.files = cfg->files;
     m->dict.store = cfg->store;

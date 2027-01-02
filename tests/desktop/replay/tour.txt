@@ -22,16 +22,97 @@ same
 tap 340 600
 see 字号
 see 已读 0%
-tap 特大
+see 32
+tap 606 672
+see 34
+tap 606 672
+see 36
+tap 更多
+miss 字号
+see 首行缩进
 tap 两端对齐
+tap 首行缩进
+# On the page beside the sheet: back to the book.
+tap 340 60
+miss 首行缩进
+changed
+tap 340 600
+tap 430 672
+tap 430 672
+see 32
+tap 更多
+tap 两端对齐
+tap 首行缩进
 key back
+same
+tap 340 600
+tap 更多
+tap 特宽
+key back
+changed
+tap 340 600
+tap 更多
+tap 标准
+key back
+same
+
+# Larger and smaller again ends on the page where it began.
+key next
+key next
+changed
+mark
+tap 340 600
+tap 606 672
+tap 606 672
+tap 606 672
+tap 606 672
+tap 606 672
+tap 430 672
+tap 430 672
+tap 430 672
+tap 430 672
+tap 430 672
+see 32
+key back
+same
+key prev
+key prev
+mark
+
+# The chapters beside this one.
+tap 340 600
+tap 下一章
 miss 字号
 changed
 tap 340 600
-tap 中
-tap 两端对齐
-key back
+tap 上一章
 same
+
+# What a tap does, by ninths. There is always one for the menu.
+tap 340 600
+tap 更多
+tap 九宫格
+see 恢复默认
+tap 340 800
+see 刷新屏幕
+tap 目录
+see 九宫格
+tap 340 60
+miss 九宫格
+tap 340 100
+see 本章
+key back
+miss 本章
+tap 340 600
+see 字号
+tap 340 60
+miss 字号
+tap 340 1100
+see 字号
+tap 更多
+tap 九宫格
+tap 恢复默认
+tap 340 60
 
 # The table of contents, second page, then a chapter.
 key menu

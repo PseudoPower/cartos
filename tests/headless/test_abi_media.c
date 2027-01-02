@@ -135,6 +135,12 @@ static bool style_ok(const uint8_t *b, size_t n)
            s.line_percent == 150u && s.margin_x == 16u && s.margin_y == 20u && s.justify;
 }
 
+static bool taps_ok(const uint8_t *b, size_t n)
+{
+    uint8_t out[CART_READER_TAPS];
+    return cart_reader_taps_decode(b, n, out);
+}
+
 static bool pair_ok(const uint8_t *b, size_t n)
 {
     uint32_t x, y;
@@ -335,15 +341,25 @@ static void test_reader(void)
     golden_poke(toc, sizeof(toc), 12u, 0xFFu, toc_ok);
     golden_poke(toc, sizeof(toc), sizeof(toc) - 1u, 1u, toc_ok);
 
-    static const uint8_t style[] = {1, 0, 0, 0, 24, 0, 150, 0, 16, 0, 20, 0, 1, 0, 0xA0, 0x0F};
+    static const uint8_t style[] = {1, 0, 0, 0, 24, 0, 150, 0, 16, 0, 20, 0, 1, 14, 0xA0, 0x0F};
     w = fresh();
-    cart_reader_style_encode(&w, 1u, &(cart_reader_style_t){24u, 150u, 16u, 20u, true, 4000u});
+    cart_reader_style_encode(&w, 1u, &(cart_reader_style_t){24u, 150u, 16u, 20u, true, 4000u, CART_READER_GAP_WIDE, true, true});
     GOLDEN_ENCODED(w, style);
     golden_cuts(style, sizeof(style), style_ok);
     golden_poke(style, sizeof(style), 4u, 7u, style_ok);
     golden_poke(style, sizeof(style), 6u, 99u, style_ok);
     golden_poke(style, sizeof(style), 12u, 2u, style_ok);
-    golden_poke(style, sizeof(style), 13u, 1u, style_ok);
+    golden_poke(style, sizeof(style), 13u, 16u, style_ok);
+
+    static const uint8_t taps[] = {4, 0, 5, 64, 2, 67, 1, 66, 65, 0, 0, 0};
+    w = fresh();
+    cart_reader_taps_encode(&w, taps);
+    GOLDEN_ENCODED(w, taps);
+    golden_cuts(taps, sizeof(taps), taps_ok);
+    golden_poke(taps, sizeof(taps), 0u, 3u, taps_ok);
+    golden_poke(taps, sizeof(taps), 0u, 68u, taps_ok);
+    golden_poke(taps, sizeof(taps), 4u, 4u, taps_ok); /* no way to the menu */
+    golden_poke(taps, sizeof(taps), 9u, 1u, taps_ok);
 
     static const uint8_t pair[] = {1, 0, 0, 0, 2, 1, 0, 0};
     w = fresh();

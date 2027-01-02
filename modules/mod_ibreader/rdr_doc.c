@@ -407,10 +407,7 @@ cart_err_t rdr_doc_locate(rdr_doc_t *d, cart_reader_loc_t *at)
 
 bool rdr_view_same(const rdr_view_t *a, const rdr_view_t *b)
 {
-    return a->width == b->width && a->height == b->height && a->style.font_px == b->style.font_px &&
-           a->style.line_percent == b->style.line_percent && a->style.margin_x == b->style.margin_x &&
-           a->style.margin_y == b->style.margin_y && a->style.justify == b->style.justify &&
-           a->style.vocabulary == b->style.vocabulary;
+    return a->width == b->width && a->height == b->height && cart_reader_style_same(&a->style, &b->style);
 }
 
 /* Room for four characters and two lines. */
@@ -437,6 +434,11 @@ static rd_layout_cfg_t layout_cfg(rdr_doc_t *d, const rdr_view_t *v)
     c.margin_top = c.margin_bottom = v->style.margin_y;
     c.base_size_px = v->style.font_px;
     c.justify = v->style.justify;
+    static const int16_t gaps[] = {-1, 0, 90, 130}; /* per cent of the font, -1 = about 75 */
+    const int16_t gap_percent = gaps[v->style.gap];
+    c.para_gap = gap_percent < 0 ? -1 : (int16_t)((uint32_t)gap_percent * v->style.font_px / 100u);
+    if (v->style.flush) c.indent_em = 0u;
+    if (v->style.no_pictures) c.image_mode = (uint8_t)RD_IMAGE_HIDDEN;
     const rd_text_style_t body = {.size_px = v->style.font_px};
     const int32_t gap = (int32_t)((uint32_t)v->style.font_px * v->style.line_percent / 100u) -
                         d->font.resolve(d->font.ctx, &body)->line_height;

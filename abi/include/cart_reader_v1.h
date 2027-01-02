@@ -56,9 +56,14 @@
  *   MARK_WORD     as LOOKUP, with the index it gave and state:u16 -> nothing
  * Synchronous:
  *   SET_STYLE     doc:u32 font_px:u16 line_percent:u16 margin_x:u16 margin_y:u16
- *                 justify:u8 reserved:u8 vocabulary:u16  used by later RENDER  16 B
+ *                 justify:u8 more:u8 vocabulary:u16  used by later RENDER      16 B
+ *                 more: bits 0-1 cart_reader_gap_t, bit 2 no indent, bit 3 no pictures
  *                 also by documents opened later; kept over a restart
  *   GET_STYLE     doc:u32 -> as SET_STYLE has it
+ *   SET_TAPS      nine cart_reader_tap_t:u8, line by line, 0:u8 three times     12 B
+ *                 what a tap on each ninth of a page does, for the application to
+ *                 follow. One has to be the menu. Kept over a restart
+ *   GET_TAPS      empty -> as SET_TAPS has it. Valid while a document is open
  *   GET_PROGRESS  doc:u32 -> location of the last rendered page, parts:u32
  *   RESOLVE       doc:u32 parts:u32 -> location
  *   GET_STATE     doc:u32 chapter:u32 -> chapters:u32 ready:u32 failed:u32 parts:u32
@@ -101,7 +106,8 @@ enum {
     CART_READER_OP_BOOKMARK = 9, CART_READER_OP_GET_MARKS = 10, CART_READER_OP_GET_NOTE = 11,
     CART_READER_OP_LOOKUP = 12, CART_READER_OP_MARK_WORD = 13, CART_READER_OP_GET_STYLE = 14,
     CART_READER_OP_SET_STYLE = 16, CART_READER_OP_GET_PROGRESS = 17, CART_READER_OP_RESOLVE = 18,
-    CART_READER_OP_GET_STATE = 19, CART_READER_OP_GET_PLACE = 20
+    CART_READER_OP_GET_STATE = 19, CART_READER_OP_GET_PLACE = 20,
+    CART_READER_OP_GET_TAPS = 21, CART_READER_OP_SET_TAPS = 22
 };
 
 #define CART_READER_URI_MAX       512u
@@ -113,6 +119,8 @@ enum {
 #define CART_READER_TOC_HEAD_SIZE 8u
 #define CART_READER_TOC_SIZE      76u
 #define CART_READER_STYLE_SIZE    16u
+#define CART_READER_TAPS          9u
+#define CART_READER_TAPS_SIZE     12u
 #define CART_READER_STATE_SIZE    20u
 #define CART_READER_SELECT_SIZE   12u
 #define CART_READER_SELECTION_SIZE 24u
@@ -398,6 +406,10 @@ static inline bool cart_reader_toc_decode(cart_rd_t *r, cart_reader_toc_t *out)
     return !r->bad && state <= CART_READER_CHAPTER_FAILED;
 }
 
+typedef enum { /* between paragraphs */
+    CART_READER_GAP_NORMAL = 0, CART_READER_GAP_NONE = 1, CART_READER_GAP_WIDE = 2, CART_READER_GAP_WIDER = 3
+} cart_reader_gap_t;
+
 typedef struct {
     uint16_t font_px;      /* 8..96 */
     uint16_t line_percent; /* 100..300 */
@@ -405,11 +417,15 @@ typedef struct {
     uint16_t margin_y;
     bool     justify;
     uint16_t vocabulary;   /* this many of the most common words need no gloss; 0 = no glosses */
+    uint8_t  gap;          /* cart_reader_gap_t */
+    bool     flush;        /* paragraphs start without an indent */
+    bool     no_pictures;
 } cart_reader_style_t;
 
 static inline bool cart_reader_style_ok(const cart_reader_style_t *s)
 {
-    return s->font_px >= 8u && s->font_px <= 96u && s->line_percent >= 100u && s->line_percent <= 300u;
+    return s->font_px >= 8u && s->font_px <= 96u && s->line_percent >= 100u && s->line_percent <= 300u &&
+           s->gap <= CART_READER_GAP_WIDER;
 }
 
 static inline void cart_reader_style_encode(cart_wr_t *w, cart_handle_t doc, const cart_reader_style_t *s)
@@ -420,7 +436,7 @@ static inline void cart_reader_style_encode(cart_wr_t *w, cart_handle_t doc, con
     cart_wr_u16(w, s->margin_x);
     cart_wr_u16(w, s->margin_y);
     cart_wr_u8(w, s->justify ? 1u : 0u);
-    cart_wr_u8(w, 0u);
+    cart_wr_u8(w, (uint8_t)(s->gap | (s->flush ? 4u : 0u) | (s->no_pictures ? 8u : 0u)));
     cart_wr_u16(w, s->vocabulary);
 }
 
@@ -433,11 +449,57 @@ static inline bool cart_reader_style_decode(const uint8_t *buf, size_t len, cart
     out->line_percent = cart_rd_u16(&r);
     out->margin_x = cart_rd_u16(&r);
     out->margin_y = cart_rd_u16(&r);
-    const uint8_t justify = cart_rd_u8(&r);
-    cart_rd_zero(&r, 1u);
+    const uint8_t justify = cart_rd_u8(&r), more = cart_rd_u8(&r);
+    out->gap = more & 3u;
+    out->flush = (more & 4u) != 0u;
+    out->no_pictures = (more & 8u) != 0u;
     out->vocabulary = cart_rd_u16(&r);
     out->justify = justify == 1u;
-    return cart_rd_done(&r) && justify <= 1u && cart_reader_style_ok(out);
+    return cart_rd_done(&r) && justify <= 1u && more <= 15u && cart_reader_style_ok(out);
+}
+
+static inline bool cart_reader_style_same(const cart_reader_style_t *a, const cart_reader_style_t *b)
+{
+    return a->font_px == b->font_px && a->line_percent == b->line_percent && a->margin_x == b->margin_x &&
+           a->margin_y == b->margin_y && a->justify == b->justify && a->vocabulary == b->vocabulary &&
+           a->gap == b->gap && a->flush == b->flush && a->no_pictures == b->no_pictures;
+}
+
+/* What a tap does: as the key of that number, or something there is no key for.
+ * These numbers are kept in files. New ones go at the end. */
+typedef enum {
+    CART_READER_TAP_NONE = 0, CART_READER_TAP_BACK = CART_KEY_BACK, CART_READER_TAP_MENU = CART_KEY_MENU,
+    CART_READER_TAP_PREV = CART_KEY_PREV, CART_READER_TAP_NEXT = CART_KEY_NEXT,
+    CART_READER_TAP_CONTENTS = 64,
+    CART_READER_TAP_MARKS = 65,    /* the list of them */
+    CART_READER_TAP_BOOKMARK = 66, /* on this page, or off */
+    CART_READER_TAP_CLEAN = 67     /* draws the page once more without traces of others */
+} cart_reader_tap_t;
+
+static inline bool cart_reader_tap_ok(uint32_t tap)
+{
+    return tap == CART_READER_TAP_NONE || tap == CART_READER_TAP_BACK || tap == CART_READER_TAP_MENU ||
+           tap == CART_READER_TAP_PREV || tap == CART_READER_TAP_NEXT ||
+           (tap >= CART_READER_TAP_CONTENTS && tap <= CART_READER_TAP_CLEAN);
+}
+
+static inline void cart_reader_taps_encode(cart_wr_t *w, const uint8_t taps[CART_READER_TAPS])
+{
+    cart_wr_bytes(w, taps, CART_READER_TAPS);
+    for (uint32_t i = CART_READER_TAPS; i < CART_READER_TAPS_SIZE; ++i) cart_wr_u8(w, 0u);
+}
+
+static inline bool cart_reader_taps_decode(const uint8_t *buf, size_t len, uint8_t out[CART_READER_TAPS])
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    bool menu = false, ok = true;
+    for (uint32_t i = 0u; i < CART_READER_TAPS; ++i) {
+        out[i] = cart_rd_u8(&r);
+        ok = ok && cart_reader_tap_ok(out[i]);
+        menu = menu || out[i] == CART_READER_TAP_MENU;
+    }
+    cart_rd_zero(&r, CART_READER_TAPS_SIZE - CART_READER_TAPS);
+    return cart_rd_done(&r) && ok && menu;
 }
 
 /* ---- Selection and marks ---- */

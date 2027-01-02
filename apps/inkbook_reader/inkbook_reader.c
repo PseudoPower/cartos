@@ -262,6 +262,7 @@ static cart_app_result_t take(state_t *s, const cart_event_t *ev)
     const cart_reader_marks_result_t marks =
         cart_reader_marks_event(&s->marks, &s->ui, &s->view, &s->menu, s->screen, ev);
     if (marks == CART_READER_MARKS_MIDDLE) show_menu(s);
+    if (marks == CART_READER_MARKS_BACK) return leave(s);
     if (marks != CART_READER_MARKS_NONE) return CART_APP_WAIT;
     if (cart_reader_menu_event(&s->menu, &s->ui, &s->view, s->screen, ev)) return CART_APP_WAIT;
     if (cart_reader_ui_event(&s->view, ev)) {

@@ -18,7 +18,8 @@ typedef enum {
     CART_READER_MARKS_NONE = 0,  /* not for the marks */
     CART_READER_MARKS_DONE = 1,
     CART_READER_MARKS_MIDDLE = 2, /* a tap in the middle of the page: time for the menu */
-    CART_READER_MARKS_OTHERS = 3  /* a tap on what others marked: others, for the service of the book */
+    CART_READER_MARKS_OTHERS = 3, /* a tap on what others marked: others, for the service of the book */
+    CART_READER_MARKS_BACK = 4    /* a tap that stands for CART_KEY_BACK */
 } cart_reader_marks_result_t;
 
 typedef struct {

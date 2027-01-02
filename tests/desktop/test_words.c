@@ -181,8 +181,23 @@ static void vocabulary(cart_handle_t doc, uint16_t n)
 {
     uint8_t req[CART_READER_STYLE_SIZE];
     cart_wr_t w = cart_wr_init(req, sizeof(req));
-    cart_reader_style_encode(&w, doc, &(cart_reader_style_t){24u, 150u, 16u, 20u, true, n});
+    cart_reader_style_encode(&w, doc, &(cart_reader_style_t){24u, 150u, 16u, 20u, true, n, CART_READER_GAP_NORMAL, false, false});
     assert(!w.bad && drv_call(CART_READER_OP_SET_STYLE, req, w.len, NULL, NULL) == CART_OK);
+}
+
+static void get_taps(uint8_t out[CART_READER_TAPS])
+{
+    uint8_t resp[CART_READER_TAPS_SIZE];
+    size_t len = sizeof(resp);
+    assert(drv_call(CART_READER_OP_GET_TAPS, NULL, 0u, resp, &len) == CART_OK && cart_reader_taps_decode(resp, len, out));
+}
+
+static cart_err_t set_taps(const uint8_t taps[CART_READER_TAPS])
+{
+    uint8_t req[CART_READER_TAPS_SIZE];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_reader_taps_encode(&w, taps);
+    return drv_call(CART_READER_OP_SET_TAPS, req, w.len, NULL, NULL);
 }
 
 #define BEST CART_READER_KEEP
@@ -360,8 +375,40 @@ static void test_glosses(void)
     assert(page(doc, 1u, 0u).look == both.look);
     finish();
 
-    /* The style: for the next book too, and nothing is made of a damaged file. */
-    uint8_t bad[28] = "CRS1";
+    /* What taps do is kept with the style, and there is always a way to the menu. */
+    uint8_t taps[CART_READER_TAPS];
+    boot(true);
+    doc = open_book("book.epub");
+    get_taps(taps);
+    for (uint32_t i = 0u; i < CART_READER_TAPS; ++i) {
+        assert(taps[i] == (i % 3u == 0u ? CART_READER_TAP_PREV : i % 3u == 1u ? CART_READER_TAP_MENU : CART_READER_TAP_NEXT));
+    }
+    taps[1] = CART_READER_TAP_CONTENTS;
+    taps[8] = CART_READER_TAP_CLEAN;
+    assert(set_taps(taps) == CART_OK);
+    const uint8_t none_left[CART_READER_TAPS] = {CART_READER_TAP_NEXT};
+    assert(set_taps(none_left) == CART_ERR_INVALID);
+    finish();
+    boot(true);
+    doc = open_book("book.epub");
+    uint8_t again[CART_READER_TAPS];
+    get_taps(again);
+    assert(memcmp(taps, again, sizeof(taps)) == 0);
+    assert(page(doc, 1u, 0u).look == both.look);
+    finish();
+
+    /* A file from before there were any, and nothing is made of a damaged one. */
+    uint8_t old[24] = "CRS1";
+    cart_wr_t w = cart_wr_init(old + 4, CART_READER_STYLE_SIZE);
+    cart_reader_style_encode(&w, 0u, &(cart_reader_style_t){24u, 150u, 16u, 20u, true, 4000u, CART_READER_GAP_NORMAL, false, false});
+    set32(old + 20, crc32_of(old, 20u));
+    put("cartos/user/reading.set", old, sizeof(old));
+    boot(true);
+    doc = open_book("book.epub");
+    get_taps(again);
+    assert(again[1] == CART_READER_TAP_MENU && page(doc, 1u, 0u).look == both.look);
+    finish();
+    uint8_t bad[36] = "CRS2";
     put("cartos/user/reading.set", bad, sizeof(bad));
     boot(true);
     assert(page(open_book("book.epub"), 1u, 0u).err == CART_OK);

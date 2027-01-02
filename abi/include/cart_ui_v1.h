@@ -68,6 +68,8 @@
  * GET_TEXT when a button of the application is pressed. STYLE 1 is for one line of
  * plain characters, such as a password: no pinyin, and every sign of ASCII.
  *
+ * Text with FONT_PX is as high as the application says, for what belongs to a book.
+ *
  * With CART_UI_CAP_STATUS_BAR the host keeps a bar of its own above every Screen,
  * and only then may FULL_SCREEN be used. The host remembers what the person chose
  * for each application; the property says what holds without a choice. GET_METRICS
@@ -168,7 +170,8 @@ typedef enum {
     CART_UI_PROP_FULL_SCREEN = 19, /* Screen: cart_ui_full_t, default CART_UI_FULL_NEVER */
     CART_UI_PROP_PAGE_KEYS   = 20, /* Screen: 0/1, default 0; host page keys turn the view in front */
     CART_UI_PROP_CLEAR_EVERY = 21, /* Screen: pictures, or CART_UI_CLEAR_*, default CART_UI_CLEAR_AUTO */
-    CART_UI_PROP_TOUCH       = 22  /* Canvas: 0..2, see above, default 0 */
+    CART_UI_PROP_TOUCH       = 22, /* Canvas: 0..2, see above, default 0 */
+    CART_UI_PROP_FONT_PX     = 23  /* Text: 8..96, in place of the font of its STYLE */
 } cart_ui_prop_t;
 
 typedef enum {
@@ -221,6 +224,7 @@ static inline bool cart_ui_value_ok(uint32_t prop, uint32_t value)
     case CART_UI_PROP_TOUCH:
     case CART_UI_PROP_STYLE:      return value <= 2u;
     case CART_UI_PROP_KEY:        return value <= CART_KEY_RIGHT;
+    case CART_UI_PROP_FONT_PX:    return value >= 8u && value <= 96u;
     default:                      return false;
     }
 }
@@ -259,6 +263,7 @@ static inline bool cart_ui_prop_allowed(uint32_t kind, uint32_t prop)
         return kind == CART_UI_TEXT || kind == CART_UI_LIST_VIEW || kind == CART_UI_BOTTOM_SHEET ||
                kind == CART_UI_TEXT_INPUT;
     case CART_UI_PROP_TOUCH:      return kind == CART_UI_CANVAS;
+    case CART_UI_PROP_FONT_PX:    return kind == CART_UI_TEXT;
     case CART_UI_PROP_FULL_SCREEN:
     case CART_UI_PROP_CLEAR_EVERY:
     case CART_UI_PROP_PAGE_KEYS:   return kind == CART_UI_SCREEN;

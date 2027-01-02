@@ -41,6 +41,7 @@ typedef struct {
     union {
         uil_image_t *image;
         uil_input_t *input; /* input_of() */
+        uil_font_t  *own;   /* Text with FONT_PX */
     };
 
     /* List position. */
@@ -184,7 +185,7 @@ static size_t node_cost(const node_t *n)
     static const uint16_t base[CART_UI_TEXT_INPUT + 1] = {
         [CART_UI_SCREEN] = 600u, [CART_UI_TOP_BAR] = 1100u, [CART_UI_COLUMN] = 500u,
         [CART_UI_ROW] = 500u, [CART_UI_BOTTOM_SHEET] = 1600u, [CART_UI_MODAL_CARD] = 1600u,
-        [CART_UI_TEXT] = 600u, [CART_UI_ROW_BTN] = 1700u, [CART_UI_SWITCH_ROW] = 2400u,
+        [CART_UI_TEXT] = 600u + 2u * sizeof(uil_font_t), [CART_UI_ROW_BTN] = 1700u, [CART_UI_SWITCH_ROW] = 2400u,
         [CART_UI_PILL_GROUP] = 1400u, [CART_UI_IMAGE] = 600u, [CART_UI_CANVAS] = 600u,
         [CART_UI_LIST_VIEW] = 1300u, [CART_UI_KEY_BAR] = 500u, [CART_UI_STEP_ROW] = 3000u,
         [CART_UI_VISUAL] = 600u, [CART_UI_PROGRESS] = 1100u, [CART_UI_TEXT_INPUT] = 4000u
@@ -874,6 +875,16 @@ static void show_value(const cart_ui_lvgl_t *ui, node_t *n, const cart_ui_cmd_t 
         else if (n->kind == CART_UI_PILL_GROUP) show_pills(n);
         else if (n->kind == CART_UI_PROGRESS) lv_obj_set_width(n->extra, LV_PCT((int32_t)n->value));
         break;
+    case CART_UI_PROP_FONT_PX: {
+        if (n->own && n->own->px == c->value) break;
+        uil_font_t *other = (uil_font_t *)lv_malloc(sizeof(*other));
+        LV_ASSERT_MALLOC(other);
+        uil_font_init(other, ui->cfg.font, (uint16_t)c->value, ui->cfg.fallback);
+        lv_obj_set_style_text_font(n->obj, &other->lv, 0);
+        lv_free(n->own);
+        n->own = other;
+        break;
+    }
     case CART_UI_PROP_GAP:     lv_obj_set_style_pad_gap(n->body, (int32_t)c->value, 0); break;
     case CART_UI_PROP_PADDING: lv_obj_set_style_pad_all(n->body, (int32_t)c->value, 0); break;
     case CART_UI_PROP_WEIGHT:
@@ -898,7 +909,8 @@ static void show_value(const cart_ui_lvgl_t *ui, node_t *n, const cart_ui_cmd_t 
             lv_obj_add_event_cb(n->extra, draw_dots, LV_EVENT_DRAW_MAIN, (void *)(uintptr_t)ui);
             break;
         }
-        lv_obj_set_style_text_font(n->obj, &ui->font[style_font[c->value]].lv, 0); break;
+        if (!n->own) lv_obj_set_style_text_font(n->obj, &ui->font[style_font[c->value]].lv, 0);
+        break;
     default:                   break; /* settle() takes care of it */
     }
 }
@@ -982,9 +994,9 @@ static void delete_node(tree_t *t, uint32_t i, bool live)
     node_t *n = &t->node[i];
     t->estimate -= node_cost(n);
     if (live) {
-        if (n->image && !input_of(n)) set_surface(n, NULL);
+        if (n->image && !input_of(n) && n->kind != CART_UI_TEXT) set_surface(n, NULL);
         lv_obj_delete(n->obj);
-        lv_free(n->image); /* or the input */
+        lv_free(n->image); /* or the input, or the font */
     }
     take_out(t, i);
 }
@@ -1777,6 +1789,7 @@ void cart_ui_lvgl_pointer(cart_ui_lvgl_t *ui, int32_t x, int32_t y, bool down)
         if (ui->touch.pill < 2u) (void)post(ui, CART_UI_EV_STEP, n->id, ui->touch.pill == 0u ? -1 : 1, 0u, 0u);
     } else if (!ui->touch.moved && ui->touch.mode == 1u) tell(ui, n, CART_UI_TOUCH_TAP);
     else if (!ui->touch.moved) tapped(ui, n);
+    else if (is_sheet(n->kind)) tapped(ui, n); /* beside it a finger need not be exact */
     else if (far > ui->cfg.panel.dpi / 5) swiped(ui, n, dx, dy);
     (void)uil_mem_for_app(was);
 }
@@ -2132,6 +2145,7 @@ uint32_t cart_ui_lvgl_tick(cart_ui_lvgl_t *ui)
     if (ui->dirty && (ui->tree.count != 0u || ui->notice || ui->level)) {
         ui->dirty = false;
         place_status(ui);
+        if (ui->hint >= CART_REFRESH_QUALITY) lv_obj_invalidate(lv_display_get_screen_active(ui->display));
         lv_refr_now(ui->display);
         ui->hint = CART_REFRESH_AUTO;
     }

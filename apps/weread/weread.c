@@ -56,8 +56,8 @@ typedef struct {
     /* A card over everything. */
     uint32_t            card, card_go, card_leave;
     /* Book. */
-    uint32_t            canvas, shelf, extra; /* the last two in the menu */
-    uint32_t            load, others;         /* on the sheet */
+    uint32_t            canvas;
+    uint32_t            shelf, load, others; /* in the menu, the last two with its more settings */
     bool                bar, waiting, missing;
     uint32_t            fetching, fetched; /* request, and its chapter */
     uint32_t            marked;            /* chapter + 1 to be drawn again once it is there */
@@ -80,6 +80,12 @@ static uint32_t add(state_t *s, uint32_t parent, cart_ui_kind_t kind, const char
     const uint32_t id = cart_ui_add(&s->ui, kind, parent);
     if (text) cart_ui_text(&s->ui, id, CART_UI_PROP_TEXT, text);
     return id;
+}
+
+/* A button, or a tap beside the sheet. */
+static bool pressed(const cart_ui_event_t *e, uint32_t sheet)
+{
+    return e->kind == CART_UI_EV_CLICK || (e->kind == CART_UI_EV_SHEET_DISMISSED && e->node_id == sheet);
 }
 
 static uint32_t ask(const state_t *s, uint16_t op, const uint32_t *v, size_t n)
@@ -315,7 +321,7 @@ static cart_err_t renew_shelf(state_t *s, uint32_t books)
 static void close_sheet(state_t *s)
 {
     if (s->sheet != 0u) cart_ui_remove(&s->ui, s->sheet);
-    s->sheet = s->update = s->log_out = s->log_in = s->hide = s->load = s->others = 0u;
+    s->sheet = s->update = s->log_out = s->log_in = s->hide = 0u;
 }
 
 static cart_err_t show_account(state_t *s)
@@ -454,13 +460,14 @@ static bool put_piece(state_t *s, uint32_t k, uint32_t offset, piece_t *p)
     if (h.created != 0u) add_date(&t, h.created);
     if (offset != 0u) cart_text_add(&t, "（接上页）");
     p->who = add(s, s->talk.column, CART_UI_TEXT, s->text);
-    cart_ui_set(&s->ui, p->who, CART_UI_PROP_STYLE, 2u);
+    cart_ui_set(&s->ui, p->who, CART_UI_PROP_FONT_PX, s->menu.style.font_px * 4u / 5u);
     p->left = h.text_len - offset;
     p->shown = p->left < PIECE ? p->left : PIECE;
     if (!read_blob(s, at + h.author_len + h.to_len + offset, s->text, p->shown)) return false;
     while (p->shown < p->left && p->shown != 0u && !cart_utf8_valid((const uint8_t *)s->text, p->shown)) --p->shown;
     s->text[p->shown] = '\0';
     p->words = add(s, s->talk.column, CART_UI_TEXT, s->text);
+    cart_ui_set(&s->ui, p->words, CART_UI_PROP_FONT_PX, s->menu.style.font_px);
     p->replies = h.replies;
     return commit(s) == CART_OK;
 }
@@ -552,6 +559,7 @@ static cart_err_t open_talk(state_t *s, uint32_t mark)
 {
     close_talk(s);
     s->talk.mark = mark;
+    cart_reader_menu_style(&s->menu, &s->view); /* as large as the book */
     s->talk.at = (place_t){NONE, 0u, 0u, 0u};
     return go_talk(s);
 }
@@ -587,7 +595,7 @@ static bool talk_event(state_t *s, const cart_ui_event_t *e, cart_err_t *err)
 {
     talk_t *t = &s->talk;
     if (t->sheet == 0u || e->node_id == 0u) return false;
-    if (e->kind != CART_UI_EV_CLICK) return e->node_id == t->sheet;
+    if (!pressed(e, t->sheet)) return false;
     if (e->node_id == t->sheet || e->node_id == t->close) {
         close_talk(s);
         *err = commit(s);
@@ -655,7 +663,7 @@ static cart_err_t leave_book(state_t *s)
     cart_reader_marks_detach(&s->marks, &s->ui);
     cart_reader_menu_hide(&s->menu, &s->ui);
     cart_reader_ui_close(&s->view);
-    s->shelf = s->extra = 0u;
+    s->shelf = s->load = s->others = 0u;
     close_sheet(s);
     if (s->canvas != 0u) cart_ui_remove(&s->ui, s->canvas);
     s->canvas = 0u;
@@ -683,21 +691,18 @@ static void show_menu(state_t *s)
         return;
     }
     cart_reader_marks_menu(&s->marks, &s->ui, &s->view, &s->menu);
-    s->extra = add(s, s->menu.actions, CART_UI_ROW_BTN, "更多");
     s->shelf = add(s, s->menu.actions, CART_UI_ROW_BTN, "书架");
     (void)commit(s);
 }
 
-static cart_err_t show_extra(state_t *s)
+/* Of the book, and what there is for this one. */
+static cart_err_t show_more(state_t *s)
 {
-    cart_reader_menu_hide(&s->menu, &s->ui);
+    if (cart_reader_menu_more(&s->menu, &s->ui, &s->view, s->screen) != CART_OK) return CART_OK;
     look(s);
-    s->sheet = add(s, s->screen, CART_UI_BOTTOM_SHEET, "这本书");
-    s->others = add(s, s->sheet, CART_UI_SWITCH_ROW, "看大家的想法");
+    s->others = add(s, s->menu.rows, CART_UI_SWITCH_ROW, "看大家的想法");
     cart_ui_set(&s->ui, s->others, CART_UI_PROP_VALUE, (s->now.flags & CART_WEREAD_THOUGHTS) != 0u ? 1u : 0u);
-    const uint32_t row = add(s, s->sheet, CART_UI_ROW, NULL);
-    s->load = add(s, row, CART_UI_ROW_BTN, load_text(s));
-    s->hide = add(s, row, CART_UI_ROW_BTN, "关闭");
+    s->load = add(s, s->menu.actions, CART_UI_ROW_BTN, load_text(s));
     return commit(s);
 }
 
@@ -714,12 +719,11 @@ static void redraw(state_t *s)
 static bool menu_event(state_t *s, const cart_ui_event_t *e, cart_err_t *err)
 {
     const bool click = e->kind == CART_UI_EV_CLICK;
-    if (s->menu.sheet != 0u && (e->node_id == s->shelf || e->node_id == s->extra)) {
-        if (click) *err = e->node_id == s->shelf ? leave_book(s) : show_extra(s);
-        return true;
-    }
-    if (s->sheet == 0u || e->node_id == 0u) return false;
-    if (e->node_id == s->load) {
+    if (s->menu.sheet == 0u || e->node_id == 0u) return false;
+    if (!s->menu.in_more) {
+        if (e->node_id != s->shelf && e->node_id != s->menu.more) return false;
+        if (click) *err = e->node_id == s->shelf ? leave_book(s) : show_more(s);
+    } else if (e->node_id == s->load) {
         const bool stop = (s->now.flags & CART_WEREAD_DOWNLOADING) != 0u;
         if (!click || (!stop && s->now.ready == s->now.chapters)) return true;
         (void)tell(s, CART_WEREAD_OP_DOWNLOAD, stop ? 0u : 1u);
@@ -730,9 +734,6 @@ static bool menu_event(state_t *s, const cart_ui_event_t *e, cart_err_t *err)
         if (e->kind != CART_UI_EV_TOGGLE_CHANGED) return true;
         (void)tell(s, CART_WEREAD_OP_SHOW_THOUGHTS, e->value != 0 ? 1u : 0u);
         s->marked = s->view.at.start.chapter + 1u;
-    } else if (click && (e->node_id == s->hide || e->node_id == s->sheet)) {
-        close_sheet(s);
-        *err = commit(s);
     } else {
         return false;
     }
@@ -792,7 +793,7 @@ static cart_err_t follow(state_t *s)
     }
     if (s->where == LOGIN || s->where == NOWHERE) return show_shelf(s);
     if (s->where == SHELF && books != s->now.books && s->refreshing == 0u) return show_shelf(s);
-    if (s->where == BOOK && s->load != 0u) {
+    if (s->where == BOOK && s->menu.in_more) {
         cart_ui_text(&s->ui, s->load, CART_UI_PROP_TEXT, load_text(s));
         return commit(s);
     }
@@ -855,7 +856,7 @@ static cart_err_t answered(state_t *s, const cart_event_t *ev, bool *mine)
 static cart_err_t shelf_event(state_t *s, const cart_ui_event_t *e)
 {
     if (e->kind == CART_UI_EV_LIST_REQUEST_RANGE && e->node_id == s->list) return fill(s, e->start, e->count);
-    if (e->kind != CART_UI_EV_CLICK || e->node_id == 0u) return CART_OK;
+    if (!pressed(e, s->sheet) || e->node_id == 0u) return CART_OK;
     if (e->node_id == s->more) return show_account(s);
     if (e->node_id == s->update) {
         close_sheet(s);
@@ -897,6 +898,7 @@ static cart_err_t book_event(state_t *s, const cart_event_t *ev, const cart_ui_e
     if (s->talk.sheet == 0u && s->card == 0u && s->sheet == 0u) {
         const cart_reader_marks_result_t marks = cart_reader_marks_event(&s->marks, &s->ui, &s->view, &s->menu, s->screen, ev);
         if (marks == CART_READER_MARKS_OTHERS) return open_talk(s, s->marks.others);
+        if (marks == CART_READER_MARKS_BACK) return leave_book(s);
         if (marks == CART_READER_MARKS_MIDDLE) show_menu(s);
         if (marks != CART_READER_MARKS_NONE) return CART_OK;
     }
@@ -915,7 +917,7 @@ static cart_err_t book_event(state_t *s, const cart_event_t *ev, const cart_ui_e
 
 static cart_err_t card_event(state_t *s, const cart_ui_event_t *e)
 {
-    if (e->kind != CART_UI_EV_CLICK) return CART_OK;
+    if (!pressed(e, s->card)) return CART_OK;
     if (e->node_id == s->card_go) { /* fetch() goes on from here */
         return show_card(s, "正在下载", "这一章马上就好", NULL, s->view.page != CART_HANDLE_INVALID ? "返回" : "返回书架");
     }

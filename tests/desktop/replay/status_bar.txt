@@ -19,6 +19,7 @@ tap 340 600
 see 85%
 see 字号
 # The page is laid out again for less room, under the menu and at the same text.
+tap 更多
 tap 全屏
 key back
 see 85%
@@ -26,13 +27,17 @@ changed
 key next
 key prev
 tap 340 600
+tap 更多
 tap 全屏
 key back
 miss 85%
 same
 # The list always has it, and the choice holds for the next book.
 tap 340 600
+tap 更多
 tap 全屏
+tap 340 60
+tap 340 600
 tap 退出阅读
 see 85%
 see 当前
@@ -44,6 +49,7 @@ tap book
 see 85%
 # The alert comes over a full screen too.
 tap 340 600
+tap 更多
 tap 全屏
 key back
 miss 85%

@@ -47,6 +47,13 @@ tap 上一页
 see 读者1
 tap 关闭
 same
+# The page above closes them too, also if the finger slips.
+tap 270 200
+wait 300
+see 大家的想法
+tap 270 100
+miss 大家的想法
+same
 
 # Without them the page is plain, and a tap is only a tap.
 tap 270 500
@@ -55,7 +62,7 @@ tap 更多
 tap 看大家的想法
 wait 300
 see 下载全书 3/4
-tap 关闭
+tap 270 60
 changed
 tap 270 200
 wait 300
