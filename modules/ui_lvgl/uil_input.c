@@ -62,6 +62,10 @@ struct uil_input {
     uint32_t  found_count, page; /* page: the first shown */
     char      choice[CHOICES][5];
     uint8_t   row, col; /* pressed. row 0: the line of choices, NO_KEY = none */
+    union {
+        lv_draw_rect_dsc_t  rect;
+        lv_draw_label_dsc_t label;
+    } dsc; /* too large for the stack in draw_keys */
 };
 
 /* ---- Pinyin ---- */
@@ -316,48 +320,48 @@ static void press_key(uil_input_t *in, const key_t *k)
 
 /* ---- Drawing ---- */
 
-static void draw_text(lv_layer_t *layer, const lv_area_t *in, const char *text, const lv_font_t *font,
-                      lv_color_t color)
+static void draw_text(uil_input_t *in, lv_layer_t *layer, const lv_area_t *area, const char *text,
+                      const lv_font_t *font, lv_color_t color)
 {
     if (text[0] == '\0') return;
-    lv_draw_label_dsc_t d;
-    lv_draw_label_dsc_init(&d);
-    d.text = text; /* stays where it is */
-    d.font = font;
-    d.color = color;
-    d.align = LV_TEXT_ALIGN_CENTER;
-    const int32_t y = (in->y1 + in->y2 + 1 - font->line_height) / 2;
-    const lv_area_t at = {in->x1, y, in->x2, y + font->line_height - 1};
-    lv_draw_label(layer, &d, &at);
+    lv_draw_label_dsc_t *d = &in->dsc.label;
+    lv_draw_label_dsc_init(d);
+    d->text = text; /* stays where it is */
+    d->font = font;
+    d->color = color;
+    d->align = LV_TEXT_ALIGN_CENTER;
+    const int32_t y = (area->y1 + area->y2 + 1 - font->line_height) / 2;
+    const lv_area_t at = {area->x1, y, area->x2, y + font->line_height - 1};
+    lv_draw_label(layer, d, &at);
 }
 
-static void draw_box(lv_layer_t *layer, const lv_area_t *area, lv_color_t bg, int32_t border_w,
+static void draw_box(uil_input_t *in, lv_layer_t *layer, const lv_area_t *area, lv_color_t bg, int32_t border_w,
                      lv_color_t border_c, int32_t radius)
 {
-    lv_draw_rect_dsc_t d;
-    lv_draw_rect_dsc_init(&d);
-    d.bg_color = bg;
-    d.border_width = border_w;
-    d.border_color = border_c;
-    d.radius = radius;
-    lv_draw_rect(layer, &d, area);
+    lv_draw_rect_dsc_t *d = &in->dsc.rect;
+    lv_draw_rect_dsc_init(d);
+    d->bg_color = bg;
+    d->border_width = border_w;
+    d->border_color = border_c;
+    d->radius = radius;
+    lv_draw_rect(layer, d, area);
 }
 
-static void draw_spelling(const uil_input_t *in, lv_layer_t *layer, const lv_area_t *at, int32_t top)
+static void draw_spelling(uil_input_t *in, lv_layer_t *layer, const lv_area_t *at, int32_t top)
 {
-    lv_draw_label_dsc_t l;
-    lv_draw_label_dsc_init(&l);
-    l.text = in->spell;
-    l.font = in->look.small;
-    l.color = lv_color_black();
+    lv_draw_label_dsc_t *l = &in->dsc.label;
+    lv_draw_label_dsc_init(l);
+    l->text = in->spell;
+    l->font = in->look.small;
+    l->color = lv_color_black();
     const int32_t x = at->x1 + in->look.radius + in->look.line;
-    const lv_area_t spelling = {x, top + in->look.line * 2, at->x2, top + in->look.line * 2 + l.font->line_height - 1};
-    lv_draw_label(layer, &l, &spelling);
+    const lv_area_t spelling = {x, top + in->look.line * 2, at->x2, top + in->look.line * 2 + l->font->line_height - 1};
+    lv_draw_label(layer, l, &spelling);
 }
 
 static void draw_keys(lv_event_t *e)
 {
-    const uil_input_t *in = (const uil_input_t *)lv_event_get_user_data(e);
+    uil_input_t *in = (uil_input_t *)lv_event_get_user_data(e);
     lv_layer_t *layer = lv_event_get_layer(e);
     const lv_color_t black = lv_color_black(), white = lv_color_white();
     lv_area_t k;
@@ -368,19 +372,19 @@ static void draw_keys(lv_event_t *e)
             const bool on = key && key->does == SHIFT && in->shift;
             const lv_area_t whole = k;
             if (key) lv_area_increase(&k, -in->look.line, -in->look.line);
-            draw_box(layer, &k, held != on ? black : white, key ? in->look.line : 0, black, key ? in->look.radius : 0);
+            draw_box(in, layer, &k, held != on ? black : white, key ? in->look.line : 0, black, key ? in->look.radius : 0);
             k = whole;
             if (!key && in->spelt != 0u) k.y1 += in->look.small->line_height;
             const char *text = key ? key_text(in, key) : choice_text(in, col);
             const bool word = key && key->does != TYPE;
-            draw_text(layer, &k, text, word ? in->look.small : in->look.font, held != on ? white : black);
+            draw_text(in, layer, &k, text, word ? in->look.small : in->look.font, held != on ? white : black);
         }
     }
     lv_area_t at;
     lv_obj_get_coords(in->obj, &at);
     const int32_t top = keys_top(in, &at);
     const lv_area_t edge = {at.x1, top, at.x2, top + in->look.line - 1};
-    draw_box(layer, &edge, black, 0, black, 0);
+    draw_box(in, layer, &edge, black, 0, black, 0);
     if (in->spelt != 0u) draw_spelling(in, layer, &at, top);
 }
 

@@ -95,15 +95,15 @@ static inline cart_err_t c_remove(void *ctx, const char *path, size_t len)
 static inline void each_file(const char *below, void (*fn)(const char *path, bool dir, void *ctx), void *ctx)
 {
     char path[512];
-    (void)snprintf(path, sizeof(path), "%s%s", root, below);
+    (void)snprintf(path, sizeof(path), "%.255s%.255s", root, below);
     DIR *d = opendir(path);
     if (!d) return;
     for (struct dirent *e; (e = readdir(d)) != NULL;) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        char sub[300], full[512];
+        char sub[256], full[512];
         struct stat st;
-        (void)snprintf(sub, sizeof(sub), "%.150s/%.140s", below, e->d_name);
-        (void)snprintf(full, sizeof(full), "%s%s", root, sub);
+        (void)snprintf(sub, sizeof(sub), "%.120s/%.130s", below, e->d_name);
+        (void)snprintf(full, sizeof(full), "%.255s%.255s", root, sub);
         assert(lstat(full, &st) == 0);
         if (S_ISDIR(st.st_mode)) each_file(sub, fn, ctx);
         fn(full, S_ISDIR(st.st_mode), ctx);
