@@ -247,6 +247,27 @@ static ikb_err_t find_left_place(rdr_doc_t *d, cart_reader_loc_t *at)
     return IKB_OK;
 }
 
+static bool on_meta(uint16_t tag, const uint8_t *val, uint16_t slice_len, uint16_t total_len, bool truncated, void *ctx)
+{
+    (void)total_len;
+    (void)truncated;
+    if (tag != IKB_META_LANG) return true;
+    *(bool *)ctx = slice_len >= 2u && (val[0] | 0x20u) == 'e' && (val[1] | 0x20u) == 'n' &&
+                   (slice_len == 2u || val[2] == '-' || val[2] == '_');
+    return false;
+}
+
+/* A book that does not say its language is not taken for an English one. */
+static bool is_english(rdr_doc_t *d)
+{
+    bool is = false;
+    const ikb_alloc_t alloc = allocator(d);
+    if (d->is_epub) (void)on_meta(IKB_META_LANG, (const uint8_t *)d->epub.lang, (uint16_t)strlen(d->epub.lang), 0u, false, &is);
+    else (void)ikb_read_meta(&d->ikb.book, &alloc, on_meta, &is);
+    (void)explain(d, IKB_OK);
+    return is;
+}
+
 cart_err_t rdr_doc_open(rdr_doc_t *d)
 {
     if (!d->copy) {
@@ -261,6 +282,10 @@ cart_err_t rdr_doc_open(rdr_doc_t *d)
     if (err == CART_OK && !d->copy && d->store.create) {
         find_chapter(d);
         rdr_marks_load(d); /* without them the book is still a book */
+    }
+    if (err == CART_OK) {
+        rdr_dict_look(d->dict);
+        d->english = is_english(d);
     }
     return err;
 }
@@ -354,7 +379,8 @@ bool rdr_view_same(const rdr_view_t *a, const rdr_view_t *b)
 {
     return a->width == b->width && a->height == b->height && a->style.font_px == b->style.font_px &&
            a->style.line_percent == b->style.line_percent && a->style.margin_x == b->style.margin_x &&
-           a->style.margin_y == b->style.margin_y && a->style.justify == b->style.justify;
+           a->style.margin_y == b->style.margin_y && a->style.justify == b->style.justify &&
+           a->style.vocabulary == b->style.vocabulary;
 }
 
 /* Room for four characters and two lines. */
@@ -364,6 +390,11 @@ bool rdr_view_ok(const rdr_view_t *v)
     return v->width <= INT16_MAX && v->height <= INT16_MAX &&
            2u * (uint32_t)v->style.margin_x + 4u * v->style.font_px <= v->width &&
            2u * (uint32_t)v->style.margin_y + 2u * line <= v->height;
+}
+
+bool rdr_doc_glosses(rdr_doc_t *d, const rdr_view_t *v)
+{
+    return v->style.vocabulary != 0u && d->english && rdr_dict_load(d->dict) == CART_OK;
 }
 
 static rd_layout_cfg_t layout_cfg(rdr_doc_t *d, const rdr_view_t *v)
@@ -380,6 +411,7 @@ static rd_layout_cfg_t layout_cfg(rdr_doc_t *d, const rdr_view_t *v)
     const int32_t gap = (int32_t)((uint32_t)v->style.font_px * v->style.line_percent / 100u) -
                         d->font.resolve(d->font.ctx, &body)->line_height;
     c.line_gap = (int16_t)(gap > 0 ? gap : 0); /* negative would mean automatic */
+    if (rdr_doc_glosses(d, v)) c.line_gap = (int16_t)(c.line_gap + rdr_gloss_px(v->style.font_px));
     return c;
 }
 
@@ -509,19 +541,20 @@ cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at,
 bool rdr_doc_fresh(const rdr_doc_t *d, const rdr_page_t *page)
 {
     const bool on = d->sel.chapter == page->meta.start.chapter && d->sel.from <= page->last && d->sel.to > page->from;
+    if (page->view.style.vocabulary != 0u && page->words != d->dict->rev) return false;
     return page->rev == d->marks.rev && page->sel_from == (on ? d->sel.from : 0u) && page->sel_to == (on ? d->sel.to : 0u);
 }
 
 /* ---- Selection ---- */
 
 /* Letters that belong together: of a Latin word, say. Everything else stands alone. */
-static bool in_word(const char *text, uint32_t size, uint32_t at)
+static bool in_word(const char *text, uint32_t size, uint32_t at, bool hyphen)
 {
     const uint8_t c = (uint8_t)text[at];
     if (c < 0x80u) {
         const bool letter = (c >= '0' && c <= '9') || ((c | 0x20u) >= 'a' && (c | 0x20u) <= 'z');
-        const bool joins = (c == '\'' || c == '-') && at > 0u && at + 1u < size;
-        return letter || (joins && in_word(text, size, at - 1u) && (((uint8_t)text[at + 1u] | 0x20u) >= 'a') &&
+        const bool joins = (c == '\'' || (c == '-' && hyphen)) && at > 0u && at + 1u < size;
+        return letter || (joins && in_word(text, size, at - 1u, hyphen) && (((uint8_t)text[at + 1u] | 0x20u) >= 'a') &&
                           (((uint8_t)text[at + 1u] | 0x20u) <= 'z'));
     }
     if (c == 0xE2u && at + 2u < size) { /* the curved apostrophe */
@@ -532,26 +565,30 @@ static bool in_word(const char *text, uint32_t size, uint32_t at)
     return c >= 0xC3u && c <= 0xD4u; /* Latin with accents, Greek, Cyrillic */
 }
 
-static uint32_t after(const rdr_text_t *t, uint32_t at)
+static uint32_t after(const char *text, uint32_t size, uint32_t at)
 {
     do ++at;
-    while (at < t->size && ((uint8_t)t->text[at] & 0xC0u) == 0x80u);
+    while (at < size && ((uint8_t)text[at] & 0xC0u) == 0x80u);
     return at;
 }
-static uint32_t ahead_of(const rdr_text_t *t, uint32_t at)
+static uint32_t ahead_of(const char *text, uint32_t at)
 {
     do --at;
-    while (at > 0u && ((uint8_t)t->text[at] & 0xC0u) == 0x80u);
+    while (at > 0u && ((uint8_t)text[at] & 0xC0u) == 0x80u);
     return at;
 }
 
-static void word_at(const rdr_text_t *t, uint32_t at, uint32_t *from, uint32_t *to)
+void rdr_word_at(const char *text, uint32_t size, uint32_t at, bool hyphen, uint32_t *from, uint32_t *to)
 {
     *from = at;
-    *to = after(t, at);
-    if (!in_word(t->text, t->size, at)) return;
-    while (*from > 0u && in_word(t->text, t->size, ahead_of(t, *from))) *from = ahead_of(t, *from);
-    while (*to < t->size && in_word(t->text, t->size, *to)) *to = after(t, *to);
+    *to = after(text, size, at);
+    if (!in_word(text, size, at, hyphen)) return;
+    while (*from > 0u && in_word(text, size, ahead_of(text, *from), hyphen)) *from = ahead_of(text, *from);
+    while (*to < size && in_word(text, size, *to, hyphen)) *to = after(text, size, *to);
+}
+static void word_at(const rdr_text_t *t, uint32_t at, uint32_t *from, uint32_t *to)
+{
+    rdr_word_at(t->text, t->size, at, true, from, to);
 }
 
 /* The topmost is the one made last. */
@@ -577,7 +614,7 @@ static void select_at(rdr_doc_t *d, const rdr_text_t *t, cart_reader_select_t ho
     } else if (how == CART_READER_SELECT_GRAB) {
         const uint32_t to_start = from > d->sel.from ? from - d->sel.from : d->sel.from - from;
         const uint32_t to_end = to > d->sel.to ? to - d->sel.to : d->sel.to - to;
-        if (to_start < to_end) word_at(t, ahead_of(t, d->sel.to), &d->sel.fixed_from, &d->sel.fixed_to);
+        if (to_start < to_end) word_at(t, ahead_of(t->text, d->sel.to), &d->sel.fixed_from, &d->sel.fixed_to);
         else word_at(t, d->sel.from, &d->sel.fixed_from, &d->sel.fixed_to);
         if (d->sel.fixed_from < d->sel.from) d->sel.fixed_from = d->sel.from;
         if (d->sel.fixed_to > d->sel.to) d->sel.fixed_to = d->sel.to;
@@ -585,6 +622,39 @@ static void select_at(rdr_doc_t *d, const rdr_text_t *t, cart_reader_select_t ho
         d->sel.from = from < d->sel.fixed_from ? from : d->sel.fixed_from;
         d->sel.to = to > d->sel.fixed_to ? to : d->sel.fixed_to;
     }
+}
+
+#define LOOKUP_MAX 64u /* a word, or a few that belong together */
+
+/* A dictionary might have it. */
+static bool is_word(const rdr_doc_t *d, const rdr_text_t *t, uint32_t from, uint32_t length)
+{
+    bool letter = false;
+    for (uint32_t i = from; length <= LOOKUP_MAX && i < from + length && !letter; ++i) {
+        letter = ((uint8_t)t->text[i] | 0x20u) >= 'a' && ((uint8_t)t->text[i] | 0x20u) <= 'z';
+    }
+    return letter && rdr_dict_there(d->dict);
+}
+
+cart_err_t rdr_doc_lookup(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, uint32_t length,
+                          cart_reader_word_t *head, cart_wr_t *text)
+{
+    if (!rdr_dict_there(d->dict)) return CART_ERR_NOT_FOUND;
+    const ikb_err_t err = seek(d, v, at);
+    if (err != IKB_OK) return explain(d, err);
+    const rdr_text_t t = text_of(d);
+    if (at.offset > t.size || length > t.size - at.offset) return CART_ERR_INVALID;
+    return rdr_dict_lookup(d->dict, t.text + at.offset, length, head, text);
+}
+
+/* The word below the point, if it has a gloss, or had one with more room. */
+static uint32_t glossed_at(rdr_doc_t *d, const rdr_view_t *v, const rdr_text_t *t, uint32_t at, uint32_t *from)
+{
+    uint32_t to;
+    cart_rd_t gloss;
+    if (!rdr_doc_glosses(d, v)) return 0u;
+    rdr_word_at(t->text, t->size, at, false, from, &to);
+    return rdr_dict_gloss(d->dict, t->text + *from, to - *from, v->style.vocabulary, &gloss) ? to - *from : 0u;
 }
 
 cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, cart_reader_select_t how,
@@ -602,10 +672,16 @@ cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t a
     if (how == CART_READER_SELECT_LOOK) {
         out->mark = hit.exact ? mark_at(d, t.chapter, hit.offset) : 0u;
         const rdr_mark_t *k = out->mark != 0u ? &d->marks.mark[out->mark - 1u] : NULL;
-        if (k) out->style = k->style;
-        if (!k) return CART_OK;
-        out->at.offset = k->offset;
-        out->length = k->length;
+        if (k) {
+            out->style = k->style;
+            out->at.offset = k->offset;
+            out->length = k->length;
+        } else if (hit.exact) {
+            uint32_t from = 0u;
+            out->length = glossed_at(d, v, &t, hit.offset, &from);
+            if (out->length != 0u) out->at.offset = from;
+        }
+        if (out->length == 0u) return CART_OK;
     } else {
         if (how == CART_READER_SELECT_WORD) d->sel.from = d->sel.to = 0u;
         if (hit.length != 0u && (hit.exact || how != CART_READER_SELECT_WORD)) select_at(d, &t, how, &hit);
@@ -613,6 +689,7 @@ cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t a
         out->at.offset = d->sel.from;
         out->length = d->sel.to - d->sel.from;
     }
+    if (out->mark == 0u && is_word(d, &t, out->at.offset, out->length)) out->flags |= CART_READER_SELECTION_WORD;
     rdr_extent(d, out->at.offset, out->at.offset + out->length, &out->top, &out->bottom);
     return CART_OK;
 }
@@ -654,7 +731,7 @@ cart_err_t rdr_doc_bookmark(rdr_doc_t *d, const rdr_writer_t *by, const rdr_view
     }
     uint32_t mark;
     /* A page may begin with nothing but the end of the chapter before it. */
-    const uint32_t from = at.offset < t.size ? at.offset : ahead_of(&t, t.size);
+    const uint32_t from = at.offset < t.size ? at.offset : ahead_of(t.text, t.size);
     return on && !there ? rdr_marks_add(d, by, &t, from, 0u, &plain, &mark) : CART_OK;
 }
 

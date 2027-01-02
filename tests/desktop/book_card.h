@@ -30,7 +30,7 @@ static uint32_t           heap_fail; /* this allocation from now fails, 0 = none
 static cart_posix_files_t files;
 static mod_ibreader_t    *mod;
 static cart_service_t     svc;
-static char               root[64];
+static char               root[256];
 
 static inline void *heap_alloc(void *ctx, size_t n)
 {
@@ -291,6 +291,63 @@ static inline cart_reader_state_t state(cart_handle_t doc, uint32_t chapter)
     assert(drv_call(CART_READER_OP_GET_STATE, req, w.len, resp, &len) == CART_OK);
     assert(cart_reader_state_decode(resp, len, &s));
     return s;
+}
+
+/* ---- Numbers in files ---- */
+
+static inline uint32_t le(const uint8_t *p, uint32_t n)
+{
+    uint32_t v = 0u;
+    while (n-- != 0u) v = v << 8 | p[n];
+    return v;
+}
+static inline void set32(uint8_t *p, uint32_t v)
+{
+    for (uint32_t i = 0u; i < 4u; ++i) p[i] = (uint8_t)(v >> 8u * i);
+}
+static inline uint32_t crc32_of(const uint8_t *p, size_t n)
+{
+    uint32_t c = UINT32_MAX;
+    for (; n != 0u; --n) {
+        c ^= *p++;
+        for (uint32_t i = 0u; i < 8u; ++i) c = c >> 1 ^ (c & 1u ? 0xEDB88320u : 0u);
+    }
+    return ~c;
+}
+
+/* ---- Finding words ---- */
+
+#define SEL 3u /* the slot for it */
+
+static inline cart_reader_selection_t pick(cart_handle_t doc, cart_reader_select_t how, int x, int y)
+{
+    uint8_t req[CART_READER_SELECT_SIZE];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_reader_select_encode(&w, doc, how, (int16_t)x, (int16_t)y);
+    assert(drv_start(SEL, CART_READER_OP_SELECT, req, w.len) == CART_OK);
+    wait_for(SEL);
+    cart_reader_selection_t s;
+    const drv_result_t *r = drv_result(SEL);
+    assert(r->err == CART_OK && cart_reader_selection_decode(r->payload, r->len, &s));
+    return s;
+}
+
+static struct { int x, y; } spot;
+
+/* A point on a word of this many bytes at this place. */
+static inline cart_reader_selection_t word(cart_handle_t doc, uint32_t offset, uint32_t length)
+{
+    for (int y = 4; y < (int)H; y += 8) {
+        for (int x = 4; x < (int)W; x += 6) {
+            const cart_reader_selection_t s = pick(doc, CART_READER_SELECT_WORD, x, y);
+            if (s.at.offset != offset || s.length != length || y < s.top || y >= s.bottom) continue;
+            spot.x = x;
+            spot.y = y;
+            return s;
+        }
+    }
+    assert(false);
+    return (cart_reader_selection_t){0};
 }
 
 #endif

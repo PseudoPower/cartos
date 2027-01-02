@@ -40,6 +40,8 @@ microSD 卡用 exFAT 或 FAT32 格式，分区方案为主引导记录（MBR）�
 
 要装更多应用，把 `.cart` 文件放进卡上的 `apps` 文件夹，重新开机后就会出现在桌面上，最多 16 个。可以先试 `build-desktop/carts/stopwatch.cart`（编译 `.cart` 需要 RV32 编译器，见 [卡带 SDK](sdk/cart/README.md)）。《星砂》和阅读器需要的内存超过这台设备，点开会说明原因。
 
+英文书可以在生词上方显示中文释义，也可以长按单词查词典。先用 [InkBook](https://github.com/PseudoPower/inkbook) 的 `ecdict2ikd` 做一个字典，放进卡上的 `cartos/dict` 文件夹。
+
 真机按键：
 
 | 按键 | 作用 |

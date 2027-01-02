@@ -5,7 +5,8 @@
  * converted while they are open. With a store the result is kept, see
  * rdr_shelf.h; without, chapters are converted each time they are shown. There it
  * also keeps the place where each book was left, see rdr_place.c, and marks and
- * notes, see rdr_marks.c.
+ * notes, see rdr_marks.c, and looks words up, see rdr_dict.c: a dictionary on the
+ * card takes about 2.6 MB of the heap while a book is open that needs it.
  *
  * One worker lays out and draws; the main thread only checks, charges and
  * queues. Every document has one fixed budget for whatever ibreader allocates.

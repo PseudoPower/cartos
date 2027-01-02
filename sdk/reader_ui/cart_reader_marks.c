@@ -2,8 +2,8 @@
 
 #include "cart_text.h"
 
-enum { IDLE = 0, HOLDING /* the finger that selects is still down */, SELECTED, CHANGING /* a mark */, WRITING, LISTING };
-enum { NOTHING = 0 /* no longer wanted */, LOOK, SELECT, CLEAR, NOTE, MARK, UNMARK, BOOKMARK, COUNT, ROWS };
+enum { IDLE = 0, HOLDING /* the finger that selects is still down */, SELECTED, CHANGING /* a mark */, WRITING, LISTING, WORD };
+enum { NOTHING = 0 /* no longer wanted */, LOOK, SELECT, CLEAR, NOTE, MARK, UNMARK, BOOKMARK, COUNT, ROWS, LOOKUP, KNOW };
 
 static const char *const styles[4] = {"实线", "虚线", "波浪", "反白"};
 
@@ -47,6 +47,23 @@ static cart_err_t start_mark(cart_reader_marks_t *m, const cart_ui_t *ui, const 
     return start(m, r, MARK, CART_READER_OP_MARK, &w);
 }
 
+static void start_lookup(cart_reader_marks_t *m, const cart_reader_ui_t *r)
+{
+    uint8_t req[CART_READER_LOOKUP_SIZE];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_reader_lookup_encode(&w, r->doc, m->from, m->length);
+    (void)start(m, r, LOOKUP, CART_READER_OP_LOOKUP, &w);
+}
+
+static void start_know(cart_reader_marks_t *m, const cart_reader_ui_t *r)
+{
+    uint8_t req[8u + CART_READER_WORD_MAX];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    if (m->request != 0u) return;
+    cart_reader_know_encode(&w, r->doc, !m->known, m->text, strlen(m->text));
+    (void)start(m, r, KNOW, CART_READER_OP_KNOW, &w);
+}
+
 static void ask_rows(cart_reader_marks_t *m, const cart_reader_ui_t *r, uint8_t what)
 {
     uint8_t req[CART_READER_TOC_REQ_SIZE];
@@ -79,6 +96,7 @@ static void take_sheet(cart_reader_marks_t *m, cart_ui_t *ui)
     if (m->sheet != 0u) cart_ui_remove(ui, m->sheet);
     for (uint32_t i = 0u; i < 4u; ++i) m->button[i] = 0u;
     m->sheet = m->pills = m->write = m->remove = m->save = m->cancel = m->input = m->list = 0u;
+    m->look_up = m->know = 0u;
 }
 
 static void commit(cart_reader_marks_t *m, cart_ui_t *ui)
@@ -96,7 +114,8 @@ static void put_away(cart_reader_marks_t *m, cart_ui_t *ui)
         follow_finger(m, ui, false);
         commit(m, ui);
     }
-    m->clear = m->clear || m->mode == HOLDING || m->mode == SELECTED || (m->mode == WRITING && m->mark == 0u);
+    m->clear = m->clear || m->mode == HOLDING || m->mode == SELECTED ||
+               ((m->mode == WRITING || m->mode == WORD) && m->mark == 0u);
     m->mode = IDLE;
     m->mark = m->length = 0u;
     m->grab = m->extend = m->lifted = false;
@@ -120,9 +139,15 @@ static uint32_t new_panel(cart_reader_marks_t *m, cart_ui_t *ui, const cart_read
 
 static void offer_styles(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r, uint32_t screen)
 {
-    const uint32_t row = cart_ui_add(ui, CART_UI_ROW, new_panel(m, ui, r, screen));
+    const uint32_t panel = new_panel(m, ui, r, screen);
+    uint32_t row = cart_ui_add(ui, CART_UI_ROW, panel);
+    if (m->word) {
+        m->look_up = button(ui, row, "查词");
+        m->write = button(ui, row, "笔记");
+        row = cart_ui_add(ui, CART_UI_ROW, panel);
+    }
     for (uint32_t i = 0u; i < 4u; ++i) m->button[i] = button(ui, row, styles[i]);
-    m->write = button(ui, row, "笔记");
+    if (!m->word) m->write = button(ui, row, "笔记");
     follow_finger(m, ui, true);
     commit(m, ui);
     m->mode = SELECTED;
@@ -131,20 +156,25 @@ static void offer_styles(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reade
     m->too_long = false;
 }
 
+/* At most this many bytes of it, in whole characters. */
+static void add_some(cart_ui_t *ui, uint32_t parent, const char *text, size_t most)
+{
+    char some[516];
+    if (text[0] == '\0') return;
+    cart_text_t t = cart_text(some, most < sizeof(some) - 4u ? most : sizeof(some) - 4u);
+    cart_text_add(&t, text);
+    if (t.full) {
+        t.full = false;
+        t.cap = sizeof(some);
+        cart_text_add(&t, "…");
+    }
+    cart_ui_text(ui, cart_ui_add(ui, CART_UI_TEXT, parent), CART_UI_PROP_TEXT, some);
+}
+
 static void offer_changes(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r, uint32_t screen)
 {
     const uint32_t panel = new_panel(m, ui, r, screen);
-    if (m->text[0] != '\0') {
-        char some[256];
-        cart_text_t t = cart_text(some, sizeof(some) - 4u);
-        cart_text_add(&t, m->text);
-        if (t.full) { /* the rest when it is opened */
-            t.full = false;
-            t.cap = sizeof(some);
-            cart_text_add(&t, "…");
-        }
-        cart_ui_text(ui, cart_ui_add(ui, CART_UI_TEXT, panel), CART_UI_PROP_TEXT, some);
-    }
+    add_some(ui, panel, m->text, 252u); /* the rest when it is opened */
     if (!m->bare) {
         m->pills = cart_ui_add(ui, CART_UI_PILL_GROUP, panel);
         cart_ui_text(ui, m->pills, CART_UI_PROP_OPTIONS, "实线\n虚线\n波浪\n反白");
@@ -156,6 +186,37 @@ static void offer_changes(cart_reader_marks_t *m, cart_ui_t *ui, const cart_read
     follow_finger(m, ui, false);
     commit(m, ui);
     m->mode = CHANGING;
+}
+
+/* The texts stand in m->text, each with an end of its own. */
+static void open_word(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r, uint32_t screen,
+                      const cart_reader_word_t *w)
+{
+    const uint32_t panel = new_panel(m, ui, r, screen);
+    const bool found = (w->flags & CART_READER_WORD_FOUND) != 0u;
+    if (found) {
+        const char *sound = m->text + w->word_len + 1u, *meaning = sound + w->phonetic_len + 1u;
+        char head[CART_READER_WORD_MAX + 140u];
+        cart_text_t t = cart_text(head, sizeof(head));
+        cart_text_add(&t, m->text);
+        if (sound[0] != '\0') {
+            cart_text_add(&t, "  /");
+            cart_text_add(&t, sound);
+            cart_text_add(&t, "/");
+        }
+        add_some(ui, panel, head, 200u);
+        add_some(ui, panel, meaning, 480u);
+        add_some(ui, panel, meaning + w->meaning_len + 1u, 360u);
+    } else {
+        add_some(ui, panel, "字典里没有这个词", 64u);
+    }
+    const uint32_t row = cart_ui_add(ui, CART_UI_ROW, panel);
+    m->known = (w->flags & CART_READER_WORD_KNOWN) != 0u;
+    if (found && (w->flags & CART_READER_WORD_COMMON) != 0u) m->know = button(ui, row, m->known ? "还不认识" : "认识了");
+    m->cancel = button(ui, row, "关闭");
+    follow_finger(m, ui, false);
+    commit(m, ui);
+    m->mode = WORD;
 }
 
 static void open_note(cart_reader_marks_t *m, cart_ui_t *ui, uint32_t screen)
@@ -216,13 +277,19 @@ static cart_reader_marks_result_t looked(cart_reader_marks_t *m, const cart_ui_t
 {
     (void)ui;
     cart_reader_selection_t s;
-    if (ev->arg1 != CART_OK || !cart_reader_selection_decode(ev->payload, ev->payload_len, &s) || s.mark == 0u) {
+    if (ev->arg1 != CART_OK || !cart_reader_selection_decode(ev->payload, ev->payload_len, &s) || s.length == 0u) {
         return plain_tap(m, r);
+    }
+    m->top = s.top;
+    m->bottom = s.bottom;
+    if (s.mark == 0u) { /* a word with its meaning above */
+        m->from = s.at;
+        m->length = s.length;
+        start_lookup(m, r);
+        return CART_READER_MARKS_DONE;
     }
     m->mark = s.mark;
     m->style = s.style;
-    m->top = s.top;
-    m->bottom = s.bottom;
     m->bare = false;
     (void)start_pair(m, r, NOTE, CART_READER_OP_GET_NOTE, s.mark);
     return CART_READER_MARKS_DONE;
@@ -234,7 +301,9 @@ static void selected(cart_reader_marks_t *m, cart_reader_ui_t *r, const cart_eve
     if (m->mode != HOLDING && m->mode != SELECTED) return;
     if (ev->arg1 != CART_OK || !cart_reader_selection_decode(ev->payload, ev->payload_len, &s)) return;
     const bool other = s.length != m->length || s.top != m->top || s.bottom != m->bottom;
+    m->from = s.at;
     m->length = s.length;
+    m->word = (s.flags & CART_READER_SELECTION_WORD) != 0u;
     m->top = s.top;
     m->bottom = s.bottom;
     if (other) refresh(m, r);
@@ -251,6 +320,27 @@ static void read_note(cart_reader_marks_t *m, const cart_event_t *ev)
     m->too_long = total > len;
     while (m->too_long && len != 0u && !cart_utf8_valid((const uint8_t *)m->text, len)) --len;
     m->text[len] = '\0';
+}
+
+static bool read_word(cart_reader_marks_t *m, const cart_event_t *ev, cart_reader_word_t *w)
+{
+    if (ev->arg1 != CART_OK || !cart_reader_word_decode(ev->payload, ev->payload_len, w)) return false;
+    if ((w->flags & CART_READER_WORD_FOUND) == 0u) return true;
+    const uint16_t n[4] = {w->word_len, w->phonetic_len, w->meaning_len, w->definition_len};
+    const size_t all = (size_t)n[0] + n[1] + n[2] + n[3];
+    size_t len = all;
+    if (n[0] == 0u || all + 4u > sizeof(m->text) ||
+        cart_blob_read(ev->handle, 0u, (uint8_t *)m->text, &len, NULL) != CART_OK || len != all) {
+        return false;
+    }
+    /* From the last on, each makes room for the ends of those before it. */
+    size_t from = all;
+    for (size_t i = 4u; i-- != 0u;) {
+        from -= n[i];
+        memmove(m->text + from + i, m->text + from, n[i]);
+        m->text[from + i + n[i]] = '\0';
+    }
+    return true;
 }
 
 static cart_err_t show_row(cart_reader_marks_t *m, cart_ui_t *ui, cart_handle_t blob, uint32_t i)
@@ -299,6 +389,10 @@ static void saved(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r, ui
         return;
     }
     const bool stay = what == BOOKMARK || (what == MARK && m->mode == CHANGING);
+    if (what == KNOW) { /* the page comes when nothing is selected any more */
+        put_away(m, ui);
+        return;
+    }
     m->mode = m->mode == IDLE ? IDLE : CHANGING; /* nothing is selected any more */
     if (!stay) put_away(m, ui);
     refresh(m, r);
@@ -310,6 +404,7 @@ static cart_reader_marks_result_t answered(cart_reader_marks_t *m, cart_ui_t *ui
     const uint8_t what = m->what;
     cart_reader_marks_result_t result = CART_READER_MARKS_DONE;
     cart_reader_marks_head_t h;
+    cart_reader_word_t word;
     m->request = 0u;
     m->what = NOTHING;
     switch (what) {
@@ -320,8 +415,14 @@ static cart_reader_marks_result_t answered(cart_reader_marks_t *m, cart_ui_t *ui
         read_note(m, ev);
         offer_changes(m, ui, r, screen);
         break;
+    case LOOKUP:
+        if (m->mode != IDLE && m->mode != SELECTED) break;
+        if (!read_word(m, ev, &word)) word = (cart_reader_word_t){0};
+        open_word(m, ui, r, screen, &word);
+        break;
     case MARK:
     case UNMARK:
+    case KNOW:
     case BOOKMARK: saved(m, ui, r, what, (cart_err_t)ev->arg1); break;
     case COUNT:
         m->total = ev->arg1 == CART_OK && cart_reader_marks_head_decode(ev->payload, ev->payload_len, &h) ? h.total : 0u;
@@ -378,7 +479,7 @@ static cart_reader_marks_result_t touched(cart_reader_marks_t *m, cart_ui_t *ui,
             put_away(m, ui);
             return CART_READER_MARKS_DONE;
         }
-        if ((r->at.flags & CART_READER_PAGE_MARKS) != 0u && m->request == 0u &&
+        if ((r->at.flags & (CART_READER_PAGE_MARKS | CART_READER_PAGE_GLOSSES)) != 0u && m->request == 0u &&
             start_select(m, r, LOOK, CART_READER_SELECT_LOOK, m->x, m->y) == CART_OK) {
             return CART_READER_MARKS_DONE;
         }
@@ -473,6 +574,8 @@ static bool pressed(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r, 
     if (!click) return false;
     if (e->node_id == m->write) open_note(m, ui, screen);
     else if (e->node_id == m->remove && m->request == 0u) (void)start_pair(m, r, UNMARK, CART_READER_OP_UNMARK, m->mark);
+    else if (e->node_id == m->look_up && m->request == 0u) start_lookup(m, r);
+    else if (e->node_id == m->know) start_know(m, r);
     else if (e->node_id == m->save) save_note(m, ui, r);
     else if (e->node_id == m->cancel) put_away(m, ui);
     else return false;

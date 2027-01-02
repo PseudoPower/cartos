@@ -1,0 +1,41 @@
+app inkbook_reader
+wait 2000
+swipe left
+wait 500
+mark
+# Short meanings above the words.
+tap 270 500
+wait 300
+see 生词注释
+tap 3千
+wait 500
+tap 270 30
+wait 500
+miss 生词注释
+changed
+mark
+# A word with one has a card, and is known from then on.
+tap 270 170
+wait 500
+see num. 三
+tap 关闭
+wait 500
+miss num. 三
+same
+tap 270 170
+wait 500
+tap 认识了
+wait 500
+miss 认识了
+changed
+# Any other can be looked up, and made unknown again.
+finger 270 170
+wait 700
+lift 270 170
+wait 500
+tap 查词
+wait 500
+see num. 三
+tap 还不认识
+wait 500
+same

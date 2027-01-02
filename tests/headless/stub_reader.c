@@ -348,6 +348,7 @@ static cart_err_t reader_call(void *ctx, cart_host_t *host, cart_mem_account_t a
     case CART_READER_OP_SET_STYLE:
         if (!cart_reader_style_decode(req, req_len, &h, &style)) return CART_ERR_INVALID;
         break;
+    case CART_READER_OP_GET_STYLE:
     case CART_READER_OP_GET_PROGRESS:
         h = cart_rd_u32(&r);
         if (!cart_rd_done(&r)) return CART_ERR_INVALID;
@@ -367,6 +368,8 @@ static cart_err_t reader_call(void *ctx, cart_host_t *host, cart_mem_account_t a
     assert(pthread_mutex_lock(&s->mu) == 0);
     if (op == CART_READER_OP_SET_STYLE) {
         d->style = style;
+    } else if (op == CART_READER_OP_GET_STYLE) {
+        cart_reader_style_encode(&w, h, &d->style);
     } else if (op == CART_READER_OP_GET_PROGRESS) {
         cart_reader_loc_encode(&w, d->last.at);
         cart_wr_u32(&w, page_of(d->last.at) * CART_READER_PARTS / (BOOK_PAGES - 1u));

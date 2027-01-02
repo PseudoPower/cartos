@@ -153,6 +153,51 @@ typedef struct {
     uint32_t    chapter;
 } rdr_text_t;
 
+/* ---- rdr_dict.c: the dictionary, one for all documents. Worker only ---- */
+#define RDR_WORD_MAX  CART_READER_WORD_MAX
+#define RDR_DICT_NAME 96u
+typedef struct {
+    const cart_sys_hal_t *sys;
+    cart_file_api_t       files;
+    cart_store_api_t      store;
+    cart_dir_api_t        dirs;
+    atomic_bool           held; /* any thread: something is in memory */
+    char                  name[RDR_DICT_NAME]; /* in cartos/dict, "" = there is none */
+    uint64_t              file_size;
+    cart_err_t            err;
+    uint32_t              commons, forms, blocks;
+    uint32_t              at[5], size[5], crc[5]; /* of the sections */
+    uint8_t              *part[3]; /* COMMON, FORMS and INDEX, NULL = not loaded */
+    /* rdr_words.c: those that are known */
+    uint8_t              *file;  /* all of it, NULL = there is none */
+    uint32_t              file_len, records;
+    bool                  damaged;
+    cart_err_t            words_err; /* the file must stay as it is */
+    uint32_t             *known; /* hashes in order */
+    uint32_t              knowns, known_cap;
+    uint32_t              rev;   /* changes with every word */
+} rdr_dict_t;
+
+/* Finds a file that suits, unless one is loaded. */
+void       rdr_dict_look(rdr_dict_t *k);
+bool       rdr_dict_there(const rdr_dict_t *k);
+/* What is not loaded yet. Fails at once after it has failed, until the next look. */
+cart_err_t rdr_dict_load(rdr_dict_t *k);
+void       rdr_dict_free(rdr_dict_t *k);
+/* As words are looked up. Returns the length, 0 = not a word. */
+uint32_t   rdr_dict_normal(const char *s, uint32_t n, char out[RDR_WORD_MAX]);
+/* True if the word wants one. */
+bool       rdr_dict_gloss(const rdr_dict_t *k, const char *s, uint32_t n, uint32_t vocabulary, cart_rd_t *out);
+/* text needs room for 2 * CART_READER_MEANING_MAX + 383 bytes. */
+cart_err_t rdr_dict_lookup(rdr_dict_t *k, const char *s, uint32_t n, cart_reader_word_t *head, cart_wr_t *text);
+#define RDR_LOOKUP_TEXT (2u * CART_READER_MEANING_MAX + 383u)
+cart_err_t rdr_dict_know(rdr_dict_t *k, const rdr_writer_t *by, const char *s, uint32_t n, bool on);
+
+void       rdr_words_load(rdr_dict_t *k);
+void       rdr_words_free(rdr_dict_t *k);
+bool       rdr_words_has(const rdr_dict_t *k, const char *w, uint32_t n);
+cart_err_t rdr_words_set(rdr_dict_t *k, const rdr_writer_t *by, const char *w, uint32_t n, bool on);
+
 /* ---- Pages ---- */
 typedef struct {
     uint16_t            width;
@@ -175,6 +220,7 @@ typedef struct {
     uint32_t            from;    /* offsets of the chapter that lead to this page */
     uint32_t            last;
     uint32_t            rev;     /* of the marks on it */
+    uint32_t            words;   /* and of the known words */
     uint32_t            sel_from, sel_to; /* selected on it, 0 and 0 = nothing */
     uint8_t             rows[];
 } rdr_page_t;
@@ -229,6 +275,8 @@ typedef struct {
     rd_session_t       session;
     bool               in_session;
     rdr_marks_t        marks;  /* worker */
+    rdr_dict_t        *dict;   /* worker */
+    bool               english;
     struct {
         uint32_t chapter, from, to; /* from == to: nothing */
         uint32_t fixed_from, fixed_to; /* what EXTEND starts from */
@@ -277,11 +325,20 @@ typedef struct {
 rdr_hit_t  rdr_hit(rdr_doc_t *d, int16_t x, int16_t y);
 void       rdr_extent(rdr_doc_t *d, uint32_t from, uint32_t to, uint16_t *top, uint16_t *bottom);
 
+/* ---- Glosses, in rdr_paint.c ---- */
+int32_t    rdr_gloss_px(uint16_t font_px);
+/* From *from to *to, letters and what joins them; hyphen: that too. */
+void       rdr_word_at(const char *text, uint32_t size, uint32_t at, bool hyphen, uint32_t *from, uint32_t *to);
+/* This view of this book has them. Loads the dictionary. */
+bool       rdr_doc_glosses(rdr_doc_t *d, const rdr_view_t *v);
+
 cart_err_t rdr_doc_open(rdr_doc_t *d);
 cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, cart_reader_select_t how,
                           int16_t x, int16_t y, cart_reader_selection_t *out);
 cart_err_t rdr_doc_mark(rdr_doc_t *d, const rdr_writer_t *by, const cart_reader_mark_req_t *q, uint32_t *out_mark);
 cart_err_t rdr_doc_bookmark(rdr_doc_t *d, const rdr_writer_t *by, const rdr_view_t *v, cart_reader_loc_t at, bool on);
+cart_err_t rdr_doc_lookup(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, uint32_t length,
+                          cart_reader_word_t *head, cart_wr_t *text);
 uint32_t   rdr_doc_uid(const rdr_doc_t *d, uint32_t chapter);
 /* The page looks as it would if it were drawn now. */
 bool       rdr_doc_fresh(const rdr_doc_t *d, const rdr_page_t *page);

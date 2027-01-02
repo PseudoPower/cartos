@@ -3,7 +3,7 @@
 #include <string.h>
 
 /* What lies over the text of a page: marks, the selection, the sign of a
- * bookmark. All of it in plain black, which paper shows at its best. The same
+ * bookmark, and between the lines the meaning of words. All of it in plain black, which paper shows at its best. The same
  * walk over the lines finds the character under a finger. */
 
 /* ---- Lines of the page that is current in the session ---- */
@@ -83,6 +83,7 @@ typedef struct {
     const rd_item_t *line;
     uint32_t         chapter;
     uint32_t         from, to; /* of one mark; from == to: whatever is in reverse */
+    int32_t          lift;     /* what is in reverse starts this far below the top of the line */
     bool             open;     /* a stretch has begun */
     int32_t          x0, x1;
 } walk_t;
@@ -108,7 +109,7 @@ static bool is_reversed(const walk_t *w, uint32_t at)
 static void end_stretch(walk_t *w)
 {
     if (w->open && w->from == w->to) {
-        rect(w->c, w->x0, w->line->y, w->x1, w->line->y + w->line->h, true);
+        rect(w->c, w->x0, w->line->y + w->lift, w->x1, w->line->y + w->line->h, true);
     }
     w->open = false;
 }
@@ -189,6 +190,124 @@ static void paint_bookmark(const canvas_t *c, const rdr_view_t *v)
     }
 }
 
+/* ---- Glosses ---- */
+
+int32_t rdr_gloss_px(uint16_t font_px)
+{
+    const int32_t px = font_px * 3 / 5;
+    return px < 16 ? 16 : px;
+}
+
+/* Letters leave this much of a line empty above them, which the gloss may use. */
+static int32_t lift_of(const rdr_doc_t *d, const rdr_view_t *v)
+{
+    const rd_text_style_t body = {.size_px = v->style.font_px};
+    const int32_t room = d->font.resolve(d->font.ctx, &body)->ascent - v->style.font_px * 9 / 10;
+    return room > 0 ? room : 0;
+}
+
+/* The next character, which is valid UTF-8. */
+static uint32_t next_char(cart_rd_t *r)
+{
+    const uint32_t c = cart_rd_u8(r);
+    if (c < 0x80u) return c;
+    uint32_t more = c < 0xE0u ? 1u : c < 0xF0u ? 2u : 3u, cp = c & (0x3Fu >> more);
+    while (more-- != 0u) cp = cp << 6 | (cart_rd_u8(r) & 0x3Fu);
+    return cp;
+}
+
+static void ink(const canvas_t *c, int32_t x, int32_t y, uint32_t a)
+{
+    if (x < 0 || y < 0 || x >= c->width || y >= c->height || a == 0u) return;
+    uint8_t *row = c->page->rows + (size_t)y * c->page->desc.stride;
+    if (c->page->desc.fmt == CART_PIX_I1) {
+        if (a >= 128u) dot(c, x, y, false);
+    } else if (c->page->desc.fmt == CART_PIX_I4) {
+        const uint32_t shift = (x & 1) == 0 ? 4u : 0u, was = row[x >> 1] >> shift & 15u;
+        row[x >> 1] = (uint8_t)((row[x >> 1] & 0xF0u >> shift) | was * (255u - a) / 255u << shift);
+    } else {
+        row[x] = (uint8_t)(row[x] * (255u - a) / 255u);
+    }
+}
+
+static int32_t draw_char(const canvas_t *c, const rd_face_t *f, uint32_t cp, int32_t x, int32_t base)
+{
+    rd_glyph_t g;
+    if (!f->get_glyph(f->ctx, cp, &g)) return f->measure_advance(f->ctx, cp);
+    for (int32_t i = 0; i < g.height; ++i) {
+        const uint8_t *row = g.bitmap + (size_t)i * g.stride;
+        for (int32_t k = 0; k < g.width; ++k) {
+            const uint32_t a = g.is_a8 != 0u ? row[k] : (row[k >> 3] & 0x80u >> (k & 7)) != 0u ? 255u : 0u;
+            ink(c, x + g.bearing_x + k, base - g.bearing_y + i, a);
+        }
+    }
+    return g.advance;
+}
+
+typedef struct {
+    rdr_doc_t       *d;
+    const canvas_t  *c;
+    const rd_item_t *line;
+    const rdr_view_t *view;
+    int32_t          lift;
+    int32_t          free_from; /* right of the gloss before */
+    uint32_t         from, to;  /* the word under way */
+    int32_t          x0, x1;
+    bool             any;
+} gloss_t;
+
+static void end_word(gloss_t *g)
+{
+    const char *words = g->d->session.cur.view.text;
+    const uint32_t from = g->from, to = g->to;
+    cart_rd_t text;
+    g->from = g->to = 0u;
+    /* Not in two parts */
+    if (from == to || from < g->line->text_offset || to > g->line->text_offset + g->line->text_len) return;
+    if (!rdr_dict_gloss(g->d->dict, words + from, to - from, g->view->style.vocabulary, &text)) return;
+    const int32_t px = rdr_gloss_px(g->view->style.font_px);
+    const rd_text_style_t style = {.size_px = (uint16_t)px};
+    const rd_face_t *f = g->d->font.resolve(g->d->font.ctx, &style);
+    int32_t wide = 0;
+    for (cart_rd_t r = text; r.pos < r.len;) wide += f->measure_advance(f->ctx, next_char(&r));
+    const int32_t left = g->view->style.margin_x, right = g->c->width - left, bottom = g->line->y + g->lift;
+    int32_t x = (g->x0 + g->x1 - wide) / 2;
+    if (x + wide > right) x = right - wide;
+    if (x < left) x = left;
+    if (x < g->free_from || x + wide > right || bottom < px) return;
+    for (cart_rd_t r = text; r.pos < r.len;) x += draw_char(g->c, f, next_char(&r), x, bottom - px / 8);
+    g->free_from = x + px / 3;
+    g->any = true;
+}
+
+static void on_word(uint32_t at, uint32_t len, int16_t x, int16_t y, int16_t advance, void *ctx)
+{
+    gloss_t *g = (gloss_t *)ctx;
+    const char *text = g->d->session.cur.view.text;
+    (void)y;
+    if (len == 0u) return;
+    if (at >= g->to) {
+        end_word(g);
+        if (((uint8_t)text[at] | 0x20u) < 'a' || ((uint8_t)text[at] | 0x20u) > 'z') return;
+        rdr_word_at(text, g->d->session.cur.view.text_size, at, false, &g->from, &g->to);
+        g->x0 = x;
+    }
+    g->x1 = x + advance;
+}
+
+static bool paint_glosses(rdr_doc_t *d, const canvas_t *c, const rdr_view_t *v, const rd_item_t *items, uint32_t n)
+{
+    gloss_t g = {.d = d, .c = c, .view = v, .lift = lift_of(d, v)};
+    for (uint32_t i = 0u; i < n; ++i) {
+        if (items[i].kind != (uint8_t)RD_ITEM_TEXT_LINE || items[i].text_len == 0u) continue;
+        g.line = &items[i];
+        g.free_from = 0;
+        walk(d, g.line, on_word, &g);
+        end_word(&g);
+    }
+    return g.any;
+}
+
 void rdr_paint(rdr_doc_t *d, rdr_page_t *page)
 {
     const rdr_marks_t *m = &d->marks;
@@ -197,13 +316,19 @@ void rdr_paint(rdr_doc_t *d, rdr_page_t *page)
     const canvas_t c = {.page = page, .width = page->desc.width, .height = page->desc.height};
     page->rev = m->rev;
     page->sel_from = page->sel_to = 0u;
-    page->meta.flags &= ~(uint32_t)(CART_READER_PAGE_BOOKMARK | CART_READER_PAGE_MARKS);
+    page->words = d->dict->rev;
+    page->meta.flags &= (uint32_t)(CART_READER_PAGE_FIRST | CART_READER_PAGE_LAST);
+    if (d->english && rdr_dict_there(d->dict)) page->meta.flags |= CART_READER_PAGE_ENGLISH;
     if (!layout_of(d)) return;
     if (d->sel.chapter == ch && d->sel.from <= page->last && d->sel.to > page->from) {
         page->sel_from = d->sel.from;
         page->sel_to = d->sel.to;
     }
     walk_t w = {.d = d, .c = &c, .chapter = ch};
+    if (rdr_doc_glosses(d, &page->view)) {
+        w.lift = lift_of(d, &page->view);
+        if (paint_glosses(d, &c, &page->view, items, n)) page->meta.flags |= CART_READER_PAGE_GLOSSES;
+    }
     for (uint32_t i = 0u; i < n; ++i) {
         w.line = &items[i];
         if (!any_reverse(&w)) continue;

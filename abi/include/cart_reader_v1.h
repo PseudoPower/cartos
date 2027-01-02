@@ -29,7 +29,7 @@
  *   SELECT        doc:u32 how:u16 reserved:u16 x:i16 y:i16              12 B
  *                 in the page last rendered, see cart_reader_select_t
  *                 -> no handle, selection: location length:u32 mark:u32
- *                    style:u16 top:u16 bottom:u16 reserved:u16           24 B
+ *                    style:u16 top:u16 bottom:u16 flags:u16              24 B
  *   MARK          doc:u32 mark:u32 style:u16 note_len:u16 note
  *                 mark 0 makes one of the selection, which ends with that.
  *                 CART_READER_KEEP leaves the style or the note as it is
@@ -43,9 +43,17 @@
  *                           text[96] note[96]                           212 B
  *   GET_NOTE      doc:u32 mark:u32 -> CART_TYPE_BLOB with the whole note, which
  *                 may be longer than MARK takes; no handle if there is none
+ *   LOOKUP        doc:u32 location length:u32   text of the book, 16 B
+ *                 -> CART_TYPE_BLOB with the word, how it sounds, what it means and
+ *                    a definition in its own language, one behind the other;
+ *                    flags:u16 and the length of each:u16, reserved:u16   12 B
+ *                 no handle if nothing was found. NOT_FOUND without a dictionary
+ *   KNOW          doc:u32 on:u16 word_len:u16 word   -> nothing
  * Synchronous:
  *   SET_STYLE     doc:u32 font_px:u16 line_percent:u16 margin_x:u16 margin_y:u16
- *                 justify:u8 reserved:u8[3]     used by later RENDER     16 B
+ *                 justify:u8 reserved:u8 vocabulary:u16  used by later RENDER  16 B
+ *                 also by documents opened later; kept over a restart
+ *   GET_STYLE     doc:u32 -> as SET_STYLE has it
  *   GET_PROGRESS  doc:u32 -> location of the last rendered page, parts:u32
  *   RESOLVE       doc:u32 parts:u32 -> location
  *   GET_STATE     doc:u32 chapter:u32 -> chapters:u32 ready:u32 failed:u32 parts:u32
@@ -67,7 +75,11 @@
  * them in a file for each book and finds them again when the text has changed a
  * little. Numbers of marks hold while the document is open. DENIED where nothing
  * can be kept, VERSION when a later version has written the file. An operation
- * that fails has changed nothing. */
+ * that fails has changed nothing.
+ *
+ * With a vocabulary other than 0, less common words of an English book have a
+ * short meaning above them, unless KNOW has said that they are known. Words come
+ * from a dictionary on the card. */
 #include "cart_abi_wire.h"
 
 #define CART_READER_SERVICE "reader"
@@ -78,6 +90,7 @@ enum {
     CART_READER_OP_PREFETCH = 4, CART_READER_OP_GET_TOC = 5,
     CART_READER_OP_SELECT = 6, CART_READER_OP_MARK = 7, CART_READER_OP_UNMARK = 8,
     CART_READER_OP_BOOKMARK = 9, CART_READER_OP_GET_MARKS = 10, CART_READER_OP_GET_NOTE = 11,
+    CART_READER_OP_LOOKUP = 12, CART_READER_OP_KNOW = 13, CART_READER_OP_GET_STYLE = 14,
     CART_READER_OP_SET_STYLE = 16, CART_READER_OP_GET_PROGRESS = 17, CART_READER_OP_RESOLVE = 18,
     CART_READER_OP_GET_STATE = 19, CART_READER_OP_GET_PLACE = 20
 };
@@ -100,6 +113,10 @@ enum {
 #define CART_READER_EXCERPT_MAX   96u   /* including NUL */
 #define CART_READER_NOTE_MAX      1024u /* bytes of UTF-8 in MARK */
 #define CART_READER_KEEP          0xFFFFu
+#define CART_READER_LOOKUP_SIZE   16u
+#define CART_READER_WORD_SIZE     12u
+#define CART_READER_WORD_MAX      255u  /* bytes */
+#define CART_READER_MEANING_MAX   1000u /* bytes, of the definition too */
 
 typedef struct {
     uint32_t chapter;
@@ -221,7 +238,9 @@ enum {
     CART_READER_PAGE_FIRST = 1u << 0, CART_READER_PAGE_LAST = 1u << 1,
     CART_READER_PAGE_BOOKMARK = 1u << 2, /* has one */
     CART_READER_PAGE_MARKS = 1u << 3,    /* LOOK may find a mark */
-    CART_READER_PAGE_FLAGS = 15u
+    CART_READER_PAGE_ENGLISH = 1u << 4,  /* and there is a dictionary: vocabulary has an effect */
+    CART_READER_PAGE_GLOSSES = 1u << 5,  /* LOOK may find a word with one */
+    CART_READER_PAGE_FLAGS = 63u
 };
 
 /* prev equals start on the first page of the book, next on the last one. */
@@ -375,6 +394,7 @@ typedef struct {
     uint16_t margin_x;
     uint16_t margin_y;
     bool     justify;
+    uint16_t vocabulary;   /* this many of the most common words need no gloss; 0 = no glosses */
 } cart_reader_style_t;
 
 static inline bool cart_reader_style_ok(const cart_reader_style_t *s)
@@ -390,7 +410,8 @@ static inline void cart_reader_style_encode(cart_wr_t *w, cart_handle_t doc, con
     cart_wr_u16(w, s->margin_x);
     cart_wr_u16(w, s->margin_y);
     cart_wr_u8(w, s->justify ? 1u : 0u);
-    cart_wr_zero(w, 3u);
+    cart_wr_u8(w, 0u);
+    cart_wr_u16(w, s->vocabulary);
 }
 
 static inline bool cart_reader_style_decode(const uint8_t *buf, size_t len, cart_handle_t *out_doc,
@@ -403,7 +424,8 @@ static inline bool cart_reader_style_decode(const uint8_t *buf, size_t len, cart
     out->margin_x = cart_rd_u16(&r);
     out->margin_y = cart_rd_u16(&r);
     const uint8_t justify = cart_rd_u8(&r);
-    cart_rd_zero(&r, 3u);
+    cart_rd_zero(&r, 1u);
+    out->vocabulary = cart_rd_u16(&r);
     out->justify = justify == 1u;
     return cart_rd_done(&r) && justify <= 1u && cart_reader_style_ok(out);
 }
@@ -411,7 +433,7 @@ static inline bool cart_reader_style_decode(const uint8_t *buf, size_t len, cart
 /* ---- Selection and marks ---- */
 
 typedef enum {
-    CART_READER_SELECT_LOOK = 0,   /* changes nothing; the mark is the one at the point */
+    CART_READER_SELECT_LOOK = 0,   /* changes nothing; the mark at the point, or a word that has a gloss */
     CART_READER_SELECT_CLEAR = 1,
     CART_READER_SELECT_WORD = 2,   /* the word or the character at the point */
     CART_READER_SELECT_EXTEND = 3, /* from there, or from the other end, to the point */
@@ -442,6 +464,8 @@ static inline bool cart_reader_select_decode(const uint8_t *buf, size_t len, car
     return cart_rd_done(&r) && h <= CART_READER_SELECT_GRAB;
 }
 
+enum { CART_READER_SELECTION_WORD = 1u << 0 /* worth a LOOKUP */ };
+
 /* length 0: nothing is selected. top and bottom are where it is on the page. */
 typedef struct {
     cart_reader_loc_t at;
@@ -450,6 +474,7 @@ typedef struct {
     uint16_t          style; /* of the mark, cart_reader_line_t */
     uint16_t          top;
     uint16_t          bottom;
+    uint16_t          flags;
 } cart_reader_selection_t;
 
 static inline void cart_reader_selection_encode(cart_wr_t *w, const cart_reader_selection_t *s)
@@ -460,7 +485,7 @@ static inline void cart_reader_selection_encode(cart_wr_t *w, const cart_reader_
     cart_wr_u16(w, s->style);
     cart_wr_u16(w, s->top);
     cart_wr_u16(w, s->bottom);
-    cart_wr_u16(w, 0u);
+    cart_wr_u16(w, s->flags);
 }
 
 static inline bool cart_reader_selection_decode(const uint8_t *buf, size_t len, cart_reader_selection_t *out)
@@ -472,8 +497,8 @@ static inline bool cart_reader_selection_decode(const uint8_t *buf, size_t len, 
     out->style = cart_rd_u16(&r);
     out->top = cart_rd_u16(&r);
     out->bottom = cart_rd_u16(&r);
-    cart_rd_zero(&r, 2u);
-    return cart_rd_done(&r) && out->style <= 3u;
+    out->flags = cart_rd_u16(&r);
+    return cart_rd_done(&r) && out->style <= 3u && out->flags <= CART_READER_SELECTION_WORD;
 }
 
 typedef enum {
@@ -584,6 +609,85 @@ static inline bool cart_reader_mark_decode(cart_rd_t *r, cart_reader_mark_t *out
     cart_rd_str(r, out->note, sizeof(out->note));
     return !r->bad && out->mark != 0u && out->style <= CART_READER_REVERSE &&
            (out->flags & ~(uint32_t)CART_READER_MARK_FLAGS) == 0u;
+}
+
+/* ---- Words ---- */
+
+static inline void cart_reader_lookup_encode(cart_wr_t *w, cart_handle_t doc, cart_reader_loc_t at, uint32_t length)
+{
+    cart_wr_u32(w, doc);
+    cart_reader_loc_encode(w, at);
+    cart_wr_u32(w, length);
+}
+
+static inline bool cart_reader_lookup_decode(const uint8_t *buf, size_t len, cart_handle_t *doc, cart_reader_loc_t *at,
+                                             uint32_t *length)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    *doc = cart_rd_u32(&r);
+    *at = cart_reader_loc_decode(&r);
+    *length = cart_rd_u32(&r);
+    return cart_rd_done(&r) && *length != 0u;
+}
+
+enum {
+    CART_READER_WORD_FOUND = 1u << 0,
+    CART_READER_WORD_COMMON = 1u << 1, /* may have a gloss, and KNOW takes it */
+    CART_READER_WORD_KNOWN = 1u << 2
+};
+
+/* What the blob holds, in this order. */
+typedef struct {
+    uint16_t flags;
+    uint16_t word_len, phonetic_len, meaning_len, definition_len;
+} cart_reader_word_t;
+
+static inline void cart_reader_word_encode(cart_wr_t *w, const cart_reader_word_t *h)
+{
+    cart_wr_u16(w, h->flags);
+    cart_wr_u16(w, h->word_len);
+    cart_wr_u16(w, h->phonetic_len);
+    cart_wr_u16(w, h->meaning_len);
+    cart_wr_u16(w, h->definition_len);
+    cart_wr_u16(w, 0u);
+}
+
+static inline bool cart_reader_word_decode(const uint8_t *buf, size_t len, cart_reader_word_t *out)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    out->flags = cart_rd_u16(&r);
+    out->word_len = cart_rd_u16(&r);
+    out->phonetic_len = cart_rd_u16(&r);
+    out->meaning_len = cart_rd_u16(&r);
+    out->definition_len = cart_rd_u16(&r);
+    cart_rd_zero(&r, 2u);
+    return cart_rd_done(&r) && out->flags <= 7u && out->word_len <= CART_READER_WORD_MAX &&
+           out->meaning_len <= CART_READER_MEANING_MAX && out->definition_len <= CART_READER_MEANING_MAX;
+}
+
+static inline void cart_reader_know_encode(cart_wr_t *w, cart_handle_t doc, bool on, const char *word, size_t word_len)
+{
+    if (word_len == 0u || word_len > CART_READER_WORD_MAX || !cart_utf8_valid((const uint8_t *)word, word_len)) {
+        w->bad = true;
+        return;
+    }
+    cart_wr_u32(w, doc);
+    cart_wr_u16(w, on ? 1u : 0u);
+    cart_wr_u16(w, (uint16_t)word_len);
+    cart_wr_bytes(w, word, word_len);
+}
+
+static inline bool cart_reader_know_decode(const uint8_t *buf, size_t len, cart_handle_t *doc, bool *on,
+                                           const uint8_t **word, uint16_t *word_len)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    *doc = cart_rd_u32(&r);
+    const uint16_t know = cart_rd_u16(&r);
+    *on = know == 1u;
+    *word_len = cart_rd_u16(&r);
+    *word = cart_rd_take(&r, *word_len);
+    return cart_rd_done(&r) && know <= 1u && *word_len != 0u && *word_len <= CART_READER_WORD_MAX &&
+           cart_utf8_valid(*word, *word_len);
 }
 
 #endif /* CARTOS_READER_V1_H */

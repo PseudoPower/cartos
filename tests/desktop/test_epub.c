@@ -256,25 +256,6 @@ static progress_t *progress(void)
     assert(p.count == 1u && p.n > 92u);
     return &p;
 }
-static uint32_t le(const uint8_t *p, uint32_t n)
-{
-    uint32_t v = 0u;
-    while (n-- != 0u) v = v << 8 | p[n];
-    return v;
-}
-static void set32(uint8_t *p, uint32_t v)
-{
-    for (uint32_t i = 0u; i < 4u; ++i) p[i] = (uint8_t)(v >> 8u * i);
-}
-static uint32_t crc32_of(const uint8_t *p, size_t n)
-{
-    uint32_t c = UINT32_MAX;
-    for (; n != 0u; --n) {
-        c ^= *p++;
-        for (uint32_t i = 0u; i < 8u; ++i) c = c >> 1 ^ (c & 1u ? 0xEDB88320u : 0u);
-    }
-    return ~c;
-}
 static void rewrite(progress_t *p, bool right)
 {
     set32(p->data + 0x10, (uint32_t)p->n - 32u);

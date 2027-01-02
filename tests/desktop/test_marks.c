@@ -2,22 +2,9 @@
  * InkBook has it, found again in a changed text, and never lost on the way. */
 #include "book_card.h"
 
-enum { SEL = 3u, MK = 4u, LIST = 5u };
+enum { MK = 4u, LIST = 5u };
 
 /* ---- What an application asks for ---- */
-
-static cart_reader_selection_t pick(cart_handle_t doc, cart_reader_select_t how, int x, int y)
-{
-    uint8_t req[CART_READER_SELECT_SIZE];
-    cart_wr_t w = cart_wr_init(req, sizeof(req));
-    cart_reader_select_encode(&w, doc, how, (int16_t)x, (int16_t)y);
-    assert(drv_start(SEL, CART_READER_OP_SELECT, req, w.len) == CART_OK);
-    wait_for(SEL);
-    cart_reader_selection_t s;
-    const drv_result_t *r = drv_result(SEL);
-    assert(r->err == CART_OK && cart_reader_selection_decode(r->payload, r->len, &s));
-    return s;
-}
 
 static cart_err_t mark(cart_handle_t doc, uint32_t *id, uint16_t style, const char *note)
 {
@@ -93,26 +80,6 @@ typedef struct {
     uint32_t bad, tmp;
 } file_t;
 
-static uint32_t le(const uint8_t *p, uint32_t n)
-{
-    uint32_t v = 0u;
-    while (n-- != 0u) v = v << 8 | p[n];
-    return v;
-}
-static void set32(uint8_t *p, uint32_t v)
-{
-    for (uint32_t i = 0u; i < 4u; ++i) p[i] = (uint8_t)(v >> 8u * i);
-}
-static uint32_t crc32_of(const uint8_t *p, size_t n)
-{
-    uint32_t c = UINT32_MAX;
-    for (; n != 0u; --n) {
-        c ^= *p++;
-        for (uint32_t i = 0u; i < 8u; ++i) c = c >> 1 ^ (c & 1u ? 0xEDB88320u : 0u);
-    }
-    return ~c;
-}
-
 static void file_it(const char *path, bool dir, void *ctx)
 {
     file_t *f = (file_t *)ctx;
@@ -185,26 +152,6 @@ static bool is(uint8_t *rec, uint32_t tag, const char *text)
 
 /* Of the anchor that begins a record: uid, chapter, offset, size, sum. */
 static uint8_t *anchor(uint8_t *rec, uint32_t tag) { return get(rec, 2u, NULL) + 8u * (tag - 1u) + 4u; }
-
-/* ---- Finding words ---- */
-
-static struct { int x, y; } spot;
-
-/* A point on a word of this many bytes at this place. */
-static cart_reader_selection_t word(cart_handle_t doc, uint32_t offset, uint32_t length)
-{
-    for (int y = 4; y < (int)H; y += 8) {
-        for (int x = 4; x < (int)W; x += 6) {
-            const cart_reader_selection_t s = pick(doc, CART_READER_SELECT_WORD, x, y);
-            if (s.at.offset != offset || s.length != length || y < s.top || y >= s.bottom) continue;
-            spot.x = x;
-            spot.y = y;
-            return s;
-        }
-    }
-    assert(false);
-    return (cart_reader_selection_t){0};
-}
 
 /* "First & best\nOne\xC2\xA0two three, four。\nRight side\n..." */
 #define AT_BEST  8u

@@ -31,7 +31,7 @@ typedef struct {
     cart_reader_marks_t marks;
     char               path[CART_PICKER_PATH_CAP];
     char               line[160];
-    uint8_t            batch[2048];
+    uint8_t            batch[2560];
 } state_t;
 
 static const char *explain(const state_t *s)
@@ -145,9 +145,7 @@ static cart_err_t open_view(state_t *s)
     const cart_err_t err = cart_reader_ui_open(&s->view, &s->ui, s->canvas, s->reader, &source, NULL);
     s->waiting = err == CART_ERR_BUSY;
     if (s->waiting) return CART_OK;
-    if (err != CART_OK) return show_failure(s);
-    cart_reader_menu_restyle(&s->menu, &s->view);
-    return CART_OK;
+    return err == CART_OK ? CART_OK : show_failure(s);
 }
 
 static void set_full(state_t *s, cart_ui_full_t full)

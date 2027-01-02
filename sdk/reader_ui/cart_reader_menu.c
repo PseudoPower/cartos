@@ -2,18 +2,37 @@
 
 #include "cart_text.h"
 
-enum { SIZE = 0, LINE = 1, MARGIN = 2 };
 #define NOT_LOADED UINT32_MAX
 
 static const uint16_t sizes[] = {26u, 32u, 38u, 46u};
 static const uint16_t lines[] = {140u, 160u, 190u};
 static const uint16_t margins[] = {18u, 36u, 64u};      /* left and right */
 static const uint16_t margins_y[] = {24u, 40u, 64u};
+static const uint16_t words[] = {0u, 3000u, 5000u, 8000u, 12000u}; /* this many are known */
+#define COUNT(list) ((uint32_t)(sizeof(list) / sizeof((list)[0])))
 
-/* The second of each is what the reader service starts out with. */
-static uint32_t picked(const cart_reader_menu_t *m, uint32_t what)
+/* The last that is not more, in an ascending list. */
+static uint32_t picked(const uint16_t *list, uint32_t count, uint16_t value)
 {
-    return m->pick[what] != 0u ? (uint32_t)m->pick[what] - 1u : 1u;
+    uint32_t i = count - 1u;
+    while (i != 0u && list[i] > value) --i;
+    return i;
+}
+
+static void ask_style(cart_reader_menu_t *m, const cart_reader_ui_t *r)
+{
+    uint8_t req[4], resp[CART_READER_STYLE_SIZE];
+    size_t len = sizeof(resp);
+    cart_handle_t doc;
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_wr_u32(&w, r->doc);
+    if (cart_svc_call(r->svc_id, CART_READER_OP_GET_STYLE, req, w.len, resp, &len) == CART_OK &&
+        cart_reader_style_decode(resp, len, &doc, &m->style)) {
+        return;
+    }
+    m->style = (cart_reader_style_t){
+        .font_px = sizes[1], .line_percent = lines[1], .margin_x = margins[1], .margin_y = margins_y[1], .justify = true
+    };
 }
 
 static uint32_t pills(cart_ui_t *ui, uint32_t parent, const char *text, const char *options, uint32_t value)
@@ -53,7 +72,7 @@ static void progress(const cart_reader_ui_t *r, cart_text_t *t)
 static uint32_t open_sheet(cart_reader_menu_t *m, cart_ui_t *ui, uint32_t screen, const char *title)
 {
     if (m->sheet != 0u) cart_ui_remove(ui, m->sheet);
-    m->list = m->actions = m->contents = m->size = m->line = m->margin = m->justify = m->full = 0u;
+    m->list = m->actions = m->contents = m->size = m->line = m->margin = m->words = m->justify = m->full = 0u;
     m->sheet = cart_ui_add(ui, CART_UI_BOTTOM_SHEET, screen);
     cart_ui_text(ui, m->sheet, CART_UI_PROP_TEXT, title);
     return m->sheet;
@@ -64,7 +83,7 @@ static cart_err_t finish_sheet(cart_reader_menu_t *m, cart_ui_t *ui, uint32_t be
     m->err = cart_ui_commit(ui, CART_REFRESH_AUTO);
     if (m->err != CART_OK) { /* the old sheet, if any, is still there */
         m->sheet = before;
-        m->list = m->actions = m->contents = m->size = m->line = m->margin = m->justify = m->full = 0u;
+        m->list = m->actions = m->contents = m->size = m->line = m->margin = m->words = m->justify = m->full = 0u;
     }
     return m->err;
 }
@@ -76,12 +95,17 @@ cart_err_t cart_reader_menu_show(cart_reader_menu_t *m, cart_ui_t *ui, const car
     char title[24];
     cart_text_t t = cart_text(title, sizeof(title));
     progress(r, &t);
+    ask_style(m, r);
     const uint32_t before = m->sheet;
     const uint32_t sheet = open_sheet(m, ui, screen, title);
-    m->size = pills(ui, sheet, "字号", "小\n中\n大\n特大", picked(m, SIZE));
-    m->line = pills(ui, sheet, "行距", "紧凑\n标准\n宽松", picked(m, LINE));
-    m->margin = pills(ui, sheet, "边距", "窄\n标准\n宽", picked(m, MARGIN));
-    m->justify = toggle(ui, sheet, "两端对齐", !m->ragged);
+    m->size = pills(ui, sheet, "字号", "小\n中\n大\n特大", picked(sizes, COUNT(sizes), m->style.font_px));
+    m->line = pills(ui, sheet, "行距", "紧凑\n标准\n宽松", picked(lines, COUNT(lines), m->style.line_percent));
+    m->margin = pills(ui, sheet, "边距", "窄\n标准\n宽", picked(margins, COUNT(margins), m->style.margin_x));
+    if ((r->at.flags & CART_READER_PAGE_ENGLISH) != 0u) {
+        m->words = pills(ui, sheet, "生词注释", "关\n3千\n5千\n8千\n1万2",
+                         picked(words, COUNT(words), m->style.vocabulary));
+    }
+    m->justify = toggle(ui, sheet, "两端对齐", m->style.justify);
     bool full;
     if (cart_ui_full_screen(ui, NULL, &full) == CART_OK) m->full = toggle(ui, sheet, "全屏", full);
     m->actions = cart_ui_add(ui, CART_UI_ROW, sheet);
@@ -116,7 +140,7 @@ void cart_reader_menu_hide(cart_reader_menu_t *m, cart_ui_t *ui)
     cart_ui_remove(ui, m->sheet);
     m->err = cart_ui_commit(ui, CART_REFRESH_AUTO);
     if (m->err != CART_OK) return;
-    m->sheet = m->list = m->actions = m->contents = m->size = m->line = m->margin = m->justify = m->full = 0u;
+    m->sheet = m->list = m->actions = m->contents = m->size = m->line = m->margin = m->words = m->justify = m->full = 0u;
 }
 
 /* One request at a time; the list only ever needs its latest range. */
@@ -178,40 +202,26 @@ static void arrived(cart_reader_menu_t *m, cart_ui_t *ui, const cart_reader_ui_t
     ask(m, r);
 }
 
-static void restyle(cart_reader_menu_t *m, cart_reader_ui_t *r)
-{
-    const cart_reader_style_t style = {
-        .font_px = sizes[picked(m, SIZE)], .line_percent = lines[picked(m, LINE)],
-        .margin_x = margins[picked(m, MARGIN)], .margin_y = margins_y[picked(m, MARGIN)],
-        .justify = !m->ragged
-    };
-    m->err = cart_reader_ui_style(r, &style);
-}
-
-void cart_reader_menu_restyle(cart_reader_menu_t *m, cart_reader_ui_t *r)
-{
-    if (m && r && (m->ragged || m->pick[SIZE] != 0u || m->pick[LINE] != 0u || m->pick[MARGIN] != 0u)) restyle(m, r);
-}
-
 static bool choose(cart_reader_menu_t *m, cart_ui_t *ui, cart_reader_ui_t *r, uint32_t screen,
                    const cart_ui_event_t *e)
 {
-    const uint32_t group[3] = {m->size, m->line, m->margin};
-    const int32_t count[3] = {(int32_t)(sizeof(sizes) / sizeof(sizes[0])),
-                              (int32_t)(sizeof(lines) / sizeof(lines[0])),
-                              (int32_t)(sizeof(margins) / sizeof(margins[0]))};
-    for (uint32_t i = 0u; i < 3u; ++i) {
-        if (e->node_id != group[i]) continue;
-        if (e->kind == CART_UI_EV_PILL_SELECTED && e->value < count[i]) {
-            m->pick[i] = (uint8_t)(e->value + 1);
-            restyle(m, r);
+    const uint32_t group[4] = {m->size, m->line, m->margin, m->words};
+    const uint32_t count[4] = {COUNT(sizes), COUNT(lines), COUNT(margins), COUNT(words)};
+    const uint16_t *const list[4] = {sizes, lines, margins, words};
+    uint16_t *const style[4] = {&m->style.font_px, &m->style.line_percent, &m->style.margin_x, &m->style.vocabulary};
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (group[i] == 0u || e->node_id != group[i]) continue;
+        if (e->kind == CART_UI_EV_PILL_SELECTED && e->value >= 0 && (uint32_t)e->value < count[i]) {
+            *style[i] = list[i][e->value];
+            if (list[i] == margins) m->style.margin_y = margins_y[e->value];
+            m->err = cart_reader_ui_style(r, &m->style);
         }
         return true;
     }
     if (e->node_id == m->justify) {
         if (e->kind == CART_UI_EV_TOGGLE_CHANGED) {
-            m->ragged = e->value == 0;
-            restyle(m, r);
+            m->style.justify = e->value != 0;
+            m->err = cart_reader_ui_style(r, &m->style);
         }
         return true;
     }

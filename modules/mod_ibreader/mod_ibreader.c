@@ -1,5 +1,7 @@
 #include "rdr_priv.h"
 
+#include "ikb/ikb_codec.h"
+
 #include <string.h>
 
 #define JOBS 16u
@@ -17,9 +19,9 @@ typedef struct {
     cart_reader_loc_t     at;
     uint8_t               hint;
     cart_reader_toc_req_t toc;   /* and GET_MARKS */
-    uint32_t              mark;  /* GET_NOTE, UNMARK; BOOKMARK: on */
+    uint32_t              mark;  /* GET_NOTE, UNMARK; BOOKMARK, KNOW: on; LOOKUP: length */
     uint16_t              style; /* MARK, with the note in blob; SELECT: how */
-    uint16_t              note_len;
+    uint16_t              note_len; /* KNOW: of the word */
     int16_t               x, y;
     struct blob          *blob;
 } job_t;
@@ -45,6 +47,7 @@ struct mod_ibreader {
     rdr_doc_t         *shelving;/* being converted; its handle is there, or about to be */
     uint16_t           svc_id;
     /* */
+    rdr_dict_t         dict;    /* worker */
     atomic_bool        urgent;  /* jobs wait, or the host does */
     atomic_bool        held;    /* no steps for now */
     bool               untold;  /* worker: news the host had no room for */
@@ -56,6 +59,13 @@ struct mod_ibreader {
         uint8_t        file[RDR_PLACE_FILE]; /* whoever set writing */
         uint64_t       due; /* 0 = at once: in another chapter, or the book is closed */
     } place;
+    /* How pages look, for all books. Under sys's lock. */
+    struct {
+        cart_reader_style_t now;
+        bool                known;   /* chosen or read, or there is none to read */
+        bool                unsaved;
+        bool                writing;
+    } style;
 };
 
 #define RETRY_US 50000u
@@ -70,6 +80,67 @@ static rdr_writer_t writer(const mod_ibreader_t *m)
     rdr_writer_t by = {.now = m->cfg.unix_s ? m->cfg.unix_s() : 0u, .random = m->cfg.random};
     memcpy(by.device, m->cfg.device_id, sizeof(by.device));
     return by;
+}
+
+/* ---- How pages look ---- */
+
+#define STYLE_PATH "cartos/user/reading.set"
+#define STYLE_WORK "cartos/user/reading.new"
+#define STYLE_FILE (4u + CART_READER_STYLE_SIZE + 4u) /* "CRS1", as SET_STYLE has it, sum */
+
+/* Any thread. */
+static void save_style(mod_ibreader_t *m)
+{
+    uint8_t file[STYLE_FILE];
+    void *f = NULL;
+    lock(m);
+    const bool go = m->style.unsaved && !m->style.writing;
+    const cart_reader_style_t now = m->style.now;
+    if (go) {
+        m->style.unsaved = false;
+        m->style.writing = true;
+    }
+    unlock(m);
+    if (!go) return;
+    cart_wr_t w = cart_wr_init(file, sizeof(file));
+    cart_wr_bytes(&w, "CRS1", 4u);
+    cart_reader_style_encode(&w, 0u, &now);
+    cart_wr_u32(&w, ikb_crc32(file, w.len));
+    const cart_store_api_t *store = &m->cfg.store;
+    if (!w.bad && store->create(store->ctx, STYLE_WORK, sizeof(STYLE_WORK) - 1u, &f) == CART_OK) {
+        const bool ok = store->write_at(store->ctx, f, 0u, file, sizeof(file)) == CART_OK;
+        (void)store->finish(store->ctx, f, ok ? STYLE_PATH : NULL, ok ? sizeof(STYLE_PATH) - 1u : 0u);
+    }
+    lock(m);
+    m->style.writing = false;
+    unlock(m);
+}
+
+/* Worker, before the document is anybody's. */
+static void first_style(mod_ibreader_t *m, rdr_doc_t *d)
+{
+    uint8_t file[STYLE_FILE];
+    void *f = NULL;
+    uint64_t size = 0u;
+    cart_handle_t none;
+    cart_reader_style_t kept;
+    bool ok = false;
+    lock(m);
+    const bool known = m->style.known;
+    unlock(m);
+    if (!known && m->cfg.store.create && m->cfg.files.open &&
+        m->cfg.files.open(m->cfg.files.ctx, STYLE_PATH, sizeof(STYLE_PATH) - 1u, &f, &size) == CART_OK) {
+        ok = size == sizeof(file) && m->cfg.files.read_at(m->cfg.files.ctx, f, 0u, file, sizeof(file)) == CART_OK;
+        m->cfg.files.close(m->cfg.files.ctx, f);
+        cart_rd_t sum = cart_rd_init(file + sizeof(file) - 4u, 4u);
+        ok = ok && memcmp(file, "CRS1", 4u) == 0 && cart_rd_u32(&sum) == ikb_crc32(file, sizeof(file) - 4u) &&
+             cart_reader_style_decode(file + 4, CART_READER_STYLE_SIZE, &none, &kept);
+    }
+    lock(m);
+    if (ok && !m->style.known) m->style.now = kept;
+    m->style.known = true;
+    d->style = m->style.now;
+    unlock(m);
 }
 
 /* Any thread. What cannot be written is given up until the next page. */
@@ -126,9 +197,9 @@ static uint32_t place_wait(mod_ibreader_t *m)
 {
     lock(m);
     const uint64_t now = m->sys.now_us(m->sys.ctx), due = m->place.due;
-    const bool unsaved = m->place.unsaved;
+    const bool unsaved = m->place.unsaved, style = m->style.unsaved;
     unlock(m);
-    return !unsaved ? CART_WORK_IDLE : due <= now ? CART_WORK_NOW : (uint32_t)(due - now);
+    return style ? CART_WORK_NOW : !unsaved ? CART_WORK_IDLE : due <= now ? CART_WORK_NOW : (uint32_t)(due - now);
 }
 
 /* Charged, then allocated. */
@@ -252,7 +323,7 @@ static void doc_dtor(void *ptr, void *ctx)
     if (left) m->place.due = 0u;
     unlock(m);
     doc_drop(d);
-    if (left) cart_notify(&m->cfg.notify);
+    if (left || atomic_load(&m->dict.held)) cart_notify(&m->cfg.notify);
 }
 
 static void blob_drop(blob_t *b)
@@ -297,10 +368,8 @@ static cart_err_t doc_new(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
     d->files = m->cfg.files;
     d->store = m->cfg.store;
     d->dirs = m->cfg.dirs;
+    d->dict = &m->dict;
     d->urgent = &m->urgent;
-    d->style = (cart_reader_style_t){
-        .font_px = 32u, .line_percent = 160u, .margin_x = 36u, .margin_y = 40u, .justify = true
-    };
     d->images = rdr_image_decoder(&d->budget);
     if (m->cfg.font) rdr_font_init(&d->faces, m->cfg.font, m->cfg.two_tone, &d->font);
     else rd_builtin_font_init(&d->plain, &d->font);
@@ -420,7 +489,8 @@ static cart_err_t do_marks(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async
     const rdr_view_t view = d->last_view;
     const cart_reader_loc_t at = d->last_meta.start;
     unlock(m);
-    if (!shown && (j->op == CART_READER_OP_SELECT || j->op == CART_READER_OP_BOOKMARK)) return CART_ERR_INVALID;
+    const bool on_page = j->op == CART_READER_OP_SELECT || j->op == CART_READER_OP_BOOKMARK || j->op == CART_READER_OP_LOOKUP;
+    if (!shown && on_page) return CART_ERR_INVALID;
     switch (j->op) {
     case CART_READER_OP_SELECT: {
         cart_reader_selection_t s;
@@ -439,6 +509,18 @@ static cart_err_t do_marks(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async
     }
     case CART_READER_OP_UNMARK:
         return rdr_marks_remove(d, &by, j->mark);
+    case CART_READER_OP_LOOKUP: {
+        cart_reader_word_t head;
+        cart_wr_t text = cart_wr_init(j->blob->data, j->blob->cap);
+        err = rdr_doc_lookup(d, &view, j->at, j->mark, &head, &text);
+        if (err == CART_OK && text.bad) err = CART_ERR_FAULT;
+        if (err != CART_OK) return err;
+        cart_reader_word_encode(w, &head);
+        if (text.len != 0u) hand_over(j, text.len, res);
+        return CART_OK;
+    }
+    case CART_READER_OP_KNOW:
+        return rdr_dict_know(&m->dict, &by, (const char *)j->blob->data, j->note_len, j->mark != 0u);
     case CART_READER_OP_BOOKMARK:
         return rdr_doc_bookmark(d, &by, &view, at, j->mark != 0u);
     case CART_READER_OP_GET_NOTE:
@@ -465,6 +547,7 @@ static cart_err_t run(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_reso
     switch (j->op) {
     case CART_READER_OP_OPEN:
         save_place(m); /* it may be this book's */
+        first_style(m, d);
         err = rdr_doc_open(d);
         if (err != CART_OK) return err;
         cart_reader_pair_encode(w, d->chapters, d->toc_entries);
@@ -542,7 +625,9 @@ uint32_t mod_ibreader_work(void *ctx)
     lock(m);
     if (m->queued == 0u) {
         unlock(m);
+        save_style(m);
         if (place_wait(m) == CART_WORK_NOW) save_place(m);
+        if (atomic_load(&m->dict.held) && atomic_load(&m->alive) == 0u) rdr_dict_free(&m->dict); /* no book is open */
         return step(m);
     }
     job_t j = m->job[0];
@@ -576,7 +661,7 @@ bool mod_ibreader_busy(mod_ibreader_t *m)
 {
     lock(m);
     const bool busy = m->queued != 0u || m->running || (m->shelving && !atomic_load(&m->held)) ||
-                      m->place.writing || (m->place.unsaved && m->place.due == 0u);
+                      m->place.writing || (m->place.unsaved && m->place.due == 0u) || m->style.unsaved || m->style.writing;
     unlock(m);
     return busy;
 }
@@ -587,6 +672,7 @@ void mod_ibreader_hold(mod_ibreader_t *m, bool on)
     atomic_store(&m->held, on);
     atomic_store(&m->urgent, on || m->queued != 0u);
     unlock(m);
+    if (on) save_style(m);
     if (on) save_place(m);
     else cart_notify(&m->cfg.notify);
 }
@@ -718,6 +804,16 @@ static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
     case CART_READER_OP_GET_NOTE:
         if (!cart_reader_pair_decode(req, len, &h, &j->mark)) return CART_ERR_INVALID;
         break;
+    case CART_READER_OP_LOOKUP:
+        if (!cart_reader_lookup_decode(req, len, &h, &j->at, &j->mark)) return CART_ERR_INVALID;
+        break;
+    case CART_READER_OP_KNOW: {
+        bool on;
+        if (!cart_reader_know_decode(req, len, &h, &on, &mark.note, &mark.note_len)) return CART_ERR_INVALID;
+        j->mark = on ? 1u : 0u;
+        j->note_len = mark.note_len;
+        break;
+    }
     case CART_READER_OP_GET_MARKS:
     case CART_READER_OP_GET_TOC:
         if (!cart_reader_toc_req_decode(req, len, &j->toc)) return CART_ERR_INVALID;
@@ -733,6 +829,7 @@ static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
     j->doc = d;
     if (j->op == CART_READER_OP_GET_TOC) return toc_blob(m, account, j);
     if (j->op == CART_READER_OP_GET_MARKS) return marks_blob(m, account, j);
+    if (j->op == CART_READER_OP_LOOKUP) return blob_new(m, d, account, RDR_LOOKUP_TEXT, &j->blob);
     if (j->op == CART_READER_OP_GET_NOTE) return blob_new(m, d, account, NOTE_MAX, &j->blob);
     if (mark.note && mark.note_len != 0u) {
         const cart_err_t err = blob_new(m, d, account, mark.note_len, &j->blob);
@@ -790,8 +887,25 @@ static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t acc
         d = find(host, h);
         if (!d) return CART_ERR_NOT_FOUND;
         lock(m);
-        d->style = style;
+        const cart_reader_style_t *was = &m->style.now;
+        const bool other = was->font_px != style.font_px || was->line_percent != style.line_percent ||
+                           was->margin_x != style.margin_x || was->margin_y != style.margin_y ||
+                           was->justify != style.justify || was->vocabulary != style.vocabulary;
+        d->style = m->style.now = style;
+        m->style.known = true;
+        if (other && m->cfg.store.create) m->style.unsaved = true;
         unlock(m);
+        if (other) cart_notify(&m->cfg.notify);
+    } else if (op == CART_READER_OP_GET_STYLE) {
+        cart_rd_t r = cart_rd_init(req, len);
+        h = cart_rd_u32(&r);
+        if (!cart_rd_done(&r)) return CART_ERR_INVALID;
+        d = find(host, h);
+        if (!d) return CART_ERR_NOT_FOUND;
+        lock(m);
+        const cart_reader_style_t style = d->style;
+        unlock(m);
+        cart_reader_style_encode(&w, h, &style);
     } else if (op == CART_READER_OP_GET_PROGRESS) {
         cart_rd_t r = cart_rd_init(req, len);
         h = cart_rd_u32(&r);
@@ -875,6 +989,15 @@ cart_err_t mod_ibreader_create(const mod_ibreader_cfg_t *cfg, mod_ibreader_t **o
     m->sys = *cfg->sys;
     m->cfg = *cfg;
     m->cfg.sys = &m->sys;
+    m->style.now = (cart_reader_style_t){
+        .font_px = 32u, .line_percent = 160u, .margin_x = 36u, .margin_y = 40u, .justify = true
+    };
+    m->dict.sys = &m->sys;
+    m->dict.files = cfg->files;
+    m->dict.store = cfg->store;
+    m->dict.dirs = cfg->dirs;
+    m->dict.err = CART_ERR_NOT_FOUND;
+    atomic_init(&m->dict.held, false);
     atomic_init(&m->alive, 0u);
     atomic_init(&m->urgent, false);
     atomic_init(&m->held, false);
@@ -886,8 +1009,10 @@ cart_err_t mod_ibreader_destroy(mod_ibreader_t *m)
 {
     if (!m) return CART_OK;
     if (atomic_load(&m->alive) != 0u) return CART_ERR_BUSY;
+    save_style(m);
     save_place(m);
     if (mod_ibreader_busy(m)) return CART_ERR_BUSY;
+    rdr_dict_free(&m->dict);
     m->sys.free_fn(m->sys.ctx, m);
     return CART_OK;
 }
