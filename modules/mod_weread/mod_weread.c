@@ -255,7 +255,7 @@ static uint32_t keep_text(shelving_t *k, const char *s, size_t max)
         return 0u;
     }
     k->s->text = (char *)text;
-    memcpy(k->s->text + at, s, n);
+    for (uint32_t i = 0u; i < n; ++i) k->s->text[at + i] = (uint8_t)s[i] < 0x20u ? ' ' : s[i]; /* for one line */
     k->s->text[at + n] = '\0';
     k->s->used += n + 1u;
     return at;
@@ -1039,7 +1039,8 @@ static bool on_thought(const wr_thought_t *t, void *ctx)
         r.quote = t->quote;
         r.quote_len = cut_text(t->quote, 4096u);
         r.total = t->replies > 0 ? (uint32_t)t->replies : 0u;
-        if (k->quote_len == 0u && r.quote_len != 0u) {
+        /* Some are about a little more or less than what is underlined. */
+        if (k->quote_len == 0u && t->start == r.start && t->end == r.end) {
             k->quote_len = cut_text(t->quote, sizeof(k->quote) - 1u);
             memcpy(k->quote, t->quote, k->quote_len);
         }

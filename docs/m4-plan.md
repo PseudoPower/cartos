@@ -189,7 +189,7 @@ hosts/esp32_ref/            # 最小宿主：测试图、桌面、设置
 3. **过渡权限定界**：`weread.v1` 不进入任何标准 Profile；宿主通过 `authorize_svc` 严格限制仅 `app_id == "weread"` 可绑定 `weread.v1`。接口传输层不得暴露 `libweread` 内部 C 结构体或裸指针，确保 Phase 2 切到方案 C 后只替换 `weread.cart` 而不影响其他应用。
 4. **章节接入阅读服务（新定）**：`reader.v1` 的字节格式不变。`mod_ibreader` 增加宿主内部的内容源注册接口，接受 `ibreader` 已有的 `rd_source_t`。`mod_weread` 用 `rd_source_weread` 提供它，并返回一个形如 `weread:<book>` 的 URI，卡带交给 `OPEN`。内容源按调用方账户核对应用身份，其他应用打开该 URI 返回 `CART_ERR_DENIED`。遇到未下载的章节时 `RENDER` 返回 `CART_ERR_NOT_FOUND`，卡带经 `weread.v1` 请求下载，完成后重试。不采用每下载一章就合并整本 `book.ikb` 的做法，避免反复重写大文件。
 
-5. **桌面已实现（2027-01-01）**：`abi/include/cart_weread_v1.h`、`modules/mod_weread/`、`apps/weread/`，并多了一项原计划没有的内容：书友的划线与想法（格式见 inkbook 的 `companion-formats.md`，只读）。与上文不同之处：内容源接口是 `modules/include/cart_book.h`，按章给出 `.ikc` 文件，不经过 `rd_source_weread`；只用一个工作线程，用户在等的请求会打断扫码轮询，因此不需要第二个；没有进度上传与冲突解决，只在首次打开时用账号里的进度。**尚未用真实账号核对接口，真机还没有网络。**
+5. **桌面已实现（2027-01-01）**：`abi/include/cart_weread_v1.h`、`modules/mod_weread/`、`apps/weread/`，并多了一项原计划没有的内容：书友的划线与想法（格式见 inkbook 的 `companion-formats.md`，只读）。与上文不同之处：内容源接口是 `modules/include/cart_book.h`，按章给出 `.ikc` 文件，不经过 `rd_source_weread`；只用一个工作线程，用户在等的请求会打断扫码轮询，因此不需要第二个；没有进度上传与冲突解决，只在首次打开时用账号里的进度。2027-01-02 用真实账号在桌面核对过一本 EPUB 格式书的书架、正文、划线、想法和回复，TXT 格式书尚未核对。**真机还没有网络。**
 
 ### 4.5 Cardputer ADV 播放器
 

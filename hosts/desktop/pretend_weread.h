@@ -6,7 +6,8 @@
  * thoughts and replies. Nothing leaves the process.
  *
  *   "1001" 渡口夜话, EPUB, 4 chapters, the last to be paid for, read up to chapter 1.
- *          Chapter 0 has an underline with 23 thoughts and one with a single one.
+ *          Chapter 0 has an underline with 23 thoughts, the first of them about a part
+ *          of it, and one with a single one.
  *   "1002" The Ferry, EPUB in English, 2 chapters
  *   "1003" 河边笔记, plain text, 2 chapters
  *   "1004" a PDF, which cannot be opened */
@@ -25,6 +26,8 @@ typedef struct {
     bool        garbage;   /* answers make no sense */
     bool        refuse;    /* on the phone */
     bool        fewer;     /* the underline with 23 thoughts is gone */
+    bool        moved;     /* that underline came with a place a few characters off */
+    uint32_t    replies;   /* to the second thought */
     uint32_t    polls;     /* since the code was made */
     uint32_t    asked[PRETEND_KINDS]; /* requests of each kind */
     int64_t     now_ms;    /* 0 = the real clock */

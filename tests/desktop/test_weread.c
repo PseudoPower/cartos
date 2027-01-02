@@ -522,6 +522,8 @@ static void test_thoughts(void)
     assert(hear(CART_WEREAD_OP_THOUGHTS, many + 100u, 0u, 0u, &s) == CART_ERR_NOT_FOUND);
     assert(hear(CART_WEREAD_OP_THOUGHTS, 0u, 0u, 0u, &s) == CART_ERR_INVALID);
 
+    assert(marks_of(b) == 2u && mark[0].length == strlen("渡船从来不等人，可是撑船的人会等。")); /* not where the first thought is */
+
     /* Not shown if not wanted, and remembered. */
     assert(tell(CART_WEREAD_OP_SHOW_THOUGHTS, 0u) == CART_OK && marks_of(b) == 0u);
     (void)work();
@@ -555,6 +557,37 @@ static void test_thoughts(void)
     (void)marks_of(b);
     (void)work();
     assert(marks_of(b) == 1u && mark[0].length == strlen("灯一盏一盏灭了。") && server.asked[PRETEND_UNDERLINES] == lines + 1u);
+    books.close(books.ctx, b);
+    finish();
+}
+
+/* A place that is not quite right is put right by what the thoughts quote. More
+ * replies than fit into one answer. */
+static void test_quotes(void)
+{
+    cart_book_t info;
+    said_t s;
+    anew();
+    server.moved = true;
+    server.replies = 25u;
+    boot();
+    log_in();
+    assert(ask(CART_WEREAD_OP_REFRESH, NULL, 0u) == CART_OK && open_book("1001") == CART_OK && fetch(0u) == CART_OK);
+    void *b = open_for_reader("1001", &info);
+    (void)marks_of(b);
+    (void)work();
+    assert(marks_of(b) == 2u);
+    const cart_book_mark_t was = mark[0];
+    assert(hear(CART_WEREAD_OP_THOUGHTS, was.handle, 0u, 0u, &s) == CART_OK && s.second_replies == 25u);
+    (void)work();
+    assert(marks_of(b) == 2u && mark[0].offset == was.offset - 6u && mark[0].length == strlen("渡船从来不等人，可是撑船的人会等。"));
+    uint32_t n = 0u, from = 0u;
+    do {
+        assert(hear(CART_WEREAD_OP_REPLIES, was.handle, 1u, from, &s) == CART_OK && s.page.total == 25u);
+        n += s.page.count;
+        from = s.page.next;
+    } while (from != 0u);
+    assert(n == 25u && server.asked[PRETEND_REPLIES] == 2u);
     books.close(books.ctx, b);
     finish();
 }
@@ -687,6 +720,7 @@ int main(void)
     test_shelf();
     test_books();
     test_thoughts();
+    test_quotes();
     test_damage();
     test_leave();
     test_memory();

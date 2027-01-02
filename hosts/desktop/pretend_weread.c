@@ -252,26 +252,31 @@ static void underlines(const pretend_weread_t *p, out_t *o, const char *url)
     if (param(url, "bookId=") == 1001u && param(url, "chapterUid=") == 1u) {
         range_of(quoted, &a[0], &b[0]);
         range_of(lonely, &a[1], &b[1]);
-        if (!p->fewer) say(o, "{\"range\":\"%u-%u\",\"count\":2300},", a[0], b[0]);
+        const uint32_t off = p->moved ? 2u : 0u;
+        if (!p->fewer) say(o, "{\"range\":\"%u-%u\",\"count\":2300},", a[0] + off, b[0] + off);
         say(o, "{\"range\":\"%u-%u\",\"count\":3},{\"range\":\"1-2\",\"count\":0}", a[1], b[1]);
     }
     say(o, "]}");
 }
 
-static void thoughts(out_t *o, const char *body)
+static void thoughts(const pretend_weread_t *p, out_t *o, const char *body)
 {
     uint32_t a, b;
     const char *range = strstr(body, "\"range\":\""), *idx = strstr(body, "\"maxIdx\":");
     const uint32_t from = idx ? (uint32_t)strtoul(idx + 9, NULL, 10) : 0u;
     range_of(quoted, &a, &b);
-    const bool many = range && strtoul(range + 9, NULL, 10) == a;
+    const uint32_t off = p->moved ? 2u : 0u;
+    const bool many = range && strtoul(range + 9, NULL, 10) == a + off;
+    if (!many) range_of(lonely, &a, &b);
     const uint32_t total = many ? 23u : 1u;
     say(o, "{\"reviews\":[{\"totalCount\":%u,\"hasMore\":%u,\"maxIdx\":%u,\"synckey\":77,\"pageReviews\":[", total,
         from + 20u < total ? 1u : 0u, from + 20u);
     for (uint32_t i = from; i < from + 20u && i < total; ++i) {
+        const bool part = many && i == 0u;
         say(o, "%s{\"reviewId\":\"r_%u\",\"likesCount\":%u,\"commentsCount\":%u,\"review\":{\"userVid\":%u,\"createTime\":%u,"
-               "\"abstract\":\"%s\",\"author\":{\"name\":\"读者%u\"},\"content\":\"", i == from ? "" : ",", i, 300u - i, i == 1u ? 2u : 0u,
-            i + 50u, 1735000000u - i * 86400u, many ? quoted : lonely, i + 1u);
+               "\"range\":\"%u-%u\",\"abstract\":\"%s\",\"author\":{\"name\":\"读者%u\"},\"content\":\"", i == from ? "" : ",", i, 300u - i, i == 1u ? p->replies : 0u,
+            i + 50u, 1735000000u - i * 86400u, part ? a + 8u : a + (many ? off : 0u), b + (many ? off : 0u),
+            part ? &quoted[8u * 3u] : many ? quoted : lonely, i + 1u);
         if (i == 2u) { /* longer than a page */
             for (uint32_t k = 1u; k <= 30u; ++k) say(o, "%u，小时候外婆家也在河边，每天都要坐船去上学，冬天的雾很大，只听得见桨的声音。", k);
         } else {
@@ -280,6 +285,19 @@ static void thoughts(out_t *o, const char *body)
         say(o, "\"}}");
     }
     say(o, "]}]}");
+}
+
+/* It does not say whether there are more. */
+static void replies(const pretend_weread_t *p, out_t *o, const char *url)
+{
+    const uint32_t from = param(url, "commentsMaxIdx="), count = param(url, "commentsCount=");
+    say(o, "{\"reviewId\":\"r_1\",\"review\":{\"content\":\"a\"},\"commentsCount\":%u,\"comments\":[", p->replies);
+    for (uint32_t i = from; i < p->replies && i < from + count; ++i) {
+        say(o, "%s{\"commentId\":\"c%u\",\"content\":\"%s\",\"createTime\":%u,\"author\":{\"name\":\"%s\"}%s}", i == from ? "" : ",", i,
+            i == 0u ? "说得好。" : "我也这么想。", 1735000001u + i, i == 0u ? "读者甲" : "读者乙",
+            i == 1u ? ",\"replyUser\":{\"name\":\"读者甲\"}" : "");
+    }
+    say(o, "]}");
 }
 
 static int answer(pretend_weread_t *p, const wr_http_req_t *req, out_t *o)
@@ -328,13 +346,10 @@ static int answer(pretend_weread_t *p, const wr_http_req_t *req, out_t *o)
         underlines(p, o, url);
     } else if (strstr(url, "/book/readreviews")) {
         ++p->asked[PRETEND_THOUGHTS];
-        thoughts(o, body);
+        thoughts(p, o, body);
     } else if (strstr(url, "/review/single")) {
         ++p->asked[PRETEND_REPLIES];
-        say(o, "{\"reviewId\":\"r_1\",\"review\":{\"content\":\"a\",\"commentsCount\":2,\"comments\":["
-               "{\"commentId\":\"c1\",\"content\":\"说得好。\",\"createTime\":1735000001,\"author\":{\"name\":\"读者甲\"}},"
-               "{\"commentId\":\"c2\",\"content\":\"我也这么想。\",\"createTime\":1735000002,\"author\":{\"name\":\"读者乙\"},"
-               "\"replyUser\":{\"name\":\"读者甲\"}}]}}");
+        replies(p, o, url);
     } else {
         return 404;
     }
@@ -403,6 +418,7 @@ static void random_bytes(void *ctx, uint8_t *out, size_t n)
 void pretend_weread_init(pretend_weread_t *p)
 {
     memset(p, 0, sizeof(*p));
+    p->replies = 2u;
     atomic_init(&p->cancelled, false);
 }
 

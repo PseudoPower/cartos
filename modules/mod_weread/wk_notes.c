@@ -447,28 +447,55 @@ cart_err_t wk_notes_save(const wk_notes_t *n, const mod_weread_cfg_t *cfg)
 
 /* ---- Places ---- */
 
+/* Bytes of white space or of a picture at the front, which quotes may leave out. */
+static uint32_t gap(const char *s, uint32_t n)
+{
+    if (n != 0u && (s[0] == ' ' || (s[0] >= '\t' && s[0] <= '\r'))) return 1u;
+    if (n >= 2u && memcmp(s, "\xC2\xA0", 2u) == 0) return 2u;
+    return n >= 3u && (memcmp(s, "\xE3\x80\x80", 3u) == 0 || memcmp(s, "\xEF\xBF\xBC", 3u) == 0) ? 3u : 0u;
+}
+
+/* How much of the text the quote takes that begins there, 0 if it does not. */
+static uint32_t quoted(const char *text, uint32_t size, const char *quote, uint32_t len)
+{
+    uint32_t i = 0u, k = 0u, n, end = 0u;
+    for (;;) {
+        while ((n = gap(quote + k, len - k)) != 0u) k += n;
+        if (k == len) return end;
+        while ((n = gap(text + i, size - i)) != 0u) i += n;
+        if (i == size || text[i++] != quote[k++]) return 0u;
+        end = i;
+    }
+}
+
 bool wk_range_check(wk_range_t *r, const char *text, uint32_t size, const char *quote, uint32_t len)
 {
     const wk_range_t was = *r;
-    if (len == 0u || len > size || r->place == 2u) return false;
+    uint32_t n;
+    while ((n = gap(quote, len)) != 0u) {
+        quote += n;
+        len -= n;
+    }
+    if (len == 0u || size == 0u || r->place == 2u) return false;
     /* A quote may be shortened, so the range only has to begin with it. */
-    if (r->place != 0u && r->from <= size - len && memcmp(text + r->from, quote, len) == 0) {
+    if (r->place != 0u && r->from < size && quoted(text + r->from, size - r->from, quote, len) != 0u) {
         r->place = 2u;
         return true; /* worth writing down, though it looks the same */
     }
-    uint32_t hits = 0u, at = 0u;
-    for (uint32_t i = 0u; i <= size - len && hits < 2u; ++i) {
-        const char *p = (const char *)memchr(text + i, quote[0], size - len - i + 1u);
+    uint32_t hits = 0u, at = 0u, length = 0u;
+    for (uint32_t i = 0u; i < size && hits < 2u; ++i) {
+        const char *p = (const char *)memchr(text + i, quote[0], size - i);
         if (!p) break;
         i = (uint32_t)(p - text);
-        if (memcmp(p, quote, len) == 0) {
-            at = i;
-            ++hits;
-        }
+        n = quoted(p, size - i, quote, len);
+        if (n == 0u) continue;
+        at = i;
+        length = n;
+        ++hits;
     }
     if (hits == 1u) {
         r->from = at;
-        r->length = len;
+        r->length = length;
         r->place = 2u;
     } else {
         r->place = 0u;
