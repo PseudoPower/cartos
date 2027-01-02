@@ -9,7 +9,8 @@ typedef struct {
     uint32_t            stride;
     cart_pixel_fmt_t    fmt;     /* CART_PIX_I1, CART_PIX_I4 or CART_PIX_L8 */
     uint8_t            *pixels;
-    uint32_t            frames;
+    uint32_t            frames;  /* without those that changed nothing and did not ask for a clean picture */
+    bool                touched; /* by the frame being drawn */
     cart_refresh_hint_t hint;    /* of the last frame */
     uint32_t            x0, y0, x1, y1; /* changed since the last take, empty if x0 == x1 */
 } cart_soft_panel_t;

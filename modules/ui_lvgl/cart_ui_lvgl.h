@@ -46,7 +46,7 @@ typedef struct {
     cart_icons_t   icons;      /* of applications, for tiles; find = NULL: none */
     uint8_t        first_soft_key; /* printed on the key below the first button of a key bar, 0 = no such keys */
     bool           two_tone;   /* paper: no shades except in pictures and canvases of the application */
-    bool           status_bar; /* a bar of its own above every application: time, what plays, battery. Else
+    bool           status_bar; /* a bar of its own above every application: time, what plays, network, battery. Else
                                   the battery alone, in a title at the upper edge */
     cart_ui_lvgl_full_t full;  /* with status_bar */
 } cart_ui_lvgl_cfg_t;
@@ -91,6 +91,11 @@ void cart_ui_lvgl_level(cart_ui_lvgl_t *ui, const char *name, uint32_t percent);
  * name NULL or "": nothing plays. */
 void cart_ui_lvgl_clock(cart_ui_lvgl_t *ui, int32_t minute);
 void cart_ui_lvgl_playing(cart_ui_lvgl_t *ui, const char *name);
+
+/* Waves with a connection, an aeroplane without, nothing where there is no radio. In
+ * the status bar only. */
+typedef enum { CART_UI_LVGL_NO_RADIO = 0, CART_UI_LVGL_OFFLINE, CART_UI_LVGL_ONLINE } cart_ui_lvgl_network_t;
+void cart_ui_lvgl_network(cart_ui_lvgl_t *ui, cart_ui_lvgl_network_t now);
 
 /* The battery in the status bar, or at the right end of a title at the upper edge,
  * with a word before it, which may be NULL. Over 100: there is none. */

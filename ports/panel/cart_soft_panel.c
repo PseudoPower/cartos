@@ -4,18 +4,24 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void put(cart_soft_panel_t *p, uint32_t x, uint32_t y, uint8_t grey)
+/* Whether it was another shade before. */
+static bool put(cart_soft_panel_t *p, uint32_t x, uint32_t y, uint8_t grey)
 {
-    uint8_t *row = p->pixels + (size_t)y * p->stride;
+    uint8_t *at = p->pixels + (size_t)y * p->stride, now = grey;
     if (p->fmt == CART_PIX_L8) {
-        row[x] = grey;
+        at += x;
     } else if (p->fmt == CART_PIX_I4) {
         const uint32_t v = ((uint32_t)grey + 8u) / 17u, shift = x % 2u ? 0u : 4u;
-        row[x / 2u] = (uint8_t)((row[x / 2u] & ~(15u << shift)) | (v << shift));
+        at += x / 2u;
+        now = (uint8_t)((*at & ~(15u << shift)) | (v << shift));
     } else {
         const uint32_t bit = 0x80u >> (x % 8u);
-        row[x / 8u] = (uint8_t)(grey >= 128u ? row[x / 8u] | bit : row[x / 8u] & ~bit);
+        at += x / 8u;
+        now = (uint8_t)(grey >= 128u ? *at | bit : *at & ~bit);
     }
+    if (*at == now) return false;
+    *at = now;
+    return true;
 }
 
 uint8_t cart_soft_panel_grey(const cart_soft_panel_t *p, uint32_t x, uint32_t y)
@@ -31,19 +37,28 @@ static void flush(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h, con
 {
     cart_soft_panel_t *p = (cart_soft_panel_t *)ctx;
     if (x >= p->width || y >= p->height || w > p->width - x || h > p->height - y) return;
+    uint32_t x0 = w, y0 = h, x1 = 0u, y1 = 0u;
     for (uint32_t j = 0u; j < h; ++j) {
-        for (uint32_t i = 0u; i < w; ++i) put(p, x + i, y + j, grey[j * stride + i]);
+        for (uint32_t i = 0u; i < w; ++i) {
+            if (!put(p, x + i, y + j, grey[j * stride + i])) continue;
+            if (i < x0) x0 = i;
+            if (i >= x1) x1 = i + 1u;
+            if (j < y0) y0 = j;
+            y1 = j + 1u;
+        }
     }
-    if (p->x0 == p->x1) {
-        p->x0 = x; p->y0 = y; p->x1 = (uint32_t)x + w; p->y1 = (uint32_t)y + h;
-    } else {
-        if (x < p->x0) p->x0 = x;
-        if (y < p->y0) p->y0 = y;
-        if ((uint32_t)x + w > p->x1) p->x1 = (uint32_t)x + w;
-        if ((uint32_t)y + h > p->y1) p->y1 = (uint32_t)y + h;
+    if (x1 != 0u) {
+        p->touched = true;
+        x0 += x; x1 += x; y0 += y; y1 += y;
+        const bool first = p->x0 == p->x1;
+        if (first || x0 < p->x0) p->x0 = x0;
+        if (first || y0 < p->y0) p->y0 = y0;
+        if (first || x1 > p->x1) p->x1 = x1;
+        if (first || y1 > p->y1) p->y1 = y1;
     }
     if (last) {
-        ++p->frames;
+        if (p->touched || hint >= CART_REFRESH_QUALITY) ++p->frames;
+        p->touched = false;
         p->hint = hint;
     }
 }
@@ -64,6 +79,8 @@ cart_err_t cart_soft_panel_wrap(cart_soft_panel_t *p, uint16_t width, uint16_t h
     p->fmt = fmt;
     p->stride = stride;
     p->pixels = pixels;
+    p->x1 = width; /* nobody has taken any of it */
+    p->y1 = height;
     return CART_OK;
 }
 

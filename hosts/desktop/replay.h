@@ -15,6 +15,8 @@
  *   shot FILE.png
  *   mark                      remembers the picture for the next two
  *   same | changed
+ *   count                     from here on, for the next one
+ *   drawn N                   so many pictures
  *   see TEXT | miss TEXT      a label with this text is or is not visible
  *   app ID                    is in front
  *   audio idle|loading|playing|paused|ended|error

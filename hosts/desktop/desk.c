@@ -262,6 +262,7 @@ static uint32_t tick_status(desk_t *d)
     char name[96];
     mod_audio_name(d->audio, name, sizeof(name));
     cart_ui_lvgl_playing(d->ui, name);
+    if (d->cfg.wifi) cart_ui_lvgl_network(d->ui, mod_wifi_connected(&d->wifi) ? CART_UI_LVGL_ONLINE : CART_UI_LVGL_OFFLINE);
     uint64_t s = sys_now(&d->sys[DESK_SYS_HOST]) / 1000000u;
     if (!d->cfg.now_us) {
         struct tm t;

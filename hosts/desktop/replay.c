@@ -9,6 +9,7 @@ typedef struct {
     desk_t   *d;
     uint64_t  mark;
     bool      marked;
+    uint32_t  drawn;  /* pictures when counting began */
     char      why[200];
 } run_t;
 
@@ -232,6 +233,15 @@ static bool command(run_t *x, const char *cmd, const char *arg)
         x->mark = picture(x->d);
         x->marked = true;
         return true;
+    }
+    if (strcmp(cmd, "count") == 0) {
+        x->drawn = x->d->panel.frames;
+        return true;
+    }
+    if (strcmp(cmd, "drawn") == 0) {
+        char have[12];
+        (void)snprintf(have, sizeof(have), "%u", (unsigned)(x->d->panel.frames - x->drawn));
+        return strcmp(have, arg) == 0 || fail(x, "pictures drawn: ", have);
     }
     if (strcmp(cmd, "same") == 0 || strcmp(cmd, "changed") == 0) {
         if (!x->marked) return fail(x, "nothing was marked", "");

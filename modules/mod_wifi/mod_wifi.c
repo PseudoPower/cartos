@@ -73,6 +73,8 @@ static void unload(void *ctx, cart_host_t *host, uint32_t gen)
     if (d->app_gen == gen) d->asked = false; /* the host answers for it, and the radio goes on */
 }
 
+bool mod_wifi_connected(const mod_wifi_t *d) { return d->told.what == CART_WIFI_CONNECTED; }
+
 void mod_wifi_tick(mod_wifi_t *d, cart_host_t *host)
 {
     cart_err_t err = CART_OK;

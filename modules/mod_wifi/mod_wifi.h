@@ -33,6 +33,7 @@ typedef struct {
 
 void           mod_wifi_init(mod_wifi_t *d, const mod_wifi_port_t *port);
 cart_service_t mod_wifi_service(mod_wifi_t *d);
+bool           mod_wifi_connected(const mod_wifi_t *d); /* as of the last tick */
 /* Answers, and tells the application in front about changes. */
 void           mod_wifi_tick(mod_wifi_t *d, cart_host_t *host);
 

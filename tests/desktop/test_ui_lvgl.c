@@ -689,9 +689,20 @@ static void test_list(void)
     assert(send() == CART_OK);
     cart_ui_event_t e = next();
     assert(e.kind == CART_UI_EV_LIST_REQUEST_RANGE && e.node_id == 2u && e.start == 0u && e.count == 10u);
+    const uint32_t frames = panel.frames;
+    (void)cart_ui_lvgl_tick(ui);
+    assert(panel.frames == frames); /* with its items, not before */
     begin();
     rows(0u, 10u);
     assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(panel.frames == frames + 1u);
+    begin();
+    text(1009u, CART_UI_PROP_TEXT, "item-9.");
+    cart_ui_put_value(&w, 1009u, CART_UI_PROP_ITEM_INDEX, 9u);
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(panel.frames == frames + 1u); /* the same again */
     none(); /* asked once */
     assert(cart_ui_lvgl_find(ui, "item-9.", NULL, NULL) && cart_ui_lvgl_find(ui, "1 / 3", NULL, NULL));
 
@@ -721,6 +732,8 @@ static void test_list(void)
     assert(cart_ui_lvgl_turn(ui, -1) && cart_ui_lvgl_turn(ui, -1));
     assert(cart_ui_lvgl_tick(ui) != CART_UI_LVGL_IDLE);
     none();
+    assert(cart_ui_lvgl_tick(ui) <= 300u); /* the picture waits for the items, but not for ever */
+    env.now_us += 300000u;
     assert(cart_ui_lvgl_tick(ui) == CART_UI_LVGL_IDLE);
     e = next();
     assert(e.start == 0u && e.count == 10u);
@@ -1512,8 +1525,16 @@ static void test_status_bar(void)
     const uint32_t frames = panel.frames;
     cart_ui_lvgl_clock(ui, 9 * 60 + 5);
     cart_ui_lvgl_playing(ui, "song");
+    cart_ui_lvgl_network(ui, CART_UI_LVGL_NO_RADIO);
     (void)cart_ui_lvgl_tick(ui);
     assert(panel.frames == frames);
+    for (uint32_t i = CART_UI_LVGL_OFFLINE; i <= CART_UI_LVGL_ONLINE; ++i) {
+        cart_ui_lvgl_network(ui, (cart_ui_lvgl_network_t)i);
+        (void)cart_ui_lvgl_tick(ui);
+        cart_ui_lvgl_network(ui, (cart_ui_lvgl_network_t)i);
+        (void)cart_ui_lvgl_tick(ui);
+        assert(panel.frames == frames + i);
+    }
     cart_ui_lvgl_clock(ui, -1);
     cart_ui_lvgl_playing(ui, NULL);
     (void)cart_ui_lvgl_tick(ui);

@@ -48,7 +48,7 @@ typedef struct {
     uint32_t            image, line, again, back;
     uint32_t            logging;      /* requests in flight, 0 = none */
     /* Shelf. */
-    uint32_t            title, list, more, row[ROWS], first;
+    uint32_t            title, list, more, row[ROWS], first, filled;
     char                id[ROWS][CART_WEREAD_ID_MAX + 1u];
     bool                can[ROWS];
     uint32_t            refreshing, opening, leaving;
@@ -291,6 +291,7 @@ static bool fill_row(state_t *s, uint32_t i, uint32_t index)
 static cart_err_t fill(state_t *s, uint32_t first, uint32_t count)
 {
     s->first = first;
+    s->filled = count;
     for (uint32_t i = 0u; i < ROWS; ++i) {
         if (s->row[i] == 0u) break;
         s->id[i][0] = '\0';
@@ -300,6 +301,15 @@ static cart_err_t fill(state_t *s, uint32_t first, uint32_t count)
         if (err != CART_OK) return err;
     }
     return CART_OK;
+}
+
+/* What has changed on the shelf, where it is. */
+static cart_err_t renew_shelf(state_t *s, uint32_t books)
+{
+    if (s->list == 0u || books != s->now.books) return show_shelf(s);
+    cart_ui_text(&s->ui, s->title, CART_UI_PROP_TEXT, shelf_title(s));
+    const cart_err_t err = commit(s);
+    return err == CART_OK ? fill(s, s->first, s->filled) : err;
 }
 
 static void close_sheet(state_t *s)
@@ -819,10 +829,11 @@ static cart_err_t answered(state_t *s, const cart_event_t *ev, bool *mine)
         if (code != CART_HANDLE_INVALID) (void)cart_handle_drop(code);
         return shown;
     } else if (id == s->refreshing) {
+        const uint32_t books = s->now.books;
         s->refreshing = 0u;
         s->err = err;
         look(s);
-        if (s->where == SHELF && s->sheet == 0u && s->opening == 0u && s->card == 0u) return show_shelf(s);
+        if (s->where == SHELF && s->sheet == 0u && s->opening == 0u && s->card == 0u) return renew_shelf(s, books);
     } else if (id == s->opening) {
         s->opening = 0u;
         if (s->where != SHELF) return CART_OK;

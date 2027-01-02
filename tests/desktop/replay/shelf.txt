@@ -1,0 +1,13 @@
+# Coming back to the shelf costs one picture besides the two of the finger.
+tap 微信读书
+wait 300
+tap 用微信登录
+wait 7000
+see 渡口夜话
+key home
+wait 1000
+count
+tap 微信读书
+wait 3000
+see 渡口夜话
+drawn 3

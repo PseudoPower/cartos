@@ -41,6 +41,7 @@ static void flush(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h, con
     e->canvas.flush(e->canvas.ctx, (uint16_t)(x + in->left), (uint16_t)(y + in->top), w, h, grey, stride, last, hint);
     if (!last) return;
     bsp_refresh_mode_t m = mode[hint];
+    if (e->frame.x0 == e->frame.x1 && m < BSP_REFRESH_CLEAR && !e->unsure) return; /* all of it is there already */
     if (e->unsure) m = BSP_REFRESH_FULL;
     else if (m < BSP_REFRESH_CLEAR && clear_due(e)) m = BSP_REFRESH_CLEAR;
     e->used = false;

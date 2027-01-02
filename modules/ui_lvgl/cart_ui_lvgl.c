@@ -5,7 +5,7 @@
 
 #define NO_NODE UINT32_MAX
 enum { FONT_BODY = 0, FONT_TITLE = 1, FONT_CAPTION = 2, FONT_NAME = 3 /* of an icon, and the status bar */, FONT_COUNT = 4 };
-enum { LONG_PRESS_MS = 500, REPEAT_MS = 200, LEVEL_MS = 1200, PICTURE_MS = 40, LOOK_MS = 200 };
+enum { LONG_PRESS_MS = 500, REPEAT_MS = 200, LEVEL_MS = 1200, PICTURE_MS = 40, LOOK_MS = 200, ITEMS_MS = 300 };
 
 typedef struct {
     uint32_t id;
@@ -83,6 +83,8 @@ struct cart_ui_lvgl {
     uint64_t           level_until;
     lv_obj_t          *battery;   /* NULL = none. Last in the bar, if there is one */
     lv_obj_t          *bar;       /* of the status, NULL = none */
+    lv_obj_t          *network;   /* in it, hidden unless there is a radio */
+    cart_ui_lvgl_network_t radio;
     lv_obj_t          *clock, *play, *playing; /* in it */
     int32_t            minute;    /* shown by the clock, -1 = none */
     int32_t            room;      /* height the application knows of, 0 = none yet */
@@ -94,6 +96,7 @@ struct cart_ui_lvgl {
     bool               asleep;
     uint8_t           *buffers;
     bool               dirty;
+    uint64_t           items_by;  /* a list has asked for its items: drawn with them, or then. 0 = not waiting */
     cart_refresh_hint_t hint;
 
     int32_t text_h, row_h; /* of a line with a detail below, and of whatever a finger presses */
@@ -702,6 +705,8 @@ static void place(const cart_ui_lvgl_t *ui, const node_t *n)
 
 static void set_text(const node_t *n, lv_obj_t *l, const cart_ui_cmd_t *c)
 {
+    const char *now = lv_label_get_text(l);
+    if (c->text_len != 0u && strlen(now) == c->text_len && memcmp(now, c->text, c->text_len) == 0) return;
     char text[CART_UI_TEXT_MAX + 1u - 768u]; /* most are short; the rest goes in place */
     if (c->text_len < sizeof(text)) {
         memcpy(text, c->text, c->text_len);
@@ -1388,6 +1393,7 @@ static void send_requests(cart_ui_lvgl_t *ui)
         node_t *n = &ui->tree.node[i];
         if (n->kind == CART_UI_LIST_VIEW && n->ask) {
             n->ask = !post(ui, CART_UI_EV_LIST_REQUEST_RANGE, n->id, 0, n->asked_first, n->asked_rows);
+            if (!n->ask) ui->items_by = ui->cfg.sys.now_us(ui->cfg.sys.ctx) + ITEMS_MS * 1000u;
         }
     }
 }
@@ -1416,6 +1422,7 @@ static cart_err_t apply(cart_ui_lvgl_t *ui, cart_mem_account_t account, const ui
     settle(ui);
     (void)uil_mem_for_app(was);
     if (hint > ui->hint) ui->hint = hint;
+    ui->items_by = 0u;
     send_requests(ui);
     cart_host_mark_ui_dirty(ui->host);
     return CART_OK;
@@ -1508,6 +1515,7 @@ static void clear(cart_ui_lvgl_t *ui)
     ui->focus = ui->below = (focus_t){0};
     while (ui->tree.count != 0u) (void)remove_subtree(&ui->tree, ui->tree.node[0].id, true);
     ui->tree.estimate = 0u;
+    ui->items_by = 0u;
     ui->touch.down = false;
     ui->touch.node = 0u;
 }
@@ -2119,6 +2127,8 @@ uint32_t cart_ui_lvgl_tick(cart_ui_lvgl_t *ui)
     waiting = ui->resized;
     for (uint32_t i = 0u; i < ui->tree.count; ++i) waiting = waiting || ui->tree.node[i].ask;
     if (ui->asleep) return waiting ? 10u : wait;
+    if (ui->dirty && ui->items_by > now && !ui->notice && !ui->level) return LV_MIN(wait, (uint32_t)((ui->items_by - now + 999u) / 1000u));
+    ui->items_by = 0u;
     if (ui->dirty && (ui->tree.count != 0u || ui->notice || ui->level)) {
         ui->dirty = false;
         place_status(ui);
@@ -2238,7 +2248,54 @@ static void draw_play(lv_event_t *e)
     lv_draw_triangle(lv_event_get_layer(e), &d);
 }
 
-/* Time, what plays and the battery. */
+/* Of a picture 24 wide and high, in sixteenths: waves over a dot. */
+static bool in_waves(int32_t x, int32_t y)
+{
+    const int32_t dx = x - 12 * 16, dy = 20 * 16 - y, r = dx * dx + dy * dy;
+    if (r <= 36 * 36) return true;
+    if (dy < 0 || dx > dy || -dx > dy) return false;
+    return (r >= 82 * 82 && r <= 122 * 122) || (r >= 168 * 168 && r <= 208 * 208) || (r >= 254 * 254 && r <= 294 * 294);
+}
+
+/* And an aeroplane from above. */
+static bool in_plane(int32_t x, int32_t y)
+{
+    static const int16_t p[][2] = { /* in tenths */
+        {110, 20}, {125, 20}, {135, 35}, {135, 90}, {215, 140}, {215, 160}, {135, 135}, {135, 190}, {155, 205}, {155, 220},
+        {118, 210}, {80, 220}, {80, 205}, {100, 190}, {100, 135}, {20, 160}, {20, 140}, {100, 90}, {100, 35}
+    };
+    const uint32_t n = sizeof(p) / sizeof(p[0]);
+    bool in = false;
+    for (uint32_t i = 0u, k = n - 1u; i < n; k = i++) {
+        const int32_t x0 = p[i][0] * 16, y0 = p[i][1] * 16, x1 = p[k][0] * 16, y1 = p[k][1] * 16;
+        if ((y0 > y * 10) != (y1 > y * 10) && x * 10 < (x1 - x0) * (y * 10 - y0) / (y1 - y0) + x0) in = !in;
+    }
+    return in;
+}
+
+static void draw_network(lv_event_t *e)
+{
+    const cart_ui_lvgl_t *ui = (const cart_ui_lvgl_t *)lv_event_get_user_data(e);
+    lv_area_t a;
+    lv_obj_get_coords(lv_event_get_target_obj(e), &a);
+    const int32_t side = lv_area_get_width(&a);
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = BLACK;
+    for (int32_t y = 0; y < side; ++y) {
+        for (int32_t x = 0, from = -1; x <= side; ++x) {
+            const int32_t px = (2 * x + 1) * 24 * 8 / side, py = (2 * y + 1) * 24 * 8 / side;
+            const bool in = x < side && (ui->radio == CART_UI_LVGL_ONLINE ? in_waves(px, py) : in_plane(px, py));
+            if (in && from < 0) from = x;
+            if (in || from < 0) continue;
+            const lv_area_t run = {a.x1 + from, a.y1 + y, a.x1 + x - 1, a.y1 + y};
+            lv_draw_rect(lv_event_get_layer(e), &d, &run);
+            from = -1;
+        }
+    }
+}
+
+/* Time, what plays, the network and the battery. */
 static void make_bar(cart_ui_lvgl_t *ui)
 {
     const int32_t high = ui->font[FONT_NAME].lv.line_height;
@@ -2264,6 +2321,20 @@ static void make_bar(cart_ui_lvgl_t *ui)
     lv_label_set_long_mode(ui->playing, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(ui->playing, high);
     lv_obj_set_flex_grow(ui->playing, 1);
+    ui->network = box(o, 0u);
+    lv_obj_set_size(ui->network, high * 4 / 5, high * 4 / 5);
+    lv_obj_set_style_margin_right(ui->network, ui->pad / 2, 0);
+    lv_obj_add_event_cb(ui->network, draw_network, LV_EVENT_DRAW_MAIN, ui);
+    set_hidden(ui->network, true);
+}
+
+void cart_ui_lvgl_network(cart_ui_lvgl_t *ui, cart_ui_lvgl_network_t now)
+{
+    if (!ui->bar || now == ui->radio) return;
+    ui->radio = now;
+    ui->dirty = true;
+    set_hidden(ui->network, now == CART_UI_LVGL_NO_RADIO);
+    lv_obj_invalidate(ui->network);
 }
 
 void cart_ui_lvgl_clock(cart_ui_lvgl_t *ui, int32_t minute)

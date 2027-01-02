@@ -73,6 +73,12 @@ static void dot(const cart_panel_t *p, uint16_t px, uint16_t py, uint8_t grey, c
     p->flush(p->ctx, px, py, 1u, 1u, &grey, 1u, true, hint);
 }
 
+/* Each time another picture. */
+static void change(const cart_panel_t *p, cart_refresh_hint_t hint)
+{
+    dot(p, 1u, 1u, at(3u, 4u) == 0u ? 255u : 0u, hint);
+}
+
 static void frame(bool lends, bsp_pixel_format_t fmt)
 {
     memset(&x, 0, sizeof(x));
@@ -106,44 +112,47 @@ static void frame(bool lends, bsp_pixel_format_t fmt)
     dot(&p, 1u, 1u, 0u, CART_REFRESH_AUTO);
     (void)cart_eink_work(&e);
     assert(x.mode == BSP_REFRESH_BALANCED);
-    dot(&p, 1u, 1u, 0u, CART_REFRESH_AUTO);
+    const uint32_t submits = x.submits;
+    dot(&p, 1u, 1u, 0u, CART_REFRESH_AUTO); /* as it is there already */
+    assert(cart_eink_ready(&e) && cart_eink_work(&e) == CART_WORK_IDLE && x.submits == submits);
+    change(&p, CART_REFRESH_AUTO);
     (void)cart_eink_work(&e);
-    dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST); /* nobody is there: it does not blink */
+    change(&p, CART_REFRESH_FAST); /* nobody is there: it does not blink */
     (void)cart_eink_work(&e);
     assert(x.mode == BSP_REFRESH_FAST);
     cart_eink_used(&e);
-    dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
+    change(&p, CART_REFRESH_FAST);
     (void)cart_eink_work(&e);
     assert(x.mode == BSP_REFRESH_CLEAR && x.whole);
     cart_eink_policy(&e, 2u); /* as the application wants it */
     for (uint32_t i = 0u; i < 4u; ++i) {
-        dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
+        change(&p, CART_REFRESH_FAST);
         (void)cart_eink_work(&e);
         assert(x.mode == (i % 2u != 0u ? BSP_REFRESH_CLEAR : BSP_REFRESH_FAST));
     }
     cart_eink_policy(&e, CART_UI_CLEAR_ASKED);
     for (uint32_t i = 1u; i <= CART_EINK_MOST; ++i) {
         cart_eink_used(&e);
-        dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
+        change(&p, CART_REFRESH_FAST);
         (void)cart_eink_work(&e);
         assert((x.mode == BSP_REFRESH_CLEAR) == (i == CART_EINK_MOST));
     }
     cart_eink_policy(&e, CART_UI_CLEAR_AUTO);
-    dot(&p, 1u, 1u, 0u, CART_REFRESH_QUALITY);
+    change(&p, CART_REFRESH_QUALITY);
     (void)cart_eink_work(&e);
     assert(x.mode == BSP_REFRESH_CLEAR);
 
     /* A failure is tried again, and the next picture makes up for it. */
     x.fails = 1u;
-    dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
+    change(&p, CART_REFRESH_FAST);
     assert(cart_eink_work(&e) != CART_WORK_IDLE && !cart_eink_ready(&e));
     assert(cart_eink_work(&e) == CART_WORK_IDLE && cart_eink_ready(&e) && x.mode == BSP_REFRESH_FULL);
     assert(atomic_load(&e.failed) == 0u);
     x.fails = 3u;
-    dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
+    change(&p, CART_REFRESH_FAST);
     for (uint32_t i = 0u; i < 3u; ++i) (void)cart_eink_work(&e);
     assert(cart_eink_ready(&e) && atomic_load(&e.failed) == 1u && atomic_load(&e.shown) == 12u + CART_EINK_MOST);
-    dot(&p, 1u, 1u, 0u, CART_REFRESH_FAST);
+    change(&p, CART_REFRESH_FAST);
     (void)cart_eink_work(&e);
     assert(x.mode == BSP_REFRESH_FULL && atomic_load(&e.shown) == 13u + CART_EINK_MOST);
 
