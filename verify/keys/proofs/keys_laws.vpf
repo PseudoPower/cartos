@@ -1,0 +1,23 @@
+// Universal proof of `apply_keys_op_model::non_changeable_denied` (`vcl-k2-v2`).
+
+proof_module keys_laws for apply_keys_op_model {
+    theorem non_changeable_denied for apply_keys_op_model::non_changeable_denied (
+        cfg: DeviceConfig,
+        initial_chosen: List<ChosenEntry>,
+        op: KeysOp,
+    ):
+        initial_state_valid(cfg, initial_chosen)
+        ==> !cfg.changeable
+        ==> (
+            let out: KeysOpOutcome = apply_keys_op_model(cfg, initial_chosen, op) in
+            (if (if (out.err == KeysErr::Denied) then out.unchanged_on_refuse else false)
+             then (out.post_chosen_count == chosen_count(initial_chosen))
+             else false)
+        )
+    by {
+        intro _h_valid, h_not_chg;
+        unfold apply_keys_op_model(cfg, initial_chosen, op);
+        rewrite h_not_chg;
+        reduce;
+    }
+}

@@ -1,0 +1,475 @@
+# Curated finite domain for `apply_keys_op` (`mod_keys.c` edge-case matrix).
+# Scene IDs: 0="" ("通用"), 1="reading" ("阅读"), 2="playing" ("播放"), 3="orphan", 4="unknown".
+
+# 1. Non-changeable device + Set -> KeysErr::Denied
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 2, press = "Short", action = 2 } }
+[inputs.cfg]
+changeable = false
+light = true
+declared_scenes = [1]
+board_scenes = []
+scene_actions = [{ scene = 1, action = 64 }]
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 2, missing = false, holds = true, fixed = false, short_act = 129, long_act = 129 },
+]
+
+# 2. Non-changeable device + Reset -> KeysErr::Denied
+[[inputs]]
+initial_chosen = []
+op = "Reset"
+[inputs.cfg]
+changeable = false
+light = true
+declared_scenes = [1]
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 2, missing = false, holds = true, fixed = false, short_act = 129, long_act = 129 },
+]
+
+# 3. Missing key (missing = true) -> KeysErr::NotFound
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 8, press = "Short", action = 2 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1]
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 8, missing = true, holds = true, fixed = false, short_act = 128, long_act = 0 },
+]
+
+# 4. Unknown key ID (not in cfg.keys) -> KeysErr::NotFound
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 99, press = "Short", action = 2 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = []
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+]
+
+# 5. Unknown scene (scene = 4) -> KeysErr::NotFound
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 4, key = 9, press = "Short", action = 2 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1, 2]
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+]
+
+# 6. Undeclared orphan scene (scene = 3 only in board_scenes) -> KeysErr::NotFound
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 3, key = 10, press = "Short", action = 2 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1]
+board_scenes = [{ scene = 3, key = 10, short_act = 4, long_act = 0 }]
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 7. FIXED key (POWER, fixed = true) even with invalid action -> KeysErr::Denied
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 0, press = "Long", action = 135 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = []
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 0, missing = false, holds = true, fixed = true, short_act = 134, long_act = 135 },
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+]
+
+# 8. !HOLDS key (BOOT, holds = false) + Press::Long -> KeysErr::Denied
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 1, press = "Long", action = 2 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = []
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 1, missing = false, holds = false, fixed = false, short_act = 128, long_act = 0 },
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+]
+
+# 9. !HOLDS / TAKEN key (BOOT, holds = false) + Press::Short -> KeysErr::Ok, Done
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 1, press = "Short", action = 2 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = []
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 1, missing = false, holds = false, fixed = false, short_act = 128, long_act = 0 },
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+]
+
+# 10. light = false + LIGHT_UP (131) -> KeysErr::NotFound
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 10, press = "Long", action = 131 } }
+[inputs.cfg]
+changeable = true
+light = false
+declared_scenes = []
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 11. light = true + LIGHT_DOWN (132) -> KeysErr::Ok, Done
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 10, press = "Long", action = 132 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = []
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 12. Non-offered builtin SELECT (3) -> KeysErr::NotFound
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 10, press = "Short", action = 3 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = []
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 13. Non-offered builtin POWER_OFF (135) -> KeysErr::NotFound
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 10, press = "Long", action = 135 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = []
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 14. Scene action (64) in its declared scene (reading = 1) -> KeysErr::Ok, Done
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 1, key = 10, press = "Long", action = 64 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1, 2]
+board_scenes = []
+scene_actions = [{ scene = 1, action = 64 }, { scene = 2, action = 70 }]
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 15. Scene action (64, reading only) in wrong scene (playing = 2) -> KeysErr::NotFound
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 2, key = 10, press = "Long", action = 64 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1, 2]
+board_scenes = []
+scene_actions = [{ scene = 1, action = 64 }, { scene = 2, action = 70 }]
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 16. Scene action (64) in global scene (0) -> KeysErr::NotFound
+[[inputs]]
+initial_chosen = []
+op = { Set = { scene = 0, key = 10, press = "Long", action = 64 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1]
+board_scenes = []
+scene_actions = [{ scene = 1, action = 64 }]
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 17. Scene UNSET (255) removes scene override and falls back to global override
+[[inputs]]
+initial_chosen = [
+    { scene = 0, key = 2, press = "Short", action = 2 },
+    { scene = 1, key = 2, press = "Short", action = 66 },
+]
+op = { Set = { scene = 1, key = 2, press = "Short", action = 255 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1]
+board_scenes = [{ scene = 1, key = 2, short_act = 4, long_act = 129 }]
+scene_actions = [{ scene = 1, action = 66 }]
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 2, missing = false, holds = true, fixed = false, short_act = 129, long_act = 129 },
+]
+
+# 18. Orphan scene (3) in initial_chosen triggers NoBack(3) while scenes 0, 1, 2 remain safe
+[[inputs]]
+initial_chosen = [
+    { scene = 0, key = 10, press = "Short", action = 1 },
+    { scene = 3, key = 9, press = "Short", action = 2 },
+]
+op = { Set = { scene = 0, key = 10, press = "Short", action = 2 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1, 2]
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 19. BoardSceneDef with UNSET (255) short_act continues to next matching BoardSceneDef
+[[inputs]]
+initial_chosen = [
+    { scene = 1, key = 2, press = "Short", action = 2 },
+]
+op = { Set = { scene = 1, key = 2, press = "Short", action = 255 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1]
+board_scenes = [
+    { scene = 1, key = 2, short_act = 255, long_act = 129 },
+    { scene = 1, key = 2, short_act = 4, long_act = 255 },
+]
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 2, missing = false, holds = true, fixed = false, short_act = 129, long_act = 129 },
+]
+
+# 20. Refused Reset: board_scenes makes reading unsafe without chosen override, Reset rolls back to initial_chosen
+[[inputs]]
+initial_chosen = [
+    { scene = 1, key = 10, press = "Short", action = 1 },
+]
+op = "Reset"
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1]
+board_scenes = [{ scene = 1, key = 9, short_act = 4, long_act = 128 }]
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 21. Dual NoBack + NoHome precedence via Reset (both BACK and HOME missing on reading -> NoBack(1))
+[[inputs]]
+initial_chosen = [
+    { scene = 1, key = 10, press = "Short", action = 1 },
+    { scene = 1, key = 10, press = "Long", action = 128 },
+]
+op = "Reset"
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1]
+board_scenes = [{ scene = 1, key = 9, short_act = 4, long_act = 2 }]
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+]
+
+# 22. Quota = 48 boundary: inserting 49th new entry -> KeysErr::Quota, unchanged
+[[inputs]]
+initial_chosen = [
+    { scene = 0, key = 2, press = "Short", action = 2 }, { scene = 0, key = 2, press = "Long", action = 2 },
+    { scene = 0, key = 3, press = "Short", action = 2 }, { scene = 0, key = 3, press = "Long", action = 2 },
+    { scene = 0, key = 4, press = "Short", action = 2 }, { scene = 0, key = 4, press = "Long", action = 2 },
+    { scene = 0, key = 5, press = "Short", action = 2 }, { scene = 0, key = 5, press = "Long", action = 2 },
+    { scene = 0, key = 6, press = "Short", action = 2 }, { scene = 0, key = 6, press = "Long", action = 2 },
+    { scene = 0, key = 7, press = "Short", action = 2 }, { scene = 0, key = 7, press = "Long", action = 2 },
+    { scene = 0, key = 8, press = "Short", action = 2 }, { scene = 0, key = 8, press = "Long", action = 2 },
+    { scene = 0, key = 10, press = "Short", action = 2 }, { scene = 0, key = 10, press = "Long", action = 2 },
+    { scene = 0, key = 11, press = "Short", action = 2 }, { scene = 0, key = 11, press = "Long", action = 2 },
+    { scene = 1, key = 2, press = "Short", action = 4 }, { scene = 1, key = 2, press = "Long", action = 4 },
+    { scene = 1, key = 3, press = "Short", action = 4 }, { scene = 1, key = 3, press = "Long", action = 4 },
+    { scene = 1, key = 4, press = "Short", action = 4 }, { scene = 1, key = 4, press = "Long", action = 4 },
+    { scene = 1, key = 5, press = "Short", action = 4 }, { scene = 1, key = 5, press = "Long", action = 4 },
+    { scene = 1, key = 6, press = "Short", action = 4 }, { scene = 1, key = 6, press = "Long", action = 4 },
+    { scene = 1, key = 7, press = "Short", action = 4 }, { scene = 1, key = 7, press = "Long", action = 4 },
+    { scene = 1, key = 8, press = "Short", action = 4 }, { scene = 1, key = 8, press = "Long", action = 4 },
+    { scene = 1, key = 10, press = "Short", action = 4 }, { scene = 1, key = 10, press = "Long", action = 4 },
+    { scene = 1, key = 11, press = "Short", action = 4 }, { scene = 1, key = 11, press = "Long", action = 4 },
+    { scene = 2, key = 2, press = "Short", action = 5 }, { scene = 2, key = 2, press = "Long", action = 5 },
+    { scene = 2, key = 3, press = "Short", action = 5 }, { scene = 2, key = 3, press = "Long", action = 5 },
+    { scene = 2, key = 4, press = "Short", action = 5 }, { scene = 2, key = 4, press = "Long", action = 5 },
+    { scene = 2, key = 5, press = "Short", action = 5 }, { scene = 2, key = 5, press = "Long", action = 5 },
+    { scene = 2, key = 6, press = "Short", action = 5 }, { scene = 2, key = 6, press = "Long", action = 5 },
+    { scene = 2, key = 7, press = "Short", action = 5 }, { scene = 2, key = 7, press = "Long", action = 5 },
+]
+op = { Set = { scene = 2, key = 8, press = "Short", action = 2 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1, 2]
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 2, missing = false, holds = true, fixed = false, short_act = 129, long_act = 129 },
+    { id = 3, missing = false, holds = true, fixed = false, short_act = 130, long_act = 130 },
+    { id = 4, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+    { id = 5, missing = false, holds = true, fixed = false, short_act = 5, long_act = 0 },
+    { id = 6, missing = false, holds = true, fixed = false, short_act = 0, long_act = 0 },
+    { id = 7, missing = false, holds = true, fixed = false, short_act = 0, long_act = 0 },
+    { id = 8, missing = false, holds = true, fixed = false, short_act = 0, long_act = 0 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+    { id = 11, missing = false, holds = true, fixed = false, short_act = 5, long_act = 0 },
+]
+
+# 23. Quota = 48 boundary: updating an existing entry at 48 -> KeysErr::Ok, Done, count stays 48
+[[inputs]]
+initial_chosen = [
+    { scene = 0, key = 2, press = "Short", action = 2 }, { scene = 0, key = 2, press = "Long", action = 2 },
+    { scene = 0, key = 3, press = "Short", action = 2 }, { scene = 0, key = 3, press = "Long", action = 2 },
+    { scene = 0, key = 4, press = "Short", action = 2 }, { scene = 0, key = 4, press = "Long", action = 2 },
+    { scene = 0, key = 5, press = "Short", action = 2 }, { scene = 0, key = 5, press = "Long", action = 2 },
+    { scene = 0, key = 6, press = "Short", action = 2 }, { scene = 0, key = 6, press = "Long", action = 2 },
+    { scene = 0, key = 7, press = "Short", action = 2 }, { scene = 0, key = 7, press = "Long", action = 2 },
+    { scene = 0, key = 8, press = "Short", action = 2 }, { scene = 0, key = 8, press = "Long", action = 2 },
+    { scene = 0, key = 10, press = "Short", action = 2 }, { scene = 0, key = 10, press = "Long", action = 2 },
+    { scene = 0, key = 11, press = "Short", action = 2 }, { scene = 0, key = 11, press = "Long", action = 2 },
+    { scene = 1, key = 2, press = "Short", action = 4 }, { scene = 1, key = 2, press = "Long", action = 4 },
+    { scene = 1, key = 3, press = "Short", action = 4 }, { scene = 1, key = 3, press = "Long", action = 4 },
+    { scene = 1, key = 4, press = "Short", action = 4 }, { scene = 1, key = 4, press = "Long", action = 4 },
+    { scene = 1, key = 5, press = "Short", action = 4 }, { scene = 1, key = 5, press = "Long", action = 4 },
+    { scene = 1, key = 6, press = "Short", action = 4 }, { scene = 1, key = 6, press = "Long", action = 4 },
+    { scene = 1, key = 7, press = "Short", action = 4 }, { scene = 1, key = 7, press = "Long", action = 4 },
+    { scene = 1, key = 8, press = "Short", action = 4 }, { scene = 1, key = 8, press = "Long", action = 4 },
+    { scene = 1, key = 10, press = "Short", action = 4 }, { scene = 1, key = 10, press = "Long", action = 4 },
+    { scene = 1, key = 11, press = "Short", action = 4 }, { scene = 1, key = 11, press = "Long", action = 4 },
+    { scene = 2, key = 2, press = "Short", action = 5 }, { scene = 2, key = 2, press = "Long", action = 5 },
+    { scene = 2, key = 3, press = "Short", action = 5 }, { scene = 2, key = 3, press = "Long", action = 5 },
+    { scene = 2, key = 4, press = "Short", action = 5 }, { scene = 2, key = 4, press = "Long", action = 5 },
+    { scene = 2, key = 5, press = "Short", action = 5 }, { scene = 2, key = 5, press = "Long", action = 5 },
+    { scene = 2, key = 6, press = "Short", action = 5 }, { scene = 2, key = 6, press = "Long", action = 5 },
+    { scene = 2, key = 7, press = "Short", action = 5 }, { scene = 2, key = 7, press = "Long", action = 5 },
+]
+op = { Set = { scene = 2, key = 7, press = "Short", action = 2 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1, 2]
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 2, missing = false, holds = true, fixed = false, short_act = 129, long_act = 129 },
+    { id = 3, missing = false, holds = true, fixed = false, short_act = 130, long_act = 130 },
+    { id = 4, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+    { id = 5, missing = false, holds = true, fixed = false, short_act = 5, long_act = 0 },
+    { id = 6, missing = false, holds = true, fixed = false, short_act = 0, long_act = 0 },
+    { id = 7, missing = false, holds = true, fixed = false, short_act = 0, long_act = 0 },
+    { id = 8, missing = false, holds = true, fixed = false, short_act = 0, long_act = 0 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+    { id = 11, missing = false, holds = true, fixed = false, short_act = 5, long_act = 0 },
+]
+
+# 24. Quota = 48 boundary: unsetting an existing entry at 48 -> KeysErr::Ok, Done, count drops to 47
+[[inputs]]
+initial_chosen = [
+    { scene = 0, key = 2, press = "Short", action = 2 }, { scene = 0, key = 2, press = "Long", action = 2 },
+    { scene = 0, key = 3, press = "Short", action = 2 }, { scene = 0, key = 3, press = "Long", action = 2 },
+    { scene = 0, key = 4, press = "Short", action = 2 }, { scene = 0, key = 4, press = "Long", action = 2 },
+    { scene = 0, key = 5, press = "Short", action = 2 }, { scene = 0, key = 5, press = "Long", action = 2 },
+    { scene = 0, key = 6, press = "Short", action = 2 }, { scene = 0, key = 6, press = "Long", action = 2 },
+    { scene = 0, key = 7, press = "Short", action = 2 }, { scene = 0, key = 7, press = "Long", action = 2 },
+    { scene = 0, key = 8, press = "Short", action = 2 }, { scene = 0, key = 8, press = "Long", action = 2 },
+    { scene = 0, key = 10, press = "Short", action = 2 }, { scene = 0, key = 10, press = "Long", action = 2 },
+    { scene = 0, key = 11, press = "Short", action = 2 }, { scene = 0, key = 11, press = "Long", action = 2 },
+    { scene = 1, key = 2, press = "Short", action = 4 }, { scene = 1, key = 2, press = "Long", action = 4 },
+    { scene = 1, key = 3, press = "Short", action = 4 }, { scene = 1, key = 3, press = "Long", action = 4 },
+    { scene = 1, key = 4, press = "Short", action = 4 }, { scene = 1, key = 4, press = "Long", action = 4 },
+    { scene = 1, key = 5, press = "Short", action = 4 }, { scene = 1, key = 5, press = "Long", action = 4 },
+    { scene = 1, key = 6, press = "Short", action = 4 }, { scene = 1, key = 6, press = "Long", action = 4 },
+    { scene = 1, key = 7, press = "Short", action = 4 }, { scene = 1, key = 7, press = "Long", action = 4 },
+    { scene = 1, key = 8, press = "Short", action = 4 }, { scene = 1, key = 8, press = "Long", action = 4 },
+    { scene = 1, key = 10, press = "Short", action = 4 }, { scene = 1, key = 10, press = "Long", action = 4 },
+    { scene = 1, key = 11, press = "Short", action = 4 }, { scene = 1, key = 11, press = "Long", action = 4 },
+    { scene = 2, key = 2, press = "Short", action = 5 }, { scene = 2, key = 2, press = "Long", action = 5 },
+    { scene = 2, key = 3, press = "Short", action = 5 }, { scene = 2, key = 3, press = "Long", action = 5 },
+    { scene = 2, key = 4, press = "Short", action = 5 }, { scene = 2, key = 4, press = "Long", action = 5 },
+    { scene = 2, key = 5, press = "Short", action = 5 }, { scene = 2, key = 5, press = "Long", action = 5 },
+    { scene = 2, key = 6, press = "Short", action = 5 }, { scene = 2, key = 6, press = "Long", action = 5 },
+    { scene = 2, key = 7, press = "Short", action = 5 }, { scene = 2, key = 7, press = "Long", action = 5 },
+]
+op = { Set = { scene = 2, key = 7, press = "Short", action = 255 } }
+[inputs.cfg]
+changeable = true
+light = true
+declared_scenes = [1, 2]
+board_scenes = []
+scene_actions = []
+keys = [
+    { id = 9, missing = false, holds = true, fixed = false, short_act = 1, long_act = 128 },
+    { id = 2, missing = false, holds = true, fixed = false, short_act = 129, long_act = 129 },
+    { id = 3, missing = false, holds = true, fixed = false, short_act = 130, long_act = 130 },
+    { id = 4, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+    { id = 5, missing = false, holds = true, fixed = false, short_act = 5, long_act = 0 },
+    { id = 6, missing = false, holds = true, fixed = false, short_act = 0, long_act = 0 },
+    { id = 7, missing = false, holds = true, fixed = false, short_act = 0, long_act = 0 },
+    { id = 8, missing = false, holds = true, fixed = false, short_act = 0, long_act = 0 },
+    { id = 10, missing = false, holds = true, fixed = false, short_act = 4, long_act = 0 },
+    { id = 11, missing = false, holds = true, fixed = false, short_act = 5, long_act = 0 },
+]

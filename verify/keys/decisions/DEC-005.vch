@@ -1,0 +1,28 @@
+decision DEC_KEYS_005 for apply_keys_op {
+    input: (
+        DeviceConfig {
+            changeable: true,
+            light: true,
+            keys: [
+                KeyDef { id: 9u64, missing: false, holds: true, fixed: false, short_act: 1u64, long_act: 128u64 },
+                KeyDef { id: 2u64, missing: false, holds: true, fixed: false, short_act: 129u64, long_act: 129u64 },
+            ],
+            board_scenes: [
+                BoardSceneDef { scene: 1u64, key: 2u64, short_act: 4u64, long_act: 129u64 },
+            ],
+            declared_scenes: [1u64],
+            scene_actions: [],
+        },
+        [ChosenEntry { scene: 0u64, key: 2u64, press: Press::Short, action: 2u64 }],
+        KeysOp::Set(SetReq { scene: 0u64, key: 2u64, press: Press::Short, action: 129u64 }),
+    ),
+    expect: KeysOpOutcome {
+        err: KeysErr::Ok,
+        answer: KeysAnswer::Done,
+        effective_target: 129u64,
+        post_chosen_count: 0u64,
+        all_scenes_safe: true,
+        unchanged_on_refuse: true,
+    },
+    rationale: "Global Set matching board default normalizes to UNSET, removing the global chosen entry so board scene overrides count again",
+}

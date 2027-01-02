@@ -1,0 +1,768 @@
+/// Pure formal model of CartOS `modules/mod_keys/mod_keys.c` (`keys v1`).
+/// Models key press meaning resolution, choice validation (`can_choose`),
+/// per-scene safety (`BACK` + `HOME` invariants in `all_ok`), atomic rollback
+/// on refusal (`settle`), global board-default normalization, and NVS quota.
+
+// ---------------------------------------------------------------------------
+// 1. ABI Action & Scene Constants
+// ---------------------------------------------------------------------------
+
+// Action IDs (`cart_key_t` in `cart_abi_types.h`, `cart_action_t` in `cart_scene.h`):
+//   0u64   = CART_ACTION_NONE
+//   1u64   = CART_KEY_BACK
+//   2u64   = CART_KEY_MENU
+//   3u64   = CART_KEY_SELECT        (builtin, not offered)
+//   4u64   = CART_KEY_PREV
+//   5u64   = CART_KEY_NEXT
+//   6..=9  = CART_KEY_UP..RIGHT     (builtin, not offered)
+//   64..=127 = CART_ACTION_SCENE_FIRST..LAST (app scene actions)
+//   128u64 = CART_ACTION_HOME
+//   129u64 = CART_ACTION_VOLUME_UP
+//   130u64 = CART_ACTION_VOLUME_DOWN
+//   131u64 = CART_ACTION_LIGHT_UP   (offered iff cfg.light)
+//   132u64 = CART_ACTION_LIGHT_DOWN (offered iff cfg.light)
+//   133u64 = CART_ACTION_SCREEN     (builtin, not offered)
+//   134u64 = CART_ACTION_SLEEP      (builtin, not offered)
+//   135u64 = CART_ACTION_POWER_OFF  (builtin, not offered)
+//   255u64 = CART_ACTION_UNSET
+//
+// Scene IDs:
+//   0u64 => "" ("通用", global/common)
+//   1u64 => "reading" ("阅读")
+//   2u64 => "playing" ("播放")
+//   3u64 => "orphan" (undeclared board/chosen scene)
+//   4u64 => "unknown" (undeclared scene -> CART_ERR_NOT_FOUND)
+
+// ---------------------------------------------------------------------------
+// 2. Data Model
+// ---------------------------------------------------------------------------
+
+pub enum Press {
+    Short,
+    Long,
+}
+
+pub enum KeysErr {
+    Ok,
+    Denied,
+    NotFound,
+    Quota,
+}
+
+pub enum KeysAnswer {
+    Done,
+    NoBack(u64),
+    NoHome(u64),
+}
+
+pub struct KeyDef {
+    id: u64,
+    missing: bool,
+    holds: bool,
+    fixed: bool,
+    short_act: u64,
+    long_act: u64,
+}
+
+pub struct BoardSceneDef {
+    scene: u64,
+    key: u64,
+    short_act: u64,
+    long_act: u64,
+}
+
+pub struct SceneActionDef {
+    scene: u64,
+    action: u64,
+}
+
+pub struct ChosenEntry {
+    scene: u64,
+    key: u64,
+    press: Press,
+    action: u64,
+}
+
+pub struct DeviceConfig {
+    changeable: bool,
+    light: bool,
+    keys: List<KeyDef>,
+    board_scenes: List<BoardSceneDef>,
+    declared_scenes: List<u64>,
+    scene_actions: List<SceneActionDef>,
+}
+
+pub struct SetReq {
+    scene: u64,
+    key: u64,
+    press: Press,
+    action: u64,
+}
+
+pub enum KeysOp {
+    Set(SetReq),
+    Reset,
+}
+
+pub struct KeysOpOutcome {
+    err: KeysErr,
+    answer: KeysAnswer,
+    effective_target: u64,
+    post_chosen_count: u64,
+    all_scenes_safe: bool,
+    unchanged_on_refuse: bool,
+}
+
+// ---------------------------------------------------------------------------
+// 3. Pure Helpers (1-to-1 with `mod_keys.c`)
+// ---------------------------------------------------------------------------
+
+pub total fn press_code(p: Press) -> u64 {
+    match p {
+        Press::Short => 0u64,
+        Press::Long => 1u64,
+    }
+}
+
+pub total fn press_eq(a: Press, b: Press) -> bool {
+    press_code(a) == press_code(b)
+}
+
+pub total fn key_default(k: KeyDef, press: Press) -> u64 {
+    match press {
+        Press::Short => k.short_act,
+        Press::Long => k.long_act,
+    }
+}
+
+pub total fn board_scene_act(bs: BoardSceneDef, press: Press) -> u64 {
+    match press {
+        Press::Short => bs.short_act,
+        Press::Long => bs.long_act,
+    }
+}
+
+pub total fn is_done(ans: KeysAnswer) -> bool {
+    match ans {
+        KeysAnswer::Done => true,
+        KeysAnswer::NoBack(_) => false,
+        KeysAnswer::NoHome(_) => false,
+    }
+}
+
+pub total fn chosen_count(chosen: List<ChosenEntry>) -> u64 {
+    let mut n = 0u64;
+    for _ in chosen {
+        if n < 18446744073709551615u64 {
+            n = n + 1u64;
+        }
+    }
+    n
+}
+
+pub total fn find_present_key(cfg: DeviceConfig, key_id: u64) -> Option<KeyDef> {
+    for k in cfg.keys {
+        if !k.missing && k.id == key_id {
+            return Some(k);
+        }
+    }
+    None
+}
+
+pub total fn has_key(cfg: DeviceConfig, key_id: u64) -> bool {
+    for k in cfg.keys {
+        if !k.missing && k.id == key_id {
+            return true;
+        }
+    }
+    false
+}
+
+pub total fn is_fixed_key(cfg: DeviceConfig, key_id: u64) -> bool {
+    for k in cfg.keys {
+        if !k.missing && k.id == key_id {
+            return k.fixed;
+        }
+    }
+    false
+}
+
+pub total fn has_declared_scene(cfg: DeviceConfig, scene: u64) -> bool {
+    if scene == 0u64 {
+        return false;
+    }
+    for s in cfg.declared_scenes {
+        if s == scene {
+            return true;
+        }
+    }
+    false
+}
+
+pub total fn is_known_scene(cfg: DeviceConfig, scene: u64) -> bool {
+    scene == 0u64 || has_declared_scene(cfg, scene)
+}
+
+pub total fn is_builtin_action(action: u64) -> bool {
+    action <= 9u64 || (action >= 128u64 && action <= 135u64)
+}
+
+pub total fn is_offered_builtin(cfg: DeviceConfig, action: u64) -> bool {
+    if action == 4u64
+        || action == 5u64
+        || action == 1u64
+        || action == 2u64
+        || action == 128u64
+        || action == 129u64
+        || action == 130u64
+        || action == 0u64
+    {
+        true
+    } else if action == 131u64 || action == 132u64 {
+        cfg.light
+    } else {
+        false
+    }
+}
+
+pub total fn has_scene_action(cfg: DeviceConfig, scene: u64, action: u64) -> bool {
+    if scene == 0u64 || action < 64u64 || action > 127u64 {
+        return false;
+    }
+    if !has_declared_scene(cfg, scene) {
+        return false;
+    }
+    for sa in cfg.scene_actions {
+        if sa.scene == scene && sa.action == action {
+            return true;
+        }
+    }
+    false
+}
+
+pub total fn can_choose(cfg: DeviceConfig, scene: u64, action: u64) -> bool {
+    if is_builtin_action(action) {
+        is_offered_builtin(cfg, action)
+    } else {
+        has_scene_action(cfg, scene, action)
+    }
+}
+
+pub total fn find_chosen_raw(
+    chosen: List<ChosenEntry>,
+    scene: u64,
+    key: u64,
+    press: Press,
+) -> Option<ChosenEntry> {
+    for ce in chosen {
+        if ce.scene == scene && ce.key == key && press_eq(ce.press, press) {
+            return Some(ce);
+        }
+    }
+    None
+}
+
+pub total fn find_chosen(
+    cfg: DeviceConfig,
+    chosen: List<ChosenEntry>,
+    scene: u64,
+    key: u64,
+    press: Press,
+) -> u64 {
+    match find_chosen_raw(chosen, scene, key, press) {
+        Some(ce) => {
+            if can_choose(cfg, scene, ce.action) {
+                ce.action
+            } else {
+                255u64
+            }
+        }
+        None => 255u64,
+    }
+}
+
+pub total fn meaning_for_key(
+    cfg: DeviceConfig,
+    chosen: List<ChosenEntry>,
+    scene: u64,
+    k: KeyDef,
+    press: Press,
+) -> u64 {
+    if k.fixed {
+        return key_default(k, press);
+    }
+    if press_eq(press, Press::Long) && !k.holds {
+        return 0u64;
+    }
+    let mut scene_act = 255u64;
+    let mut global_act = 255u64;
+    for ce in chosen {
+        if ce.key == k.id && press_eq(ce.press, press) {
+            if scene != 0u64 && ce.scene == scene && scene_act == 255u64 {
+                scene_act = ce.action;
+            } else if ce.scene == 0u64 && global_act == 255u64 {
+                global_act = ce.action;
+            }
+        }
+    }
+    let mut a = 255u64;
+    if scene_act != 255u64 && can_choose(cfg, scene, scene_act) {
+        a = scene_act;
+    }
+    if a == 255u64 && global_act != 255u64 && can_choose(cfg, 0u64, global_act) {
+        a = global_act;
+    }
+    if a == 255u64 && scene != 0u64 {
+        for bs in cfg.board_scenes {
+            if a == 255u64 && bs.key == k.id && bs.scene == scene {
+                a = board_scene_act(bs, press);
+            }
+        }
+    }
+    if a == 255u64 {
+        key_default(k, press)
+    } else {
+        a
+    }
+}
+
+pub total fn meaning(
+    cfg: DeviceConfig,
+    chosen: List<ChosenEntry>,
+    scene: u64,
+    key_id: u64,
+    press: Press,
+) -> u64 {
+    match find_present_key(cfg, key_id) {
+        Some(k) => meaning_for_key(cfg, chosen, scene, k, press),
+        None => 0u64,
+    }
+}
+
+pub total fn scene_has_action(
+    cfg: DeviceConfig,
+    chosen: List<ChosenEntry>,
+    scene: u64,
+    action: u64,
+) -> bool {
+    for k in cfg.keys {
+        if !k.missing {
+            if meaning_for_key(cfg, chosen, scene, k, Press::Short) == action
+                || meaning_for_key(cfg, chosen, scene, k, Press::Long) == action
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub total fn check_one_scene(
+    cfg: DeviceConfig,
+    chosen: List<ChosenEntry>,
+    scene: u64,
+) -> KeysAnswer {
+    let mut has_back = false;
+    let mut has_home = false;
+    for k in cfg.keys {
+        if !k.missing {
+            let s_act = meaning_for_key(cfg, chosen, scene, k, Press::Short);
+            let l_act = meaning_for_key(cfg, chosen, scene, k, Press::Long);
+            if s_act == 1u64 || l_act == 1u64 {
+                has_back = true;
+            }
+            if s_act == 128u64 || l_act == 128u64 {
+                has_home = true;
+            }
+            if has_back && has_home {
+                return KeysAnswer::Done;
+            }
+        }
+    }
+    if has_back {
+        KeysAnswer::NoHome(scene)
+    } else {
+        KeysAnswer::NoBack(scene)
+    }
+}
+
+pub total fn check_all_scenes(cfg: DeviceConfig, chosen: List<ChosenEntry>) -> KeysAnswer {
+    let g = check_one_scene(cfg, chosen, 0u64);
+    if !is_done(g) {
+        return g;
+    }
+    let mut checked: List<u64> = [0u64];
+    for s in cfg.declared_scenes {
+        if !checked.contains(s) {
+            let r = check_one_scene(cfg, chosen, s);
+            if !is_done(r) {
+                return r;
+            }
+            checked.push(s);
+        }
+    }
+    for bs in cfg.board_scenes {
+        if !checked.contains(bs.scene) {
+            let r = check_one_scene(cfg, chosen, bs.scene);
+            if !is_done(r) {
+                return r;
+            }
+            checked.push(bs.scene);
+        }
+    }
+    for ce in chosen {
+        if !checked.contains(ce.scene) {
+            let r = check_one_scene(cfg, chosen, ce.scene);
+            if !is_done(r) {
+                return r;
+            }
+            checked.push(ce.scene);
+        }
+    }
+    KeysAnswer::Done
+}
+
+pub total fn initial_state_valid(cfg: DeviceConfig, initial_chosen: List<ChosenEntry>) -> bool {
+    if cfg.keys.len() > 32 || initial_chosen.len() > 48 {
+        return false;
+    }
+    let mut seen_keys: List<u64> = [];
+    for k in cfg.keys {
+        if seen_keys.contains(k.id) {
+            return false;
+        }
+        seen_keys.push(k.id);
+    }
+    let mut seen_scenes: List<u64> = [];
+    for s in cfg.declared_scenes {
+        if s == 0u64 || seen_scenes.contains(s) {
+            return false;
+        }
+        seen_scenes.push(s);
+    }
+    for bs in cfg.board_scenes {
+        if bs.scene == 0u64 {
+            return false;
+        }
+    }
+    for sa in cfg.scene_actions {
+        if sa.scene == 0u64 || sa.action < 64u64 || sa.action > 127u64 {
+            return false;
+        }
+    }
+    if !cfg.changeable && initial_chosen.len() > 0 {
+        return false;
+    }
+    let mut seen_chosen: List<(u64, u64, u64)> = [];
+    for ce in initial_chosen {
+        if ce.action == 255u64 {
+            return false;
+        }
+        let k_opt = find_present_key(cfg, ce.key);
+        match k_opt {
+            Some(k) => {
+                if k.fixed || (press_eq(ce.press, Press::Long) && !k.holds) {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+        let triple = (ce.scene, ce.key, press_code(ce.press));
+        if seen_chosen.contains(triple) {
+            return false;
+        }
+        seen_chosen.push(triple);
+    }
+    is_done(check_all_scenes(cfg, initial_chosen))
+}
+
+pub total fn has_chosen_entry(
+    chosen: List<ChosenEntry>,
+    scene: u64,
+    key: u64,
+    press: Press,
+) -> bool {
+    for ce in chosen {
+        if ce.scene == scene && ce.key == key && press_eq(ce.press, press) {
+            return true;
+        }
+    }
+    false
+}
+
+pub total fn remove_chosen(
+    chosen: List<ChosenEntry>,
+    scene: u64,
+    key: u64,
+    press: Press,
+) -> List<ChosenEntry> {
+    let n = chosen.len();
+    if n == 0 {
+        return chosen;
+    }
+    let mut found = false;
+    let mut target_idx = 0;
+    let mut i = 0;
+    for ce in chosen {
+        if !found && ce.scene == scene && ce.key == key && press_eq(ce.press, press) {
+            found = true;
+            target_idx = i;
+        }
+        i = i + 1;
+    }
+    if !found {
+        return chosen;
+    }
+    let last_opt = chosen.get(n - 1);
+    let mut out: List<ChosenEntry> = [];
+    let mut k = 0;
+    for ce in chosen {
+        if k + 1 == n {
+            // drop trailing slot (either deleted or moved into target_idx)
+        } else if k == target_idx {
+            match last_opt {
+                Some(last_ce) => {
+                    out.push(last_ce);
+                }
+                None => {}
+            }
+        } else {
+            out.push(ce);
+        }
+        k = k + 1;
+    }
+    out
+}
+
+pub total fn replace_chosen(
+    chosen: List<ChosenEntry>,
+    scene: u64,
+    key: u64,
+    press: Press,
+    action: u64,
+) -> List<ChosenEntry> {
+    let mut out: List<ChosenEntry> = [];
+    for ce in chosen {
+        if ce.scene == scene && ce.key == key && press_eq(ce.press, press) {
+            out.push(ChosenEntry {
+                scene: scene,
+                key: key,
+                press: press,
+                action: action,
+            });
+        } else {
+            out.push(ce);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 4. Contract, Laws, and Reference Model
+// ---------------------------------------------------------------------------
+
+contract apply_keys_op(
+    cfg: DeviceConfig,
+    initial_chosen: List<ChosenEntry>,
+    op: KeysOp,
+) -> KeysOpOutcome
+    requires initial_state_valid(cfg, initial_chosen)
+
+law non_changeable_denied(
+    cfg: DeviceConfig,
+    initial_chosen: List<ChosenEntry>,
+    op: KeysOp,
+) for apply_keys_op
+    requires !cfg.changeable
+{
+    let out = apply_keys_op(cfg, initial_chosen, op);
+    out.err == KeysErr::Denied
+        && out.unchanged_on_refuse
+        && out.post_chosen_count == chosen_count(initial_chosen)
+}
+
+law safety_preserved(
+    cfg: DeviceConfig,
+    initial_chosen: List<ChosenEntry>,
+    op: KeysOp,
+) for apply_keys_op {
+    let out = apply_keys_op(cfg, initial_chosen, op);
+    out.all_scenes_safe
+}
+
+law refused_rolls_back(
+    cfg: DeviceConfig,
+    initial_chosen: List<ChosenEntry>,
+    op: KeysOp,
+) for apply_keys_op {
+    let out = apply_keys_op(cfg, initial_chosen, op);
+    if out.err != KeysErr::Ok || !is_done(out.answer) {
+        out.unchanged_on_refuse
+            && out.post_chosen_count == chosen_count(initial_chosen)
+    } else {
+        true
+    }
+}
+
+law fixed_key_denied(
+    cfg: DeviceConfig,
+    initial_chosen: List<ChosenEntry>,
+    op: KeysOp,
+) for apply_keys_op {
+    let out = apply_keys_op(cfg, initial_chosen, op);
+    let target_is_fixed = match op {
+        KeysOp::Set(r) => has_key(cfg, r.key) && is_known_scene(cfg, r.scene) && is_fixed_key(cfg, r.key),
+        KeysOp::Reset => false,
+    };
+    if cfg.changeable && target_is_fixed {
+        out.err == KeysErr::Denied
+    } else {
+        true
+    }
+}
+
+pub total fn apply_keys_op_model(
+    cfg: DeviceConfig,
+    initial_chosen: List<ChosenEntry>,
+    op: KeysOp,
+) -> KeysOpOutcome
+    implements apply_keys_op
+{
+    if !cfg.changeable {
+        return KeysOpOutcome {
+            err: KeysErr::Denied,
+            answer: KeysAnswer::Done,
+            effective_target: 0u64,
+            post_chosen_count: chosen_count(initial_chosen),
+            all_scenes_safe: true,
+            unchanged_on_refuse: true,
+        };
+    }
+
+    match op {
+        KeysOp::Reset => {
+            let empty_chosen: List<ChosenEntry> = [];
+            let ans = check_all_scenes(cfg, empty_chosen);
+            if is_done(ans) {
+                KeysOpOutcome {
+                    err: KeysErr::Ok,
+                    answer: KeysAnswer::Done,
+                    effective_target: 0u64,
+                    post_chosen_count: 0u64,
+                    all_scenes_safe: true,
+                    unchanged_on_refuse: true,
+                }
+            } else {
+                KeysOpOutcome {
+                    err: KeysErr::Ok,
+                    answer: ans,
+                    effective_target: 0u64,
+                    post_chosen_count: chosen_count(initial_chosen),
+                    all_scenes_safe: is_done(check_all_scenes(cfg, initial_chosen)),
+                    unchanged_on_refuse: true,
+                }
+            }
+        }
+        KeysOp::Set(req) => {
+            let k = match find_present_key(cfg, req.key) {
+                Some(found_k) => found_k,
+                None => {
+                    return KeysOpOutcome {
+                        err: KeysErr::NotFound,
+                        answer: KeysAnswer::Done,
+                        effective_target: 0u64,
+                        post_chosen_count: chosen_count(initial_chosen),
+                        all_scenes_safe: is_done(check_all_scenes(cfg, initial_chosen)),
+                        unchanged_on_refuse: true,
+                    };
+                }
+            };
+            if !is_known_scene(cfg, req.scene) {
+                return KeysOpOutcome {
+                    err: KeysErr::NotFound,
+                    answer: KeysAnswer::Done,
+                    effective_target: 0u64,
+                    post_chosen_count: chosen_count(initial_chosen),
+                    all_scenes_safe: is_done(check_all_scenes(cfg, initial_chosen)),
+                    unchanged_on_refuse: true,
+                };
+            }
+            if k.fixed || (press_eq(req.press, Press::Long) && !k.holds) {
+                return KeysOpOutcome {
+                    err: KeysErr::Denied,
+                    answer: KeysAnswer::Done,
+                    effective_target: 0u64,
+                    post_chosen_count: chosen_count(initial_chosen),
+                    all_scenes_safe: is_done(check_all_scenes(cfg, initial_chosen)),
+                    unchanged_on_refuse: true,
+                };
+            }
+            if req.action != 255u64 && !can_choose(cfg, req.scene, req.action) {
+                return KeysOpOutcome {
+                    err: KeysErr::NotFound,
+                    answer: KeysAnswer::Done,
+                    effective_target: 0u64,
+                    post_chosen_count: chosen_count(initial_chosen),
+                    all_scenes_safe: is_done(check_all_scenes(cfg, initial_chosen)),
+                    unchanged_on_refuse: true,
+                };
+            }
+            let eff_action = if req.scene == 0u64 && req.action == key_default(k, req.press) {
+                255u64
+            } else {
+                req.action
+            };
+            let entry_exists = has_chosen_entry(initial_chosen, req.scene, req.key, req.press);
+            let cand = if eff_action == 255u64 {
+                if entry_exists {
+                    remove_chosen(initial_chosen, req.scene, req.key, req.press)
+                } else {
+                    initial_chosen
+                }
+            } else {
+                if !entry_exists && initial_chosen.len() >= 48 {
+                    return KeysOpOutcome {
+                        err: KeysErr::Quota,
+                        answer: KeysAnswer::Done,
+                        effective_target: 0u64,
+                        post_chosen_count: chosen_count(initial_chosen),
+                        all_scenes_safe: is_done(check_all_scenes(cfg, initial_chosen)),
+                        unchanged_on_refuse: true,
+                    };
+                }
+                if entry_exists {
+                    replace_chosen(initial_chosen, req.scene, req.key, req.press, eff_action)
+                } else {
+                    let mut next = initial_chosen;
+                    next.push(ChosenEntry {
+                        scene: req.scene,
+                        key: req.key,
+                        press: req.press,
+                        action: eff_action,
+                    });
+                    next
+                }
+            };
+            let ans = check_all_scenes(cfg, cand);
+            if is_done(ans) {
+                KeysOpOutcome {
+                    err: KeysErr::Ok,
+                    answer: KeysAnswer::Done,
+                    effective_target: meaning_for_key(cfg, cand, req.scene, k, req.press),
+                    post_chosen_count: chosen_count(cand),
+                    all_scenes_safe: true,
+                    unchanged_on_refuse: true,
+                }
+            } else {
+                KeysOpOutcome {
+                    err: KeysErr::Ok,
+                    answer: ans,
+                    effective_target: meaning_for_key(cfg, initial_chosen, req.scene, k, req.press),
+                    post_chosen_count: chosen_count(initial_chosen),
+                    all_scenes_safe: is_done(check_all_scenes(cfg, initial_chosen)),
+                    unchanged_on_refuse: true,
+                }
+            }
+        }
+    }
+}

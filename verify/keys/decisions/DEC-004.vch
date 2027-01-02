@@ -1,0 +1,26 @@
+decision DEC_KEYS_004 for apply_keys_op {
+    input: (
+        DeviceConfig {
+            changeable: true,
+            light: true,
+            keys: [
+                KeyDef { id: 0u64, missing: false, holds: true, fixed: true, short_act: 134u64, long_act: 135u64 },
+                KeyDef { id: 9u64, missing: false, holds: true, fixed: false, short_act: 1u64, long_act: 128u64 },
+            ],
+            board_scenes: [],
+            declared_scenes: [],
+            scene_actions: [],
+        },
+        [],
+        KeysOp::Set(SetReq { scene: 0u64, key: 0u64, press: Press::Short, action: 1u64 }),
+    ),
+    expect: KeysOpOutcome {
+        err: KeysErr::Denied,
+        answer: KeysAnswer::Done,
+        effective_target: 0u64,
+        post_chosen_count: 0u64,
+        all_scenes_safe: true,
+        unchanged_on_refuse: true,
+    },
+    rationale: "Setting a CART_KEYS_FIXED key (POWER) returns KeysErr::Denied even when changeable == true",
+}

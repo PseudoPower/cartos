@@ -111,6 +111,8 @@ if(HL_CARTS)
 endif()
 
 cartos_headless_test(test_keys cartos_key_tables)
+cartos_headless_test(test_keys_oracle cartos_mod_keys)
+target_include_directories(test_keys_oracle PRIVATE ${PROJECT_SOURCE_DIR}/tests/vouch_gen)
 
 # ---- .cart format, loaders and the VM runner ----
 add_library(cartos_headless_cart_build STATIC cart_build.c)

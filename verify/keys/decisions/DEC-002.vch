@@ -1,0 +1,26 @@
+decision DEC_KEYS_002 for apply_keys_op {
+    input: (
+        DeviceConfig {
+            changeable: true,
+            light: true,
+            keys: [
+                KeyDef { id: 9u64, missing: false, holds: true, fixed: false, short_act: 1u64, long_act: 128u64 },
+                KeyDef { id: 10u64, missing: false, holds: true, fixed: false, short_act: 4u64, long_act: 0u64 },
+            ],
+            board_scenes: [],
+            declared_scenes: [1u64],
+            scene_actions: [],
+        },
+        [],
+        KeysOp::Set(SetReq { scene: 0u64, key: 9u64, press: Press::Short, action: 2u64 }),
+    ),
+    expect: KeysOpOutcome {
+        err: KeysErr::Ok,
+        answer: KeysAnswer::NoBack(0u64),
+        effective_target: 1u64,
+        post_chosen_count: 0u64,
+        all_scenes_safe: true,
+        unchanged_on_refuse: true,
+    },
+    rationale: "Removing the last BACK key in global scene 0 is refused by settle with NoBack(0) and rolled back",
+}

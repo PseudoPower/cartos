@@ -1,0 +1,48 @@
+[project]
+name = "cartos_keys"
+files = ["specs/keys_rules.vch"]
+decisions = "decisions"
+domain = "domain.toml"
+certs_lock = "vouch.certs.lock"
+
+[layout]
+specs = ["specs/keys_rules.vch"]
+proofs = ["proofs/keys_laws.vpf"]
+
+[assumptions]
+allowed = []
+
+[[proofs]]
+kind = "vpf"
+path = "proofs/keys_laws.vpf"
+target = "apply_keys_op_model"
+
+[[gates]]
+target = "apply_keys_op_model"
+property = "law:non_changeable_denied"
+allow_evidence = ["Proved"]
+
+[[gates]]
+target = "apply_keys_op_model"
+property = "decisions"
+allow_evidence = ["ProvedClosed"]
+
+[[gates]]
+target = "apply_keys_op_model"
+property = "law:safety_preserved"
+allow_evidence = ["BoundedVerified"]
+
+[[gates]]
+target = "apply_keys_op_model"
+property = "law:refused_rolls_back"
+allow_evidence = ["BoundedVerified"]
+
+[[gates]]
+target = "apply_keys_op_model"
+property = "law:fixed_key_denied"
+allow_evidence = ["BoundedVerified"]
+
+[[gates]]
+target = "apply_keys_op_model"
+property = "resource_bound"
+allow_evidence = ["UnknownAllowed"]

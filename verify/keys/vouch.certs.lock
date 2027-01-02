@@ -1,0 +1,23 @@
+schema = "vouch-certs-lock-v1"
+vcl_version = "vcl-k2-v2"
+
+[[entries]]
+kind = "vpf"
+proof_path = "proofs/keys_laws.vpf"
+proof_sha256 = "5db7f31935c203db47b4d9da3b8ccb674fac54411996c51de86e63eccc556568"
+vcl_version = "vcl-k2-v2"
+theorem_id = "apply_keys_op_model::non_changeable_denied"
+property_kind = "ContractLaw"
+obligation_id = "law:apply_keys_op/non_changeable_denied@apply_keys_op_model"
+obligation_digest = "bdf6d9cd1e626ff5ff61ad9a04cf293b787199c604cc541dd038049c5d86b36f"
+target_name = "apply_keys_op_model"
+target_digest = "5ff12144f3ab9aabd3d21a1762c703cc866ff3a78870ebbf57efe51d72b5f349"
+env_digest = "a3915719d4231051b10b6487798a38232da06c23a0c6d2b95684ea310eafddbb"
+proof_digest = "304cae3f38200d863a3782f5d03215acf682b89ff20de7343c8b77d54ad19ee8"
+proved_proposition = "(forall cfg: Struct#4. (forall initial_chosen: List<Struct#3>. (forall op: Enum#3. (initial_state_valid(cfg, initial_chosen) ==> ((!cfg.#0) ==> (let v$200003: Struct#6 = apply_keys_op_model(cfg, initial_chosen, op) in (if (if (v$200003.#0 == KeysErr::Denied) then v$200003.#5 else false) then (v$200003.#3 == chosen_count(initial_chosen)) else false)))))))"
+proof_source = "vpf"
+assumptions = [
+    "SIR-to-VCL lowering faithfully preserves source program semantics",
+    "Frontend and SIR-to-VCL lowering faithfully translate source contract/law obligation into VCL goal",
+]
+

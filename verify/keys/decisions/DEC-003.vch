@@ -1,0 +1,26 @@
+decision DEC_KEYS_003 for apply_keys_op {
+    input: (
+        DeviceConfig {
+            changeable: true,
+            light: true,
+            keys: [
+                KeyDef { id: 1u64, missing: false, holds: false, fixed: false, short_act: 128u64, long_act: 0u64 },
+                KeyDef { id: 9u64, missing: false, holds: true, fixed: false, short_act: 1u64, long_act: 128u64 },
+            ],
+            board_scenes: [],
+            declared_scenes: [1u64],
+            scene_actions: [SceneActionDef { scene: 1u64, action: 64u64 }],
+        },
+        [ChosenEntry { scene: 1u64, key: 9u64, press: Press::Long, action: 64u64 }],
+        KeysOp::Set(SetReq { scene: 0u64, key: 1u64, press: Press::Short, action: 2u64 }),
+    ),
+    expect: KeysOpOutcome {
+        err: KeysErr::Ok,
+        answer: KeysAnswer::NoHome(1u64),
+        effective_target: 128u64,
+        post_chosen_count: 1u64,
+        all_scenes_safe: true,
+        unchanged_on_refuse: true,
+    },
+    rationale: "Removing global BOOT=HOME passes scene 0 (via key 9 long) but leaves reading scene 1 without HOME -> NoHome(1) rollback",
+}
