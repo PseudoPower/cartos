@@ -1855,6 +1855,7 @@ bool cart_ui_lvgl_focused(const cart_ui_lvgl_t *ui, const char *needle)
 
 typedef struct {
     lv_area_t at[GREY_MAX];
+    bool      below[GREY_MAX]; /* a sheet: rough for a while */
     uint32_t  count;
 } grey_t;
 
@@ -1866,7 +1867,7 @@ static void find_grey(const cart_ui_lvgl_t *ui, grey_t *out)
     for (uint32_t i = 0u; i < t->count && !ui->notice && out->count < GREY_MAX; ++i) {
         const node_t *n = &t->node[i];
         if ((n->kind != CART_UI_CANVAS && n->kind != CART_UI_IMAGE) || !all_up(t, n, false)) continue;
-        if (front != 0u && !is_inside(t, n->id, front)) continue; /* rough below a sheet, for a while */
+        out->below[out->count] = front != 0u && !is_inside(t, n->id, front);
         lv_obj_get_coords(n->obj, &out->at[out->count++]);
     }
 }
@@ -1878,19 +1879,22 @@ static void sharpen(const cart_ui_lvgl_t *ui, const lv_area_t *a, uint8_t *pixel
     find_grey(ui, &grey);
     for (int32_t y = a->y1; y <= a->y2; ++y, pixels += stride) {
         for (int32_t x = a->x1, end; x <= a->x2; x = end) {
-            bool keep = false;
+            bool keep = false, in = false;
+            uint8_t ink = INK_BELOW;
             end = a->x2 + 1;
-            for (uint32_t i = 0u; i < grey.count && !keep; ++i) {
+            for (uint32_t i = 0u; i < grey.count && !in; ++i) {
                 const lv_area_t *g = &grey.at[i];
                 if (y < g->y1 || y > g->y2 || x > g->x2) continue;
                 if (x < g->x1) {
                     if (g->x1 < end) end = g->x1;
                 } else {
-                    keep = true;
+                    in = true;
+                    keep = !grey.below[i];
+                    ink = 128u; /* a light picture stays light */
                     if (g->x2 + 1 < end) end = g->x2 + 1;
                 }
             }
-            for (int32_t i = x; i < end && !keep; ++i) pixels[i - a->x1] = pixels[i - a->x1] < INK_BELOW ? 0u : 255u;
+            for (int32_t i = x; i < end && !keep; ++i) pixels[i - a->x1] = pixels[i - a->x1] < ink ? 0u : 255u;
         }
     }
 }

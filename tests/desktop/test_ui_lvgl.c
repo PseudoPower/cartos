@@ -1326,6 +1326,36 @@ static void test_two_tones(void)
 
 static uint32_t grey_at(int32_t x, int32_t y) { return cart_soft_panel_grey(&panel, (uint32_t)x, (uint32_t)y); }
 
+/* A light picture below a sheet goes white and not black, and comes back. */
+static void test_light_below_sheet(void)
+{
+    two_tone = true;
+    boot(CART_PIX_L8);
+    canvas_tree();
+    static uint8_t light[W * H];
+    memset(light, 0xDD, sizeof(light));
+    static cart_surface_desc_t page = {.width = W, .height = H, .stride = W, .fmt = CART_PIX_L8, .pixels = light,
+                                       .pixel_bytes = sizeof(light)};
+    assert(show(cart_handle_create(env.host, CART_TYPE_SURFACE, CART_SCOPE_APP, &page, NULL, NULL)) == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(grey_at(W / 2, H / 2) == 0xDDu);
+    begin();
+    cart_ui_put_create(&w, 4u, CART_UI_BOTTOM_SHEET, 1u);
+    text(4u, CART_UI_PROP_TEXT, "sheet");
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    uint32_t dark = 0u;
+    for (uint32_t i = 0u; i < W; ++i) dark += grey_at((int32_t)i, H / 3) == 0u;
+    assert(dark == 0u && greys() == 0u);
+    begin();
+    cart_ui_put_remove(&w, 4u);
+    assert(send() == CART_OK);
+    (void)cart_ui_lvgl_tick(ui);
+    assert(grey_at(W / 2, H / 2) == 0xDDu);
+    finish();
+    two_tone = false;
+}
+
 /* 9 mm are 78 of these pixels. Whatever is pressed turns black under the finger, and
  * of a row of steps only the button. */
 static void test_fingers(void)
@@ -1611,6 +1641,7 @@ int main(void)
     test_fingers();
     test_status_bar();
     test_two_tones();
+    test_light_below_sheet();
     test_bar_estimates();
     test_soft_keys();
     test_visual();
