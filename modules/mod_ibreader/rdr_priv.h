@@ -198,6 +198,31 @@ void       rdr_words_free(rdr_dict_t *k);
 bool       rdr_words_has(const rdr_dict_t *k, const char *w, uint32_t n);
 cart_err_t rdr_words_set(rdr_dict_t *k, const rdr_writer_t *by, const char *w, uint32_t n, bool on);
 
+/* ---- rdr_remote.c: a book of another module. Worker only ---- */
+#define RDR_SLOTS 3u /* chapters open at once: this, the next, and one that replaces either */
+struct rdr_doc;
+typedef struct {
+    struct rdr_doc *doc;
+    void           *file; /* NULL = free */
+    uint64_t        size;
+    ikb_io_t        io;
+} rdr_slot_t;
+
+typedef struct {
+    void               *book;
+    cart_book_t         info;
+    uint64_t           *sums;
+    uint32_t           *uid;
+    atomic_uint        *length;  /* of its text + 1, 0 = not known. Any thread */
+    rdr_slot_t          slot[RDR_SLOTS];
+    cart_book_part_t    part;    /* too large for the stack */
+    cart_book_chapter_t chapter;
+    cart_book_mark_t   *mark;
+    uint32_t            marks, cap;
+    uint32_t            marked;  /* chapter + 1 they are of */
+    uint32_t            rev;
+} rdr_remote_t;
+
 /* ---- Pages ---- */
 typedef struct {
     uint16_t            width;
@@ -221,12 +246,13 @@ typedef struct {
     uint32_t            last;
     uint32_t            rev;     /* of the marks on it */
     uint32_t            words;   /* and of the known words */
+    uint32_t            others;  /* and of the marks of others */
     uint32_t            sel_from, sel_to; /* selected on it, 0 and 0 = nothing */
     uint8_t             rows[];
 } rdr_page_t;
 
 /* ---- rdr_doc.c ---- */
-typedef struct {
+typedef struct rdr_doc {
     atomic_uint        refs;
     mod_ibreader_t    *m;
     cart_host_t       *host;
@@ -244,6 +270,8 @@ typedef struct {
     uint8_t            uri[CART_READER_URI_MAX];
     ikb_io_t           io;
     bool               is_epub;
+    bool               is_remote;
+    cart_book_api_t    books;
     rdr_progress_t     left;   /* how it was left; not changed after OPEN */
     rdr_progress_t     now;    /* worker: and how it is */
     uint8_t            place_file[RDR_PLACE_FILE]; /* OPEN only */
@@ -257,6 +285,7 @@ typedef struct {
             rd_ikb_source_t index;
         } ikb;
         rdr_epub_t epub;
+        rdr_remote_t remote;
     };
     bool               shelved; /* an EPUB whose chapters are kept on the card */
     char               finished[17]; /* key of the file that is open instead of the archive */
@@ -314,6 +343,18 @@ cart_err_t rdr_marks_remove(rdr_doc_t *d, const rdr_writer_t *by, uint32_t mark)
 cart_err_t rdr_marks_list(rdr_doc_t *d, const cart_reader_toc_req_t *q, cart_wr_t *entries, cart_reader_marks_head_t *head);
 /* data NULL: only the length. */
 cart_err_t rdr_marks_note(rdr_doc_t *d, uint32_t mark, uint8_t *data, size_t cap, size_t *len);
+
+/* True if the name of the document leads to another module; where the rest begins. */
+bool       rdr_remote_is(const rdr_doc_t *d, size_t *name);
+cart_err_t rdr_remote_open(rdr_doc_t *d, size_t name);
+void       rdr_remote_close(rdr_doc_t *d);
+cart_err_t rdr_remote_there(rdr_doc_t *d, uint32_t chapter);
+/* Until the next call. */
+const cart_book_chapter_t *rdr_remote_chapter(rdr_doc_t *d, uint32_t i);
+void       rdr_remote_length(rdr_doc_t *d, uint32_t chapter, uint32_t size);
+uint32_t   rdr_remote_rev(const rdr_doc_t *d);
+void       rdr_remote_marks(rdr_doc_t *d, const rdr_text_t *t);
+const cart_book_mark_t *rdr_remote_mark_at(const rdr_doc_t *d, uint32_t chapter, uint32_t offset);
 
 /* ---- rdr_paint.c: what is drawn over a page, and what is under a finger ---- */
 void       rdr_paint(rdr_doc_t *d, rdr_page_t *page);

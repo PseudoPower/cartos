@@ -11,6 +11,7 @@
  * One worker lays out and draws; the main thread only checks, charges and
  * queues. Every document has one fixed budget for whatever ibreader allocates.
  * Pages are charged one by one and live until their last reader lets go. */
+#include "cart_book.h"
 #include "cart_file.h"
 #include "cart_font.h"
 #include "cart_host.h"
@@ -25,6 +26,7 @@ typedef struct {
     cart_file_api_t       files; /* open may be NULL: blobs only */
     cart_store_api_t      store; /* both may be empty; in the same place as files */
     cart_dir_api_t        dirs;  /* called from the worker */
+    cart_book_api_t       books; /* may be empty; for names with a colon */
     cart_font_t          *font;  /* shared; NULL draws everything with ibreader's built-in
                                     bitmaps, which look the same everywhere */
     bool                  two_tone; /* paper: letters without shades, which look pale there */

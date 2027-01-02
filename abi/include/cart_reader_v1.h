@@ -77,6 +77,10 @@
  * can be kept, VERSION when a later version has written the file. An operation
  * that fails has changed nothing.
  *
+ * A name like "weread:695233" is a book of another service, chapters of which may
+ * still be missing. RENDER and LOAD_CHAPTER of one of them fail with NOT_FOUND: ask
+ * that service for it and try again. What others have marked has fine dots below.
+ *
  * With a vocabulary other than 0, less common words of an English book have a
  * short meaning above them, unless KNOW has said that they are known. Words come
  * from a dictionary on the card. */
@@ -464,7 +468,10 @@ static inline bool cart_reader_select_decode(const uint8_t *buf, size_t len, car
     return cart_rd_done(&r) && h <= CART_READER_SELECT_GRAB;
 }
 
-enum { CART_READER_SELECTION_WORD = 1u << 0 /* worth a LOOKUP */ };
+enum {
+    CART_READER_SELECTION_WORD = 1u << 0,  /* worth a LOOKUP */
+    CART_READER_SELECTION_OTHERS = 1u << 1 /* mark is a number of the service the book is from */
+};
 
 /* length 0: nothing is selected. top and bottom are where it is on the page. */
 typedef struct {
@@ -498,7 +505,7 @@ static inline bool cart_reader_selection_decode(const uint8_t *buf, size_t len, 
     out->top = cart_rd_u16(&r);
     out->bottom = cart_rd_u16(&r);
     out->flags = cart_rd_u16(&r);
-    return cart_rd_done(&r) && out->style <= 3u && out->flags <= CART_READER_SELECTION_WORD;
+    return cart_rd_done(&r) && out->style <= 3u && out->flags <= (CART_READER_SELECTION_WORD | CART_READER_SELECTION_OTHERS);
 }
 
 typedef enum {

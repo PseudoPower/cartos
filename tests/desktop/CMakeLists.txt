@@ -68,6 +68,11 @@ target_compile_options(test_marks PRIVATE -Wno-frame-larger-than)
 cartos_desktop_test(test_words
     cartos_test_driver cartos_mod_ibreader ibreader::reader cartos_port_posix cartos_epub_gen)
 target_compile_options(test_words PRIVATE -Wno-frame-larger-than)
+cartos_desktop_test(test_remote
+    cartos_test_driver cartos_mod_ibreader ibreader::reader cartos_port_posix cartos_epub_gen)
+target_compile_options(test_remote PRIVATE -Wno-frame-larger-than)
+target_compile_definitions(test_remote PRIVATE BOOK="${books}/book.ikb")
+add_dependencies(test_remote cartos_books)
 cartos_desktop_test(test_timer cartos_test_driver cartos_mod_timer)
 cartos_desktop_test(test_settings cartos_test_driver cartos_mod_settings)
 cartos_desktop_test(test_power cartos_test_driver cartos_mod_power)

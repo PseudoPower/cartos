@@ -369,6 +369,7 @@ static cart_err_t doc_new(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
     d->store = m->cfg.store;
     d->dirs = m->cfg.dirs;
     d->dict = &m->dict;
+    d->books = m->cfg.books;
     d->urgent = &m->urgent;
     d->images = rdr_image_decoder(&d->budget);
     if (m->cfg.font) rdr_font_init(&d->faces, m->cfg.font, m->cfg.two_tone, &d->font);

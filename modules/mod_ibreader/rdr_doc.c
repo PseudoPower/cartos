@@ -175,6 +175,7 @@ static uint64_t id_of_ikb(const ikb_header_t *h)
 
 uint32_t rdr_doc_uid(const rdr_doc_t *d, uint32_t chapter)
 {
+    if (d->is_remote) return d->remote.uid[chapter];
     return d->is_epub ? chapter : d->ikb.index.chapter_uids[chapter];
 }
 
@@ -262,14 +263,42 @@ static bool is_english(rdr_doc_t *d)
 {
     bool is = false;
     const ikb_alloc_t alloc = allocator(d);
-    if (d->is_epub) (void)on_meta(IKB_META_LANG, (const uint8_t *)d->epub.lang, (uint16_t)strlen(d->epub.lang), 0u, false, &is);
+    if (d->is_remote) is = d->remote.info.english;
+    else if (d->is_epub) (void)on_meta(IKB_META_LANG, (const uint8_t *)d->epub.lang, (uint16_t)strlen(d->epub.lang), 0u, false, &is);
     else (void)ikb_read_meta(&d->ikb.book, &alloc, on_meta, &is);
     (void)explain(d, IKB_OK);
     return is;
 }
 
+/* Where the book begins, or where its own service has the reader. */
+static void first_place(rdr_doc_t *d)
+{
+    const cart_book_t *b = &d->remote.info;
+    if (d->is_remote && d->place.offset != RDR_LEFT_PLACE && b->chapter < d->chapters) {
+        d->place = (cart_reader_loc_t){b->chapter, b->offset};
+    }
+}
+
+static cart_err_t open_remote(rdr_doc_t *d, size_t name)
+{
+    const cart_err_t err = rdr_remote_open(d, name);
+    d->budget.refused = false;
+    if (err != CART_OK) return err;
+    if (d->store.create) {
+        d->left.book = rdr_hash(0u, d->remote.info.id, strlen(d->remote.info.id));
+        find_chapter(d);
+        rdr_marks_load(d);
+    }
+    first_place(d);
+    rdr_dict_look(d->dict);
+    d->english = is_english(d);
+    return CART_OK;
+}
+
 cart_err_t rdr_doc_open(rdr_doc_t *d)
 {
+    size_t name;
+    if (rdr_remote_is(d, &name)) return open_remote(d, name);
     if (!d->copy) {
         const cart_err_t err = d->files.open(d->files.ctx, (const char *)d->uri, d->uri_len, &d->file, &d->size);
         if (err != CART_OK) {
@@ -301,7 +330,8 @@ void rdr_doc_close(rdr_doc_t *d)
     end_session(d);
     rdr_marks_free(d);
     if (d->shelved) rdr_shelf_close(&d->shelf);
-    if (d->is_epub) rdr_epub_close(&d->epub);
+    if (d->is_remote) rdr_remote_close(d);
+    else if (d->is_epub) rdr_epub_close(&d->epub);
     else rd_source_ikb_free(&d->ikb.index);
     if (d->file) d->files.close(d->files.ctx, d->file);
     d->file = NULL;
@@ -511,6 +541,10 @@ static uint32_t at_chapter(const rdr_doc_t *d) { return d->session.cur.chapter_i
 cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, rdr_page_t *page)
 {
     page->drawn = false;
+    if (d->is_remote) {
+        const cart_err_t there = rdr_remote_there(d, at.chapter);
+        if (there != CART_OK) return there;
+    }
     ikb_err_t err = seek(d, v, at);
     if (err == IKB_ERR_CRC || err == IKB_ERR_FORMAT) {
         d->spoilt = d->finished[0] != '\0';
@@ -525,12 +559,17 @@ cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at,
         err = rd_session_raster_page(&d->session, &fb);
     }
     if (err == IKB_OK) {
+        if (d->is_remote) rdr_remote_length(d, at_chapter(d) - 1u, d->session.cur.missing ? 0u : d->session.cur.view.text_size);
         describe(d, page);
         page->view = *v;
         if (d->settled != at_chapter(d)) {
             const rdr_text_t t = text_of(d);
             if (t.size != 0u) rdr_marks_settle(d, &t);
             d->settled = at_chapter(d);
+        }
+        if (d->is_remote) {
+            const rdr_text_t t = text_of(d);
+            rdr_remote_marks(d, &t);
         }
         rdr_paint(d, page);
         page->drawn = true;
@@ -542,6 +581,7 @@ bool rdr_doc_fresh(const rdr_doc_t *d, const rdr_page_t *page)
 {
     const bool on = d->sel.chapter == page->meta.start.chapter && d->sel.from <= page->last && d->sel.to > page->from;
     if (page->view.style.vocabulary != 0u && page->words != d->dict->rev) return false;
+    if (d->is_remote && page->others != rdr_remote_rev(d)) return false;
     return page->rev == d->marks.rev && page->sel_from == (on ? d->sel.from : 0u) && page->sel_to == (on ? d->sel.to : 0u);
 }
 
@@ -680,6 +720,13 @@ cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t a
             uint32_t from = 0u;
             out->length = glossed_at(d, v, &t, hit.offset, &from);
             if (out->length != 0u) out->at.offset = from;
+            const cart_book_mark_t *other = out->length == 0u ? rdr_remote_mark_at(d, t.chapter, hit.offset) : NULL;
+            if (other) {
+                *out = (cart_reader_selection_t){
+                    .at = {t.chapter, other->offset}, .length = other->length, .mark = other->handle,
+                    .flags = CART_READER_SELECTION_OTHERS
+                };
+            }
         }
         if (out->length == 0u) return CART_OK;
     } else {
@@ -740,7 +787,8 @@ cart_err_t rdr_doc_bookmark(rdr_doc_t *d, const rdr_writer_t *by, const rdr_view
 static uint32_t text_length(const rdr_doc_t *d, uint32_t chapter)
 {
     const uint64_t size = d->prefix[chapter + 1u] - d->prefix[chapter];
-    const uint32_t known = d->is_epub ? atomic_load_explicit(&d->epub.spine[chapter].length, memory_order_relaxed) : 0u;
+    const atomic_uint *at = d->is_epub ? &d->epub.spine[chapter].length : d->is_remote ? &d->remote.length[chapter] : NULL;
+    const uint32_t known = at ? atomic_load_explicit(at, memory_order_relaxed) : 0u;
     if (known != 0u) return known - 1u;
     return size > UINT32_MAX ? UINT32_MAX : (uint32_t)size;
 }
@@ -763,7 +811,8 @@ static uint64_t likely_length(const rdr_doc_t *d, uint32_t chapter)
 
 cart_err_t rdr_doc_load(rdr_doc_t *d, uint32_t chapter, uint32_t *out_length)
 {
-    cart_err_t err = CART_OK;
+    cart_err_t err = d->is_remote ? rdr_remote_there(d, chapter) : CART_OK;
+    if (err != CART_OK) return err;
     if (d->in_session) { /* else size and style of the first page are not known yet */
         const rdr_view_t v = d->laid_out;
         err = explain(d, seek(d, &v, (cart_reader_loc_t){chapter, 0u}));
@@ -778,10 +827,10 @@ typedef struct {
     const cart_reader_toc_req_t *q;
     cart_wr_t                   *w;
     cart_reader_toc_head_t      *head;
-    const rdr_doc_t             *d;
+    rdr_doc_t                   *d;
 } toc_t;
 
-static uint8_t chapter_state(const rdr_doc_t *d, uint32_t chapter)
+static uint8_t chapter_state(rdr_doc_t *d, uint32_t chapter)
 {
     ikb_chapter_entry_t e;
     cart_reader_state_t s;
@@ -825,13 +874,30 @@ static void epub_toc(const rdr_epub_t *e, toc_t *t)
     }
 }
 
+static void remote_toc(toc_t *t)
+{
+    for (uint32_t i = t->q->offset; i < t->d->chapters && t->head->count < t->q->limit; ++i) {
+        const cart_book_chapter_t *c = rdr_remote_chapter(t->d, i);
+        cart_reader_toc_t out = {
+            .at = {i, 0u}, .level = c->level,
+            .state = c->there ? CART_READER_CHAPTER_READY : CART_READER_CHAPTER_PENDING
+        };
+        memcpy(out.title, c->title, sizeof(out.title));
+        cart_reader_toc_encode(t->w, &out);
+        ++t->head->count;
+        t->head->next_offset = i + 1u;
+    }
+}
+
 cart_err_t rdr_doc_toc(rdr_doc_t *d, const cart_reader_toc_req_t *q, cart_wr_t *entries,
                        cart_reader_toc_head_t *head)
 {
     *head = (cart_reader_toc_head_t){.next_offset = q->offset};
     toc_t t = {q, entries, head, d};
     ikb_err_t err = IKB_OK;
-    if (d->is_epub) {
+    if (d->is_remote) {
+        remote_toc(&t);
+    } else if (d->is_epub) {
         epub_toc(&d->epub, &t);
     } else if (q->offset < d->toc_entries) {
         const ikb_alloc_t alloc = allocator(d);

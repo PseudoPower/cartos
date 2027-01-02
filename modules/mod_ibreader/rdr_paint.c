@@ -179,6 +179,28 @@ static void paint_mark(walk_t *w, const rdr_mark_t *k, int32_t px)
     rect(w->c, w->x1 + 1, low - side, w->x1 + 1 + side, low, false);
 }
 
+/* Fine dots a little lower than the lines of one's own marks. Places may overlap:
+ * counted from the edge of the page, their dots fall together. */
+static void paint_others(walk_t *w, rdr_page_t *page, const rd_item_t *items, uint32_t n)
+{
+    const rdr_remote_t *r = &w->d->remote;
+    page->others = r->rev;
+    if (r->marked != w->chapter + 1u) return;
+    for (uint32_t k = 0u; k < r->marks; ++k) {
+        w->from = r->mark[k].offset;
+        w->to = w->from + r->mark[k].length;
+        if (w->from > page->last || w->to <= page->from) continue;
+        for (uint32_t i = 0u; i < n; ++i) {
+            w->line = &items[i];
+            if (!touches(w->line, w->from, w->to)) continue;
+            w->open = false;
+            walk(w->d, w->line, on_marked, w);
+            const int32_t y = w->line->y + w->line->h + 1;
+            for (int32_t x = (w->x0 + 5) / 6 * 6; w->open && x < w->x1; x += 6) rect(w->c, x, y, x + 2, y + 2, false);
+        }
+    }
+}
+
 /* A ribbon that hangs over the upper edge, with a notch. */
 static void paint_bookmark(const canvas_t *c, const rdr_view_t *v)
 {
@@ -351,6 +373,7 @@ void rdr_paint(rdr_doc_t *d, rdr_page_t *page)
             paint_mark(&w, mark, page->view.style.font_px);
         }
     }
+    if (d->is_remote) paint_others(&w, page, items, n);
     if ((page->meta.flags & CART_READER_PAGE_BOOKMARK) != 0u) paint_bookmark(&c, &page->view);
 }
 

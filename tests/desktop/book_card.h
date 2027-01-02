@@ -31,6 +31,7 @@ static cart_posix_files_t files;
 static mod_ibreader_t    *mod;
 static cart_service_t     svc;
 static char               root[256];
+static cart_book_api_t    books_of_others; /* for boot() */
 
 static inline void *heap_alloc(void *ctx, size_t n)
 {
@@ -180,7 +181,7 @@ static inline void boot_as(uint32_t doc_bytes, bool keep, cart_notify_t notify)
     card.chapters = card.books = card.places = 0u;
     mod_ibreader_cfg_t cfg = {
         .sys = &sys, .files = cart_posix_files_interface(&files), .notify = notify, .doc_bytes = doc_bytes,
-        .unix_s = unix_s, .random = random_id, .device_id = {0xA1u}
+        .unix_s = unix_s, .random = random_id, .device_id = {0xA1u}, .books = books_of_others
     };
     if (keep) {
         cfg.dirs = cart_posix_dirs_interface(&files);
