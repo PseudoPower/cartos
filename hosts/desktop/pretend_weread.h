@@ -26,6 +26,7 @@ typedef struct {
     bool        garbage;   /* answers make no sense */
     bool        refuse;    /* on the phone */
     bool        fewer;     /* the underline with 23 thoughts is gone */
+    bool        more;      /* the shelf counts a chapter that the book does not have */
     bool        moved;     /* that underline came with a place a few characters off */
     uint32_t    replies;   /* to the second thought */
     uint32_t    polls;     /* since the code was made */

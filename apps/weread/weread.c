@@ -52,6 +52,7 @@ typedef struct {
     char                id[ROWS][CART_WEREAD_ID_MAX + 1u];
     bool                can[ROWS];
     uint32_t            refreshing, opening, leaving;
+    bool                contents; /* opening takes longer, and the card says so */
     uint32_t            sheet, update, log_out, log_in, hide;
     /* A card over everything. */
     uint32_t            card, card_go, card_leave;
@@ -346,8 +347,9 @@ static cart_err_t open_selected(state_t *s, uint32_t i)
     memcpy(s->book, PREFIX, sizeof(PREFIX) - 1u);
     memcpy(s->book + sizeof(PREFIX) - 1u, s->id[i], sizeof(s->id[i]));
     const size_t n = strlen(s->id[i]);
+    s->contents = false;
     if (cart_svc_start(s->weread, CART_WEREAD_OP_OPEN, (const uint8_t *)s->id[i], n, &s->opening) != CART_OK) s->opening = 0u;
-    return show_card(s, "正在打开", "第一次打开要先取目录", NULL, NULL);
+    return show_card(s, "正在打开", "马上就好", NULL, NULL);
 }
 
 /* ---- What others say ---- */
@@ -792,6 +794,10 @@ static cart_err_t follow(state_t *s)
         refresh(s);
     }
     if (s->where == LOGIN || s->where == NOWHERE) return show_shelf(s);
+    if (s->opening != 0u && !s->contents && (s->now.flags & CART_WEREAD_CONTENTS) != 0u) {
+        s->contents = true;
+        return show_card(s, "正在打开", "第一次打开要先取目录", NULL, NULL);
+    }
     if (s->where == SHELF && books != s->now.books && s->refreshing == 0u) return show_shelf(s);
     if (s->where == BOOK && s->menu.in_more) {
         cart_ui_text(&s->ui, s->load, CART_UI_PROP_TEXT, load_text(s));

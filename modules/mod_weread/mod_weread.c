@@ -63,6 +63,9 @@ struct mod_weread {
     bool             in;       /* logged in, whatever login says meanwhile */
     bool             chosen;   /* hidden is to be written down */
     bool             news;     /* not told yet */
+    bool             late;     /* the server has more chapters of book than were asked for */
+    bool             idling;   /* the worker is at something that can be done again */
+    bool             yield;    /* and has been interrupted */
     uint32_t         marked[WANTED]; /* chapters + 1 whose marks are news */
     uint32_t         wanted[WANTED]; /* chapters + 1 to ask thoughts for */
     cart_weread_state_t state;
@@ -126,12 +129,41 @@ static wr_err_t heard(mod_weread_t *m, wr_err_t rc)
     return rc;
 }
 
+static void cancel(mod_weread_t *m, bool on)
+{
+    if (m->cfg.cancel) m->cfg.cancel(m->cfg.net->ctx, on);
+}
+
+/* Both under the lock. */
+static bool waiting(const mod_weread_t *m)
+{
+    for (uint32_t i = 0u; i < m->queued; ++i) {
+        if (m->job[i].op != CART_WEREAD_OP_REFRESH) return true;
+    }
+    return false;
+}
+
+static void interrupt(mod_weread_t *m)
+{
+    m->yield = true;
+    cancel(m, true);
+}
+
 /* True once: the same request may work now. */
 static bool renewed(mod_weread_t *m, wr_err_t rc, const char *what, bool *tried)
 {
     if (rc != WR_ERR_AUTH_EXPIRED || *tried || !wr_client_is_logged_in(m->client)) return false;
     *tried = true;
-    return wr_auth_refresh(m->client, what) == WR_OK;
+    lock(m); /* a new token must not get lost on the way */
+    const bool idling = m->idling;
+    m->idling = false;
+    unlock(m);
+    rc = wr_auth_refresh(m->client, what);
+    lock(m);
+    m->idling = idling;
+    if (idling && waiting(m)) interrupt(m);
+    unlock(m);
+    return rc == WR_OK;
 }
 
 static uint64_t now_s(const mod_weread_t *m) { return (uint64_t)(m->cfg.net->now_ms(m->cfg.net->ctx) / 1000); }
@@ -669,14 +701,25 @@ static bool find_dir(mod_weread_t *m, wk_book_t *b)
 
 static wr_err_t look_up_chapters(mod_weread_t *m, wk_book_t *b)
 {
-    int32_t *uid = (int32_t *)get(m, b->count * sizeof(*uid));
-    wr_ikc_chapter_status_t *is = (wr_ikc_chapter_status_t *)get(m, b->count * sizeof(*is));
+    uint32_t n = 0u;
+    wk_ready_load(b, &m->sys, &m->cfg);
+    for (uint32_t i = 0u; i < b->count; ++i) n += atomic_load(&b->ch[i].size) == 0u ? 1u : 0u;
+    if (n == 0u) return WR_OK;
+    /* The others may have come from elsewhere. */
+    int32_t *uid = (int32_t *)get(m, n * sizeof(*uid));
+    wr_ikc_chapter_status_t *is = (wr_ikc_chapter_status_t *)get(m, n * sizeof(*is));
     wr_ikb_batch_report_t report;
     wr_err_t rc = uid && is ? WR_OK : WR_ERR_NOMEM;
-    for (uint32_t i = 0u; rc == WR_OK && i < b->count; ++i) uid[i] = (int32_t)b->ch[i].uid;
-    if (rc == WR_OK) rc = wr_ikb_resolve_chapters_batch_ex(m->client, &b->info, uid, b->count, NULL, is, NULL, &report);
-    for (uint32_t i = 0u; rc == WR_OK && i < b->count; ++i) {
-        if (is[i].source == WR_IKC_SRC_IKC && is[i].err == WR_OK) atomic_store(&b->ch[i].size, is[i].text_raw_size + 1u);
+    for (uint32_t i = 0u, k = 0u; rc == WR_OK && i < b->count; ++i) {
+        if (atomic_load(&b->ch[i].size) == 0u) uid[k++] = (int32_t)b->ch[i].uid;
+    }
+    if (rc == WR_OK) rc = wr_ikb_resolve_chapters_batch_ex(m->client, &b->info, uid, n, NULL, is, NULL, &report);
+    for (uint32_t i = 0u, k = 0u; rc == WR_OK && i < b->count; ++i) {
+        if (atomic_load(&b->ch[i].size) != 0u) continue;
+        const wr_ikc_chapter_status_t *s = &is[k++];
+        if (s->source != WR_IKC_SRC_IKC || s->err != WR_OK) continue;
+        atomic_store(&b->ch[i].size, s->text_raw_size + 1u);
+        b->unsaved = true;
     }
     give(m, is);
     give(m, uid);
@@ -722,7 +765,10 @@ static wr_err_t fetch_chapter(mod_weread_t *m, wk_book_t *b, uint32_t i)
     if (rc == WR_OK && at->source != WR_IKC_SRC_IKC) rc = WR_ERR_STORAGE;
     const bool was = c->failed;
     c->failed = rc != WR_OK && rc != WR_ERR_HTTP && rc != WR_ERR_ABORTED;
-    if (rc == WR_OK) atomic_store_explicit(&c->size, at->text_raw_size + 1u, memory_order_release);
+    if (rc == WR_OK) {
+        atomic_store_explicit(&c->size, at->text_raw_size + 1u, memory_order_release);
+        b->unsaved = true;
+    }
     lock(m);
     if (m->book == b) {
         if (rc == WR_OK) ++m->state.ready;
@@ -733,6 +779,8 @@ static wr_err_t fetch_chapter(mod_weread_t *m, wk_book_t *b, uint32_t i)
     unlock(m);
     return rc;
 }
+
+static bool tell(mod_weread_t *m);
 
 /* Where the account was last, for a book that has not been read here. */
 static void find_place(mod_weread_t *m, wk_book_t *b)
@@ -754,6 +802,38 @@ static bool is_plain(const char *s)
     return *s == '\0';
 }
 
+static uint32_t listed(const wk_book_t *b) { return b->info.chapter_size > 0 ? (uint32_t)b->info.chapter_size : 0u; }
+
+/* New chapters are welcome, but nobody waits for them: they are there the next time
+ * the book is opened. Once for each number the shelf gives, which may count others. */
+static void more_chapters(mod_weread_t *m, wk_book_t *b)
+{
+    const wr_err_t rc = fetch_catalog(m, &b->info);
+    if (rc == WR_OK) {
+        b->contents = listed(b);
+        b->unsaved = true;
+    }
+    lock(m);
+    if (rc == WR_OK || !m->yield) m->late = false;
+    unlock(m);
+}
+
+/* So that the one who waits can be told why it takes long. */
+static wr_err_t first_catalog(mod_weread_t *m, const wr_book_t *info)
+{
+    lock(m);
+    m->state.flags |= (uint32_t)CART_WEREAD_CONTENTS;
+    m->news = true;
+    unlock(m);
+    (void)tell(m);
+    const wr_err_t rc = fetch_catalog(m, info);
+    lock(m);
+    m->state.flags &= ~(uint32_t)CART_WEREAD_CONTENTS;
+    m->news = true;
+    unlock(m);
+    return rc;
+}
+
 static cart_err_t prepare(mod_weread_t *m, wk_book_t *b, const char *id)
 {
     find_t f = {.id = id, .out = &b->info};
@@ -770,12 +850,14 @@ static cart_err_t prepare(mod_weread_t *m, wk_book_t *b, const char *id)
     if (!find_dir(m, b)) return CART_ERR_DENIED;
     rc = read_catalog(m, b);
     if (rc == WR_ERR_NOMEM) return CART_ERR_NOMEM;
-    if (rc != WR_OK || (b->info.chapter_size > 0 && b->count < (uint32_t)b->info.chapter_size)) {
-        const wr_err_t got = fetch_catalog(m, &b->info); /* new chapters are welcome, not needed */
-        if (got == WR_OK) rc = read_catalog(m, b);
-        else if (rc != WR_OK) rc = got;
-    }
+    const bool first = rc != WR_OK;
+    if (first) rc = first_catalog(m, &b->info);
+    if (first && rc == WR_OK) rc = read_catalog(m, b);
     if (rc == WR_OK) rc = look_up_chapters(m, b);
+    if (first && rc == WR_OK) {
+        b->contents = listed(b);
+        b->unsaved = true;
+    }
     return error_of(rc);
 }
 
@@ -802,9 +884,10 @@ static cart_err_t open_book(mod_weread_t *m, const char *id, uint32_t *chapters)
     m->book = NULL;
     memset(m->wanted, 0, sizeof(m->wanted));
     memset(m->marked, 0, sizeof(m->marked));
-    m->download = false;
+    m->download = m->late = false;
     m->state.flags &= ~(uint32_t)CART_WEREAD_DOWNLOADING;
     unlock(m);
+    if (old && old->unsaved) wk_ready_save(old, &m->sys, &m->cfg);
     book_drop(old);
     find_place(m, b); /* may fetch a chapter: counted here */
     if (b->chapter < b->count && ready < b->count) {
@@ -817,6 +900,7 @@ static cart_err_t open_book(mod_weread_t *m, const char *id, uint32_t *chapters)
     m->state.ready = ready;
     m->state.failed = 0u;
     m->state.err = CART_OK;
+    m->late = b->count < listed(b) && b->contents != listed(b);
     m->news = true;
     unlock(m);
     return CART_OK;
@@ -991,8 +1075,8 @@ static wr_err_t ask_underlines(mod_weread_t *m, const wk_book_t *b, wk_notes_t *
     return rc;
 }
 
-/* What is kept first, then what the server says now. */
-static void ask_notes(mod_weread_t *m, wk_book_t *b, uint32_t chapter)
+/* What is kept first, then what the server says now. False without a connection. */
+static bool ask_notes(mod_weread_t *m, wk_book_t *b, uint32_t chapter)
 {
     wk_notes_t *n = &m->notes;
     text_t t;
@@ -1016,6 +1100,17 @@ static void ask_notes(mod_weread_t *m, wk_book_t *b, uint32_t chapter)
     give(m, t.owner);
     lock(m);
     b->ch[chapter].notes = any ? WK_LOADED : WK_FAILED;
+    unlock(m);
+    return error_of(rc) != CART_ERR_IO;
+}
+
+/* Somebody was in a hurry: once more after that, if the book is still the same. */
+static void want_again(mod_weread_t *m, const wk_book_t *b, uint32_t chapter)
+{
+    uint32_t i = 0u;
+    lock(m);
+    while (i < WANTED && m->wanted[i] != 0u && m->wanted[i] != chapter + 1u) ++i;
+    if (m->yield && m->book == b && i < WANTED) m->wanted[i] = chapter + 1u;
     unlock(m);
 }
 
@@ -1267,14 +1362,17 @@ static void books_chapter(void *ctx, void *book, uint32_t i, cart_book_chapter_t
 static cart_err_t books_part(void *ctx, void *book, uint32_t i, cart_book_part_t *out)
 {
     mod_weread_t *m = (mod_weread_t *)ctx;
-    const wk_book_t *b = (const wk_book_t *)book;
-    if (atomic_load_explicit(&b->ch[i].size, memory_order_acquire) == 0u) return CART_ERR_NOT_FOUND;
+    wk_book_t *b = (wk_book_t *)book;
+    uint32_t there = atomic_load_explicit(&b->ch[i].size, memory_order_acquire);
+    if (there == 0u) return CART_ERR_NOT_FOUND;
     const size_t len = wk_chapter_path(b, i, "ikc", out->path);
-    void *f = NULL;
     uint64_t size = 0u;
-    const cart_err_t err = m->cfg.files.open(m->cfg.files.ctx, out->path, len, &f, &size);
-    if (err != CART_OK) return CART_ERR_IO; /* NOT_FOUND would only have it fetched again */
-    m->cfg.files.close(m->cfg.files.ctx, f);
+    if (!wk_ready_check(&m->cfg, out->path, len, b->ch[i].uid, &size)) { /* FETCH looks closer */
+        lock(m);
+        if (atomic_compare_exchange_strong(&b->ch[i].size, &there, 0u) && m->book == b) --m->state.ready;
+        unlock(m);
+        return CART_ERR_NOT_FOUND;
+    }
     out->offset = 0u;
     out->size = (uint32_t)size;
     return CART_OK;
@@ -1363,11 +1461,6 @@ static cart_err_t list(mod_weread_t *m, const uint8_t *req, size_t req_len, cart
     }
     shelf_drop(m, s);
     return err;
-}
-
-static void cancel(mod_weread_t *m, bool on)
-{
-    if (m->cfg.cancel) m->cfg.cancel(m->cfg.net->ctx, on);
 }
 
 static bool one_number(const uint8_t *req, size_t len, uint32_t *out)
@@ -1473,11 +1566,10 @@ static cart_err_t call_async(void *ctx, cart_host_t *host, cart_mem_account_t ac
     if (!read_job(&j, req, len)) return CART_ERR_INVALID;
     come_in(m, host, account);
     lock(m);
-    const bool room = m->queued < JOBS;
+    const bool room = m->queued + (m->idling ? 1u : 0u) < JOBS; /* what idles comes back */
     if (room) m->job[m->queued++] = j;
-    if (room && m->polling) { /* the long wait for the phone is not worth waiting for */
-        cancel(m, true);
-    }
+    if (room && m->idling && op != CART_WEREAD_OP_REFRESH) interrupt(m);
+    else if (room && m->polling) cancel(m, true); /* the long wait for the phone is not worth waiting for */
     unlock(m);
     if (!room) return CART_ERR_BUSY;
     cart_notify(&m->cfg.notify);
@@ -1492,7 +1584,7 @@ static void unload(void *ctx, cart_host_t *host, uint32_t gen)
     if (m->account.app_gen == gen) {
         m->account.app_gen = 0u;
         m->queued = 0u; /* the host answers for these */
-        m->download = false;
+        m->download = m->late = m->yield = false;
         m->state.flags &= ~(uint32_t)CART_WEREAD_DOWNLOADING;
         if (m->state.login != CART_WEREAD_STARTING) m->state.login = m->in ? CART_WEREAD_IN : CART_WEREAD_OUT;
         m->polling = false;
@@ -1529,6 +1621,16 @@ static void log_out(mod_weread_t *m)
     book_drop(book);
 }
 
+/* Somebody else was in a hurry. */
+static bool put_back(mod_weread_t *m, const job_t *j)
+{
+    lock(m);
+    const bool again = m->yield && m->account.app_gen == j->app_gen && m->queued < JOBS;
+    if (again) m->job[m->queued++] = *j;
+    unlock(m);
+    return again;
+}
+
 static void do_job(mod_weread_t *m, cart_host_t *host, const job_t *j)
 {
     uint8_t payload[CART_WEREAD_PAGE_SIZE];
@@ -1543,6 +1645,7 @@ static void do_job(mod_weread_t *m, cart_host_t *host, const job_t *j)
     case CART_WEREAD_OP_LOGOUT:  log_out(m); break;
     case CART_WEREAD_OP_REFRESH:
         err = error_of(refresh(m));
+        if (err == CART_ERR_IO && put_back(m, j)) return;
         lock(m);
         n = m->state.books;
         unlock(m);
@@ -1614,9 +1717,16 @@ uint32_t mod_weread_work(void *ctx)
     cart_host_t *host = m->host;
     bool go = m->started && !atomic_load(&m->stopped);
     if (go && m->client && m->queued != 0u) {
-        j = m->job[0];
-        memmove(&m->job[0], &m->job[1], --m->queued * sizeof(m->job[0]));
-    } else if (go && m->client) {
+        uint32_t i = 0u; /* the shelf last */
+        while (i < m->queued && m->job[i].op == CART_WEREAD_OP_REFRESH) ++i;
+        if (i == m->queued) i = 0u;
+        if (m->job[i].op != CART_WEREAD_OP_REFRESH || m->wanted[0] == 0u) {
+            j = m->job[i];
+            --m->queued;
+            memmove(&m->job[i], &m->job[i + 1u], (m->queued - i) * sizeof(m->job[0]));
+        }
+    }
+    if (go && m->client && j.op == 0u) {
         chapter = m->wanted[0];
         memmove(&m->wanted[0], &m->wanted[1], sizeof(m->wanted) - sizeof(m->wanted[0]));
         m->wanted[WANTED - 1u] = 0u;
@@ -1625,13 +1735,17 @@ uint32_t mod_weread_work(void *ctx)
     const uint64_t now = m->sys.now_us(m->sys.ctx);
     const bool polling = m->polling && now >= m->poll_at, download = m->download, hidden = m->hidden, chosen = m->chosen && m->client;
     if (chosen) m->chosen = false;
+    if (!m->book) m->late = false;
+    const bool late = m->late && m->client && j.op == 0u && chapter == 0u && !polling && !download;
+    m->idling = go && (late || (j.op == 0u && chapter != 0u) || j.op == CART_WEREAD_OP_REFRESH);
+    m->yield = false;
     if (go) cancel(m, false);
     atomic_store(&m->busy, go);
     unlock(m);
     if (!go) return CART_WORK_IDLE;
 
     if (chosen && m->cfg.net->kv_set) (void)m->cfg.net->kv_set(m->cfg.net->ctx, HIDDEN, hidden ? "0" : "1");
-    wk_book_t *b = chapter != 0u || download ? current(m) : NULL;
+    wk_book_t *b = chapter != 0u || download || late ? current(m) : NULL;
     if (!start(m)) {
         lock(m); /* nobody is left waiting */
         j = m->queued != 0u ? m->job[0] : j;
@@ -1643,18 +1757,27 @@ uint32_t mod_weread_work(void *ctx)
     } else if (j.op != 0u) {
         do_job(m, host, &j);
     } else if (chapter != 0u) {
-        if (b) ask_notes(m, b, chapter - 1u);
+        if (b && !ask_notes(m, b, chapter - 1u)) want_again(m, b, chapter - 1u);
     } else if (polling) {
         m->poll_at = now + POLL_US;
         poll_login(m);
     } else if (download && b) {
         download_next(m, b);
+    } else if (late && b) {
+        more_chapters(m, b);
     }
     book_drop(b);
     const bool told = tell(m);
     lock(m);
-    const bool on = !atomic_load(&m->stopped), more = on && (m->queued != 0u || m->wanted[0] != 0u || m->download);
+    m->idling = false;
+    const bool on = !atomic_load(&m->stopped), more = on && (m->queued != 0u || m->wanted[0] != 0u || m->download || m->late);
     const bool poll = on && m->polling;
+    unlock(m);
+    if (!more && (b = current(m)) != NULL) {
+        if (b->unsaved) wk_ready_save(b, &m->sys, &m->cfg);
+        book_drop(b);
+    }
+    lock(m);
     const uint64_t then = m->sys.now_us(m->sys.ctx);
     atomic_store(&m->busy, false);
     unlock(m);
@@ -1666,7 +1789,7 @@ uint32_t mod_weread_work(void *ctx)
 bool mod_weread_busy(mod_weread_t *m)
 {
     lock(m);
-    const bool waits = m->queued != 0u || m->wanted[0] != 0u || m->polling || m->download || m->chosen || m->news ||
+    const bool waits = m->queued != 0u || m->wanted[0] != 0u || m->polling || m->download || m->late || m->chosen || m->news ||
                        (m->started && !m->client && m->state.login == CART_WEREAD_STARTING);
     unlock(m);
     return waits || atomic_load(&m->busy);

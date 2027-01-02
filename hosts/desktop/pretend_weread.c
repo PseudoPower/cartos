@@ -192,16 +192,16 @@ static void range_of(const char *words, uint32_t *start, uint32_t *end)
     free(html.p);
 }
 
-static void shelf(out_t *o)
+static void shelf(out_t *o, bool more)
 {
     say(o, "{\"books\":["
-           "{\"bookId\":\"1001\",\"title\":\"渡口夜话\",\"author\":\"佚名\",\"format\":\"epub\",\"version\":11,\"chapterSize\":4,\"soldout\":0},"
+           "{\"bookId\":\"1001\",\"title\":\"渡口夜话\",\"author\":\"佚名\",\"format\":\"epub\",\"version\":11,\"chapterSize\":%u,\"soldout\":0},"
            "{\"bookId\":\"1002\",\"title\":\"The Ferry\",\"author\":\"Nobody\",\"format\":\"epub\",\"version\":12,\"chapterSize\":2,\"soldout\":0},"
            "{\"bookId\":\"1003\",\"title\":\"河边笔记\",\"author\":\"佚名\",\"format\":\"txt\",\"version\":13,\"chapterSize\":2,\"soldout\":0},"
            "{\"bookId\":\"1004\",\"title\":\"船只图册\",\"author\":\"佚名\",\"format\":\"pdf\",\"version\":14,\"chapterSize\":1,\"soldout\":0}"
            "],\"bookProgress\":["
            "{\"bookId\":\"1001\",\"progress\":30,\"chapterUid\":2,\"chapterIdx\":2,\"chapterOffset\":0,\"updateTime\":1735000500},"
-           "{\"bookId\":\"1002\",\"progress\":10,\"chapterUid\":1,\"chapterIdx\":1,\"chapterOffset\":0,\"updateTime\":1735000400}]}");
+           "{\"bookId\":\"1002\",\"progress\":10,\"chapterUid\":1,\"chapterIdx\":1,\"chapterOffset\":0,\"updateTime\":1735000400}]}", more ? 5u : 4u);
 }
 
 static void catalog(out_t *o, uint32_t book)
@@ -330,7 +330,7 @@ static int answer(pretend_weread_t *p, const wr_http_req_t *req, out_t *o)
         return 401;
     } else if (strstr(url, "/shelf/syncbook")) {
         ++p->asked[PRETEND_SHELF];
-        shelf(o);
+        shelf(o, p->more);
     } else if (strstr(url, "/shelf/sync")) {
         say(o, "{\"synckey\":1,\"bookCount\":4,\"bookIds\":[{\"bookId\":\"1003\",\"type\":0},{\"bookId\":\"1002\",\"type\":0},"
                "{\"bookId\":\"1001\",\"type\":0},{\"bookId\":\"1004\",\"type\":0}]}");

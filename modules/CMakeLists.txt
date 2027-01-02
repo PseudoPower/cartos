@@ -99,7 +99,7 @@ if(NOT CARTOS_BUILD_HEADLESS)
     cartos_apply_strict_warnings(cartos_mod_ibreader)
 
     if(CARTOS_WITH_WEREAD)
-        add_library(cartos_mod_weread STATIC mod_weread/mod_weread.c mod_weread/wk_notes.c)
+        add_library(cartos_mod_weread STATIC mod_weread/mod_weread.c mod_weread/wk_notes.c mod_weread/wk_ready.c)
         target_include_directories(cartos_mod_weread PUBLIC mod_weread)
         target_link_libraries(cartos_mod_weread PUBLIC cartos_core cartos_module_api weread)
         cartos_apply_strict_warnings(cartos_mod_weread)

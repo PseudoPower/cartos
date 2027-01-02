@@ -10,7 +10,8 @@
  *                 From then on login in the state tells what comes of it.
  *   CANCEL_LOGIN  sync, (empty)
  *   LOGOUT        async, (empty). What has been downloaded stays.
- *   REFRESH       async, (empty) -> payload books:u32: the shelf as it is now
+ *   REFRESH       async, (empty) -> payload books:u32: the shelf as it is now. It
+ *                 gives way to whatever is asked for meanwhile and starts again.
  *   LIST          sync, offset:u32 limit:u16 reserved:u16                        8 B
  *                 -> count:u16 reserved:u16, then count items, last read first
  *                 item: flags:u8 percent:u8 id_len:u8 title_len:u8 author_len:u8,
@@ -67,7 +68,8 @@ typedef enum {
 enum {
     CART_WEREAD_EXPIRED     = 1u << 0, /* in, but the server wants a new login */
     CART_WEREAD_DOWNLOADING = 1u << 1,
-    CART_WEREAD_THOUGHTS    = 1u << 2  /* are shown */
+    CART_WEREAD_THOUGHTS    = 1u << 2, /* are shown */
+    CART_WEREAD_CONTENTS    = 1u << 3  /* OPEN is asking the server for the chapters */
 };
 
 #define CART_WEREAD_ID_MAX      63u

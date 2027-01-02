@@ -93,6 +93,19 @@ static void remove_all(const char *dir)
     if (strcmp(dir, root) != 0) assert(rmdir(dir) == 0);
 }
 
+/* A request of the shelf that is never answered, until somebody is in a hurry. */
+static wr_err_t (*answer)(void *, const wr_http_req_t *, wr_http_on_header_cb, wr_http_on_body_cb, void *, wr_http_resp_t *);
+static atomic_bool hangs, hanging;
+
+static wr_err_t slow(void *ctx, const wr_http_req_t *q, wr_http_on_header_cb h, wr_http_on_body_cb d, void *c, wr_http_resp_t *r)
+{
+    if (!atomic_load(&hangs)) return answer(ctx, q, h, d, c, r);
+    atomic_store(&hanging, true);
+    while (!atomic_load(&server.cancelled)) (void)usleep(100);
+    atomic_store(&hangs, false);
+    return WR_ERR_ABORTED;
+}
+
 static void boot(void)
 {
     hl_init(&env, &drv_registry, "home", "home");
@@ -106,6 +119,8 @@ static void boot(void)
     net.malloc_fn = net_alloc;
     net.realloc_fn = net_realloc;
     net.free_fn = net_free;
+    answer = net.http_request;
+    net.http_request = slow;
     assert(cart_posix_files_init(&files, root) == CART_OK);
     card = cart_posix_store_interface(&files);
     cart_store_api_t store = card;
@@ -648,7 +663,88 @@ static void test_damage(void)
     boot();
     (void)state();
     (void)work();
-    assert(open_book("1001") == CART_OK && fetch(0u) == CART_OK);
+    cart_book_part_t part;
+    assert(open_book("1001") == CART_OK);
+    b = open_for_reader("1001", &info);
+    const uint32_t ready = state().ready;
+    assert(books.part(books.ctx, b, 0u, &part) == CART_ERR_NOT_FOUND && state().ready == ready - 1u);
+    assert(fetch(0u) == CART_OK && books.part(books.ctx, b, 0u, &part) == CART_OK && state().ready == ready);
+    /* So is one whose file is gone. */
+    char path[1024];
+    assert(snprintf(path, sizeof(path), "%s/%s", root, part.path) < (int)sizeof(path) && unlink(path) == 0);
+    assert(books.part(books.ctx, b, 0u, &part) == CART_ERR_NOT_FOUND);
+    assert(fetch(0u) == CART_OK && books.part(books.ctx, b, 0u, &part) == CART_OK);
+    books.close(books.ctx, b);
+    finish();
+    /* A damaged list only takes longer. */
+    spoil(root, ".lst");
+    boot();
+    (void)state();
+    (void)work();
+    assert(open_book("1001") == CART_OK && state().ready == ready);
+    finish();
+}
+
+static void *worker(void *arg)
+{
+    for (uint32_t n = 0u; n < 200u && mod_weread_work(mod) == CART_WORK_NOW; ++n) { }
+    return arg;
+}
+
+static cart_err_t fetch_during(uint32_t chapter)
+{
+    uint8_t req[4];
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_wr_u32(&w, chapter);
+    return drv_start(1u, CART_WEREAD_OP_FETCH, req, w.len);
+}
+
+static void test_hurry(void)
+{
+    anew();
+    boot();
+    log_in();
+    assert(ask(CART_WEREAD_OP_REFRESH, NULL, 0u) == CART_OK);
+    /* Only the first time the server is asked what is in the book. */
+    assert(open_book("1001") == CART_OK && fetch(0u) == CART_OK && server.asked[PRETEND_CATALOG] == 1u);
+    assert((state().flags & CART_WEREAD_CONTENTS) == 0u);
+    const uint32_t shelf = server.asked[PRETEND_SHELF];
+    pthread_t t;
+    atomic_store(&hanging, false);
+    atomic_store(&hangs, true);
+    assert(drv_start(0u, CART_WEREAD_OP_REFRESH, NULL, 0u) == CART_OK && pthread_create(&t, NULL, worker, NULL) == 0);
+    while (!atomic_load(&hanging)) (void)usleep(100);
+    assert(drv_start(1u, CART_WEREAD_OP_OPEN, (const uint8_t *)"1001", 4u) == CART_OK && pthread_join(t, NULL) == 0);
+    (void)work();
+    /* Both are done, the book first. */
+    assert(drv_result(1u)->done && drv_result(1u)->err == CART_OK && drv_result(0u)->done && drv_result(0u)->err == CART_OK);
+    assert(server.asked[PRETEND_SHELF] > shelf && server.asked[PRETEND_CATALOG] == 1u);
+
+    /* Nor does a chapter wait for what others say about another, which comes later. */
+    cart_book_t info;
+    void *b = open_for_reader("1001", &info);
+    atomic_store(&hanging, false);
+    atomic_store(&hangs, true);
+    assert(marks_of(b) == 0u && pthread_create(&t, NULL, worker, NULL) == 0);
+    while (!atomic_load(&hanging)) (void)usleep(100);
+    const uint32_t underlines = server.asked[PRETEND_UNDERLINES];
+    assert(fetch_during(1u) == CART_OK && pthread_join(t, NULL) == 0);
+    (void)work();
+    assert(drv_result(1u)->done && drv_result(1u)->err == CART_OK);
+    assert(server.asked[PRETEND_UNDERLINES] > underlines && marks_of(b) == 2u);
+    books.close(books.ctx, b);
+    finish();
+
+    /* More chapters than are known here: opened at once, and asked for once. */
+    server.more = true;
+    boot();
+    (void)state();
+    (void)work();
+    assert(ask(CART_WEREAD_OP_REFRESH, NULL, 0u) == CART_OK && open_book("1001") == CART_OK);
+    assert(state().chapters == 4u && server.asked[PRETEND_CATALOG] == 1u);
+    (void)work();
+    assert(server.asked[PRETEND_CATALOG] == 2u);
+    assert(open_book("1001") == CART_OK && work() == CART_WORK_IDLE && server.asked[PRETEND_CATALOG] == 2u);
     finish();
 }
 
@@ -723,6 +819,7 @@ int main(void)
     test_thoughts();
     test_quotes();
     test_damage();
+    test_hurry();
     test_leave();
     test_memory();
     remove_all(root);

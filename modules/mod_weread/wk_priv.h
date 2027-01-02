@@ -46,6 +46,8 @@ typedef struct {
     char          dir[CART_BOOK_PATH];  /* of its chapters, for files */
     bool          txt, english;
     uint32_t      count, chapter, offset;
+    uint32_t      contents;             /* worker: chapters the shelf said there are when they were asked for */
+    bool          unsaved;              /* worker: the list of chapters that are there */
     atomic_uint   rev;
     wr_book_t     info;                 /* worker */
     char         *titles;
@@ -57,6 +59,15 @@ typedef struct {
     } kept[WK_KEPT];
     uint32_t      next;                 /* of these to give up */
 } wk_book_t;
+
+/* ---- wk_ready.c: which chapters are there, so that not every file is opened to
+ * find out; worker ---- */
+
+/* Sets the sizes of those in the list. Without one there are none. */
+void wk_ready_load(wk_book_t *b, const cart_sys_hal_t *sys, const mod_weread_cfg_t *cfg);
+void wk_ready_save(wk_book_t *b, const cart_sys_hal_t *sys, const mod_weread_cfg_t *cfg);
+/* A file of the list may have been removed or damaged since. Any thread. */
+bool wk_ready_check(const mod_weread_cfg_t *cfg, const char *path, size_t len, uint32_t uid, uint64_t *size);
 
 /* For files, without the top. ending: "ikc" or "ikt". Returns the length. */
 size_t wk_chapter_path(const wk_book_t *b, uint32_t chapter, const char *ending, char out[CART_BOOK_PATH]);
