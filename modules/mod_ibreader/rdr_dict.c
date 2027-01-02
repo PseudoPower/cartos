@@ -60,31 +60,32 @@ static bool speaks(cart_rd_t v, const char *lang)
 /* Head and languages. */
 static cart_err_t look_into(rdr_dict_t *k, void *file, uint64_t size)
 {
-    uint8_t head[HEAD], meta[256];
-    cart_err_t err = size < HEAD ? CART_ERR_FAULT : k->files.read_at(k->files.ctx, file, 0u, head, sizeof(head));
+    uint8_t *buf = k->scratch.look;
+    const size_t cap = sizeof(k->scratch.look);
+    cart_err_t err = size < HEAD ? CART_ERR_FAULT : k->files.read_at(k->files.ctx, file, 0u, buf, HEAD);
     if (err != CART_OK) return err;
-    if (memcmp(head, "IKD1", 4u) != 0 || le32(head + HEAD - 4u) != ikb_crc32(head, HEAD - 4u)) return CART_ERR_FAULT;
-    if (le16(head + 4) != 1u || head[7] != 0u) return CART_ERR_VERSION;
-    k->commons = le32(head + 16);
-    k->forms = le32(head + 20);
-    k->blocks = le32(head + 24);
+    if (memcmp(buf, "IKD1", 4u) != 0 || le32(buf + HEAD - 4u) != ikb_crc32(buf, HEAD - 4u)) return CART_ERR_FAULT;
+    if (le16(buf + 4) != 1u || buf[7] != 0u) return CART_ERR_VERSION;
+    k->commons = le32(buf + 16);
+    k->forms = le32(buf + 20);
+    k->blocks = le32(buf + 24);
     uint64_t end = HEAD;
     for (uint32_t i = 0u; i < 5u; ++i) {
-        k->at[i] = le32(head + 28u + 12u * i);
-        k->size[i] = le32(head + 32u + 12u * i);
-        k->crc[i] = le32(head + 36u + 12u * i);
+        k->at[i] = le32(buf + 28u + 12u * i);
+        k->size[i] = le32(buf + 32u + 12u * i);
+        k->crc[i] = le32(buf + 36u + 12u * i);
         if (k->at[i] < end) return CART_ERR_FAULT;
         end = (uint64_t)k->at[i] + k->size[i];
     }
-    if (end > size || le32(head + 8) != size || k->commons > k->size[COMMON] / ENTRY ||
+    if (end > size || le32(buf + 8) != size || k->commons > k->size[COMMON] / ENTRY ||
         k->forms > k->size[FORMS] / ENTRY || k->blocks > k->size[INDEX] / BLOCK) {
         return CART_ERR_FAULT;
     }
     /* The languages come before what may be long. */
-    const uint32_t n = k->size[META] < sizeof(meta) ? k->size[META] : (uint32_t)sizeof(meta);
-    err = k->files.read_at(k->files.ctx, file, k->at[META], meta, n);
+    const uint32_t n = k->size[META] < cap ? k->size[META] : (uint32_t)cap;
+    err = k->files.read_at(k->files.ctx, file, k->at[META], buf, n);
     if (err != CART_OK) return err;
-    cart_rd_t r = cart_rd_init(meta, n), v;
+    cart_rd_t r = cart_rd_init(buf, n), v;
     uint32_t tag;
     bool from = false, to = false;
     while (cart_iku_field(&r, &tag, &v)) {
@@ -100,24 +101,25 @@ void rdr_dict_look(rdr_dict_t *k)
     k->name[0] = '\0';
     k->err = CART_ERR_NOT_FOUND;
     if (!k->files.open || !k->dirs.scan) return;
-    char before[RDR_DICT_NAME] = "";
     for (;;) {
-        next_t n = {.behind = before};
-        if (k->dirs.scan(k->dirs.ctx, DIR, sizeof(DIR) - 2u, on_name, &n) != CART_OK || n.name[0] == '\0') return;
+        next_t n = {.behind = k->name};
+        if (k->dirs.scan(k->dirs.ctx, DIR, sizeof(DIR) - 2u, on_name, &n) != CART_OK || n.name[0] == '\0') {
+            k->name[0] = '\0';
+            return;
+        }
+        memcpy(k->name, n.name, sizeof(k->name));
         void *file = NULL;
         uint64_t size = 0u;
-        cart_err_t err = open_named(k, n.name, &file, &size);
+        cart_err_t err = open_named(k, k->name, &file, &size);
         if (err == CART_OK) {
             err = look_into(k, file, size);
             k->files.close(k->files.ctx, file);
         }
         if (err == CART_OK) {
-            memcpy(k->name, n.name, sizeof(k->name));
             k->file_size = size;
             k->err = CART_OK;
             return;
         }
-        memcpy(before, n.name, sizeof(before));
     }
 }
 
@@ -323,9 +325,8 @@ static bool starts_with(cart_rd_t whole, cart_rd_t word)
 }
 
 /* What is left of a marked phrase is what comes behind this word, or forms of it. */
-static bool goes_on(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, cart_rd_t rest, uint32_t *end)
+static bool goes_on(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, cart_rd_t rest, char w[RDR_WORD_MAX], uint32_t *end)
 {
-    char w[RDR_WORD_MAX];
     while (rest.len != 0u) {
         uint32_t from, to;
         if (!next_word(t, at, &from, &to)) return false;
@@ -341,9 +342,9 @@ static bool goes_on(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, cart_
 }
 
 /* The longest phrase that is marked and begins here, and ends before last. */
-static bool phrase_at(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t last, uint32_t *to, cart_rd_t *gloss)
+static bool phrase_at(rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t last, uint32_t *to, cart_rd_t *gloss)
 {
-    char w[RDR_WORD_MAX];
+    char *w = k->scratch.word_buf[0];
     uint32_t from, end, longest = 0u;
     if (k->phrases == 0u) return false;
     rdr_word_at(t->text, t->size, at, true, &from, &end);
@@ -354,7 +355,7 @@ static bool phrase_at(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uin
         uint32_t next = RDR_PHRASE_FIRST, stop;
         cart_rd_t rest, text;
         while (rdr_words_phrase(k, (const char *)first[i].buf, (uint32_t)first[i].len, &next, &rest, &text)) {
-            if (!goes_on(k, t, end, rest, &stop) || stop <= longest || stop > last) continue;
+            if (!goes_on(k, t, end, rest, k->scratch.word_buf[1], &stop) || stop <= longest || stop > last) continue;
             longest = stop;
             *gloss = text;
         }
@@ -363,10 +364,10 @@ static bool phrase_at(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uin
     return longest != 0u;
 }
 
-bool rdr_dict_gloss(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t last, uint32_t vocabulary,
+bool rdr_dict_gloss(rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t last, uint32_t vocabulary,
                     uint32_t *to, cart_rd_t *out)
 {
-    char w[RDR_WORD_MAX];
+    char *w = k->scratch.word_buf[0];
     uint32_t from;
     if (!k->part[0]) return false;
     if (phrase_at(k, t, at, last, to, out)) return true;
@@ -391,7 +392,7 @@ bool rdr_dict_gloss(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint3
     return out->len != 0u && cart_utf8_valid(out->buf, out->len);
 }
 
-bool rdr_dict_glossed(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t vocabulary, uint32_t *from, uint32_t *to)
+bool rdr_dict_glossed(rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t vocabulary, uint32_t *from, uint32_t *to)
 {
     rdr_word_at(t->text, t->size, at, false, from, to);
     if (!rdr_is_letter(t->text, t->size, at)) return false;
@@ -537,9 +538,9 @@ static cart_err_t offer(rdr_dict_t *k, const char *w, uint32_t n, uint32_t words
 typedef struct { uint32_t from, to; } span_t;
 
 /* As it stands, its first word without an ending, or all of them. */
-static uint32_t written(const rdr_dict_t *k, const rdr_text_t *t, const span_t *s, uint32_t count, uint32_t bases, char *out)
+static uint32_t written(const rdr_dict_t *k, const rdr_text_t *t, const span_t *s, uint32_t count, uint32_t bases,
+                        char w[RDR_WORD_MAX], char *out)
 {
-    char w[RDR_WORD_MAX];
     uint32_t len = 0u;
     for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t n = rdr_dict_normal(t->text + s[i].from, s[i].to - s[i].from, w);
@@ -560,7 +561,7 @@ static cart_err_t offer_phrase(rdr_dict_t *k, const rdr_text_t *t, const span_t 
     bool taken = false;
     cart_err_t err = CART_OK;
     for (uint32_t i = 0u; i < 3u && !taken && err == CART_OK; ++i) {
-        const uint32_t n = written(k, t, s, count, bases[i], w);
+        const uint32_t n = written(k, t, s, count, bases[i], k->scratch.word_buf[0], w);
         err = offer(k, w, n, count, s[0].from, s[count - 1u].to, &taken);
     }
     return err;
@@ -588,7 +589,7 @@ static cart_err_t offer_phrases(rdr_dict_t *k, const rdr_text_t *t, uint32_t fro
 
 static cart_err_t offer_word(rdr_dict_t *k, const rdr_ask_t *a)
 {
-    char w[RDR_WORD_MAX];
+    char *w = k->scratch.word_buf[0];
     bool taken;
     const uint32_t from = a->at.offset, to = from + a->length, whole = rdr_dict_normal(a->t.text + from, a->length, w);
     uint32_t len = whole;
@@ -629,7 +630,7 @@ static cart_err_t offer_selection(rdr_dict_t *k, const rdr_ask_t *a)
         s[n++] = (span_t){f, at = e};
     }
     if (n > 1u && s[n - 1u].to == to) return offer_phrase(k, &a->t, s, n);
-    char w[RDR_WORD_MAX];
+    char *w = k->scratch.word_buf[0];
     return offer(k, w, rdr_dict_normal(a->t.text + from, a->length, w), 2u, from, to, &taken);
 }
 

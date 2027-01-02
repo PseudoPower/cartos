@@ -90,7 +90,7 @@ static bool pressed(const cart_ui_event_t *e, uint32_t sheet)
 
 static uint32_t ask(const state_t *s, uint16_t op, const uint32_t *v, size_t n)
 {
-    uint8_t req[12];
+    uint8_t req[12] = {0};
     uint32_t id = 0u;
     cart_wr_t w = cart_wr_init(req, sizeof(req));
     for (size_t i = 0u; i < n; ++i) cart_wr_u32(&w, v[i]);

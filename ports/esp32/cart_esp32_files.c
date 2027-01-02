@@ -293,6 +293,31 @@ cart_store_api_t cart_esp32_store_interface(cart_esp32_files_t *f)
 
 /* ---- Directories ---- */
 
+static bool entry_is_dir(const char *dir_path, const struct dirent *e)
+{
+#ifdef DT_DIR
+    if (e->d_type == DT_DIR) return true;
+#ifdef DT_UNKNOWN
+    if (e->d_type != DT_UNKNOWN) return false;
+#else
+    (void)dir_path;
+    return false;
+#endif
+#endif
+#if !defined(DT_DIR) || defined(DT_UNKNOWN)
+    const size_t dir_len = strlen(dir_path), name_len = strlen(e->d_name);
+    char *full = (char *)malloc(dir_len + name_len + 2u);
+    if (!full) return false;
+    memcpy(full, dir_path, dir_len);
+    full[dir_len] = '/';
+    memcpy(full + dir_len + 1u, e->d_name, name_len + 1u);
+    struct stat st;
+    const bool is_dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+    free(full);
+    return is_dir;
+#endif
+}
+
 static cart_err_t dir_scan(void *ctx, const char *uri, size_t len,
                            bool (*each)(void *to, const char *name, bool is_dir), void *to)
 {
@@ -305,9 +330,9 @@ static cart_err_t dir_scan(void *ctx, const char *uri, size_t len,
         return CART_ERR_IO;
     }
     DIR *dir = opendir(path);
-    if (!dir) err = error_of(errno);
-    free(path);
     if (!dir) {
+        err = error_of(errno);
+        free(path);
         cart_guard_leave(&f->guard);
         return err;
     }
@@ -319,9 +344,10 @@ static cart_err_t dir_scan(void *ctx, const char *uri, size_t len,
             break;
         }
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        if (!each(to, e->d_name, e->d_type == DT_DIR)) break;
+        if (!each(to, e->d_name, entry_is_dir(path, e))) break;
     }
     (void)closedir(dir);
+    free(path);
     cart_guard_leave(&f->guard);
     return err;
 }

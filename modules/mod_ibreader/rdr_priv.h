@@ -157,6 +157,15 @@ typedef struct {
     uint32_t from, to; /* in the text */
 } rdr_sense_t;
 
+/* Where a word was met, for a list of them. */
+typedef struct {
+    cart_rd_t gloss, sentence, surface;
+    uint64_t  book;
+    char      title[129];
+    uint8_t   position[64];
+    uint32_t  position_len;
+} rdr_told_t;
+
 typedef struct {
     const cart_sys_hal_t *sys;
     cart_file_api_t       files;
@@ -189,6 +198,11 @@ typedef struct {
     rdr_word_t           *phrase;  /* unknown ones, by the hashes of their first words */
     uint32_t              phrases, phrase_cap;
     uint32_t              rev;   /* changes with every word */
+    union { /* worker scratch, too large for the stack */
+        char       word_buf[2][RDR_WORD_MAX];
+        uint8_t    look[256];
+        rdr_told_t told;
+    } scratch;
 } rdr_dict_t;
 
 /* Finds a file that suits, unless one is loaded. */
@@ -201,10 +215,10 @@ void       rdr_dict_free(rdr_dict_t *k);
 uint32_t   rdr_dict_normal(const char *s, uint32_t n, char out[RDR_WORD_MAX]);
 /* The meaning for above the word that begins here, or the phrase, if that ends before
  * last. Without one *to is the end of the word. */
-bool       rdr_dict_gloss(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t last, uint32_t vocabulary,
+bool       rdr_dict_gloss(rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t last, uint32_t vocabulary,
                           uint32_t *to, cart_rd_t *out);
 /* The word around this, and whether it has one or is in a phrase that has. */
-bool       rdr_dict_glossed(const rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t vocabulary, uint32_t *from, uint32_t *to);
+bool       rdr_dict_glossed(rdr_dict_t *k, const rdr_text_t *t, uint32_t at, uint32_t vocabulary, uint32_t *from, uint32_t *to);
 
 typedef struct {
     rdr_text_t        t;
@@ -219,14 +233,6 @@ cart_err_t rdr_dict_lookup(rdr_dict_t *k, const rdr_ask_t *a, uint32_t index, ca
 /* Until the next call. */
 cart_err_t rdr_dict_entry(rdr_dict_t *k, const rdr_ask_t *a, uint32_t index, const rdr_sense_t **out);
 
-/* Where a word was met, for a list of them. */
-typedef struct {
-    cart_rd_t gloss, sentence, surface;
-    uint64_t  book;
-    char      title[129];
-    uint8_t   position[64];
-    uint32_t  position_len;
-} rdr_told_t;
 /* Fills in the gloss of told. */
 cart_err_t rdr_dict_mark(rdr_dict_t *k, const rdr_writer_t *by, const rdr_sense_t *e, uint32_t state, rdr_told_t *told);
 

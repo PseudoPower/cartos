@@ -57,6 +57,9 @@ foreach(t reader ikb ikb_port txt2ikb)
         target_compile_options(${t} PRIVATE -Wno-error)
     endif()
 endforeach()
+if(TARGET ikb_epub_third_party)
+    set_target_properties(ikb_epub_third_party PROPERTIES C_EXTENSIONS ON) # ftello/fseeko in miniz.c on Linux
+endif()
 if(CARTOS_SAN_FLAGS)
     target_link_options(ikb INTERFACE ${CARTOS_SAN_FLAGS}) # for its tools
 endif()

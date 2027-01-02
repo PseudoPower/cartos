@@ -776,20 +776,21 @@ rdr_anchor_t rdr_doc_anchor(rdr_doc_t *d, const rdr_text_t *t, uint32_t offset)
 cart_err_t rdr_doc_mark_word(rdr_doc_t *d, const rdr_writer_t *by, const rdr_view_t *v, const cart_reader_lookup_t *q)
 {
     rdr_ask_t a;
-    rdr_told_t told = {.book = d->marks.book};
     const rdr_sense_t *e = NULL;
     cart_err_t err = ask_for(d, v, q, &a);
     if (err == CART_OK) err = rdr_dict_entry(d->dict, &a, q->index, &e);
     if (err != CART_OK) return err;
+    rdr_told_t *told = &d->dict->scratch.told;
+    *told = (rdr_told_t){.book = d->marks.book};
     rdr_anchor_t at = rdr_doc_anchor(d, &a.t, e->from);
     at.quote_len = 0u; /* the sentence is there */
-    cart_wr_t w = cart_wr_init(told.position, sizeof(told.position));
+    cart_wr_t w = cart_wr_init(told->position, sizeof(told->position));
     rdr_anchor_encode(&w, &at);
-    told.position_len = (uint32_t)w.len;
-    told.sentence = sentence_of(&a.t, e->from, e->to);
-    told.surface = cart_rd_init((const uint8_t *)a.t.text + e->from, e->to - e->from);
-    title_of(d, told.title, sizeof(told.title));
-    return rdr_dict_mark(d->dict, by, e, q->state, &told);
+    told->position_len = (uint32_t)w.len;
+    told->sentence = sentence_of(&a.t, e->from, e->to);
+    told->surface = cart_rd_init((const uint8_t *)a.t.text + e->from, e->to - e->from);
+    title_of(d, told->title, sizeof(told->title));
+    return rdr_dict_mark(d->dict, by, e, q->state, told);
 }
 
 /* The word below the point, if it has a gloss, or had one with more room. */

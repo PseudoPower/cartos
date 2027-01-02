@@ -143,12 +143,33 @@ static void test_second_file(const cart_sys_hal_t *sys)
     assert(munmap((void *)(uintptr_t)more.data, more.size) == 0 && munmap((void *)(uintptr_t)cfg.data, cfg.size) == 0);
 }
 
+static bool test_installed(const cart_sys_hal_t *counted)
+{
+    bool tested = false;
+    cart_font_t *f = NULL;
+    for (size_t i = 0u; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        const int fd = open(candidates[i], O_RDONLY);
+        struct stat st;
+        if (fd < 0) continue;
+        assert(fstat(fd, &st) == 0);
+        void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        assert(map != MAP_FAILED && close(fd) == 0);
+        const cart_font_cfg_t cfg = {.data = (const uint8_t *)map, .size = (size_t)st.st_size, .cache_bytes = 16u * 1024u};
+        assert(cart_font_create(counted, &cfg, &f) == CART_OK);
+        peak = live;
+        test_glyphs(f, &cfg);
+        cart_font_destroy(f);
+        assert(live == 0u && munmap(map, (size_t)st.st_size) == 0);
+        tested = true;
+    }
+    return tested;
+}
+
 int main(void)
 {
     cart_posix_hal_t hal;
     assert(cart_posix_hal_init(&hal, NULL, NULL) == CART_OK);
-    cart_sys_hal_t sys = cart_posix_hal_interface(&hal);
-    cart_sys_hal_t counted = sys;
+    cart_sys_hal_t counted = cart_posix_hal_interface(&hal);
     counted.alloc_fn = counted_alloc;
     counted.free_fn = counted_free;
 
@@ -160,23 +181,7 @@ int main(void)
     refuse = false;
     assert(live == 0u && !f);
 
-    bool tested = false;
-    for (size_t i = 0u; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
-        const int fd = open(candidates[i], O_RDONLY);
-        struct stat st;
-        if (fd < 0) continue;
-        assert(fstat(fd, &st) == 0);
-        void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-        assert(map != MAP_FAILED && close(fd) == 0);
-        const cart_font_cfg_t cfg = {.data = (const uint8_t *)map, .size = (size_t)st.st_size, .cache_bytes = 16u * 1024u};
-        assert(cart_font_create(&counted, &cfg, &f) == CART_OK);
-        peak = live;
-        test_glyphs(f, &cfg);
-        cart_font_destroy(f);
-        assert(live == 0u && munmap(map, (size_t)st.st_size) == 0);
-        tested = true;
-    }
-    if (!tested) (void)puts("no CJK font file here, glyph checks skipped");
+    if (!test_installed(&counted)) (void)puts("no CJK font file here, glyph checks skipped");
     test_second_file(&counted);
     assert(live == 0u);
     cart_posix_hal_deinit(&hal);

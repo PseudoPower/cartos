@@ -59,6 +59,7 @@ add_library(cartos_epub_gen STATIC epub_gen.c ${CARTOS_MINIZ_DIR}/miniz.c)
 target_include_directories(cartos_epub_gen PUBLIC .)
 target_include_directories(cartos_epub_gen SYSTEM PRIVATE ${CARTOS_MINIZ_DIR})
 target_compile_options(cartos_epub_gen PRIVATE -w)
+set_target_properties(cartos_epub_gen PROPERTIES C_EXTENSIONS ON) # ftello/fseeko in miniz.c on Linux
 cartos_desktop_test(test_epub
     cartos_test_driver cartos_mod_ibreader ibreader::reader cartos_port_posix cartos_epub_gen)
 target_compile_options(test_epub PRIVATE -Wno-frame-larger-than) # paths and pages on the stack of a desktop

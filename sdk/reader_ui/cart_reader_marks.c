@@ -166,16 +166,27 @@ static void offer_styles(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reade
 /* At most this many bytes of it, in whole characters. */
 static void add_some(cart_ui_t *ui, uint32_t parent, const char *text, size_t most)
 {
-    char some[452];
     if (text[0] == '\0') return;
-    cart_text_t t = cart_text(some, most < sizeof(some) - 4u ? most : sizeof(some) - 4u);
-    cart_text_add(&t, text);
-    if (t.full) {
-        t.full = false;
-        t.cap = sizeof(some);
-        cart_text_add(&t, "…");
+    const uint32_t id = cart_ui_add(ui, CART_UI_TEXT, parent);
+    size_t n = strlen(text);
+    if (n <= most) {
+        cart_ui_put_text(&ui->w, id, CART_UI_PROP_TEXT, text, n);
+        return;
     }
-    cart_ui_text(ui, cart_ui_add(ui, CART_UI_TEXT, parent), CART_UI_PROP_TEXT, some);
+    n = most;
+    while (n != 0u && ((uint8_t)text[n] & 0xC0u) == 0x80u) --n;
+    const size_t len = n + 3u;
+    if (len > CART_UI_TEXT_MAX) {
+        ui->w.bad = true;
+        return;
+    }
+    const size_t pad = (4u - len % 4u) % 4u;
+    cart_ui_put_head(&ui->w, CART_UI_SET_PROP, 12u + len + pad, id);
+    cart_wr_u16(&ui->w, (uint16_t)CART_UI_PROP_TEXT);
+    cart_wr_u16(&ui->w, (uint16_t)len);
+    cart_wr_bytes(&ui->w, text, n);
+    cart_wr_bytes(&ui->w, "…", 3u);
+    cart_wr_zero(&ui->w, pad);
 }
 
 static void offer_changes(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r, uint32_t screen)
@@ -196,14 +207,19 @@ static void offer_changes(cart_reader_marks_t *m, cart_ui_t *ui, const cart_read
 }
 
 /* A part of what the blob holds, in whole characters. */
+static const char *read_part_to(char *dst, size_t cap, cart_handle_t blob, uint32_t *at, uint16_t n)
+{
+    size_t len = n < cap - 1u ? n : cap - 1u;
+    if (len != 0u && cart_blob_read(blob, *at, (uint8_t *)dst, &len, NULL) != CART_OK) len = 0u;
+    while (len != 0u && !cart_utf8_valid((const uint8_t *)dst, len)) --len;
+    dst[len] = '\0';
+    *at += n;
+    return dst;
+}
+
 static const char *read_part(cart_reader_marks_t *m, cart_handle_t blob, uint32_t *at, uint16_t n)
 {
-    size_t len = n < sizeof(m->text) - 1u ? n : sizeof(m->text) - 1u;
-    if (len != 0u && cart_blob_read(blob, *at, (uint8_t *)m->text, &len, NULL) != CART_OK) len = 0u;
-    while (len != 0u && !cart_utf8_valid((const uint8_t *)m->text, len)) --len;
-    m->text[len] = '\0';
-    *at += n;
-    return m->text;
+    return read_part_to(m->text, sizeof(m->text), blob, at, n);
 }
 
 /* What the word may be, when there is more than one. */
@@ -233,15 +249,15 @@ static const char *unknown_label(const cart_reader_marks_t *m)
 static void add_head(cart_reader_marks_t *m, cart_ui_t *ui, uint32_t panel, const cart_event_t *ev,
                      const cart_reader_word_t *w, uint32_t *at)
 {
-    char head[260];
-    cart_text_t t = cart_text(head, sizeof(head));
-    cart_text_add(&t, read_part(m, ev->handle, at, w->word_len));
+    enum { HEAD = 260u };
+    cart_text_t t = cart_text(m->text, HEAD);
+    cart_text_add(&t, read_part_to(m->text + HEAD, sizeof(m->text) - HEAD, ev->handle, at, w->word_len));
     if (w->phonetic_len != 0u) {
         cart_text_add(&t, "  /");
-        cart_text_add(&t, read_part(m, ev->handle, at, w->phonetic_len));
+        cart_text_add(&t, read_part_to(m->text + HEAD, sizeof(m->text) - HEAD, ev->handle, at, w->phonetic_len));
         cart_text_add(&t, "/");
     }
-    add_some(ui, panel, head, 200u);
+    add_some(ui, panel, m->text, 200u);
 }
 
 static void open_word(cart_reader_marks_t *m, cart_ui_t *ui, const cart_reader_ui_t *r, uint32_t screen,
@@ -428,8 +444,9 @@ static void read_note(cart_reader_marks_t *m, const cart_event_t *ev)
 
 static cart_err_t show_row(cart_reader_marks_t *m, cart_ui_t *ui, cart_handle_t blob, uint32_t i)
 {
-    uint8_t raw[CART_READER_MARK_SIZE];
-    size_t len = sizeof(raw);
+    uint8_t *raw = (uint8_t *)m->text;
+    (void)sizeof(char[sizeof(m->text) >= CART_READER_MARK_SIZE ? 1 : -1]);
+    size_t len = CART_READER_MARK_SIZE;
     const cart_err_t err = cart_blob_read(blob, i * CART_READER_MARK_SIZE, raw, &len, NULL);
     if (err != CART_OK) return err;
     cart_rd_t rd = cart_rd_init(raw, len);
