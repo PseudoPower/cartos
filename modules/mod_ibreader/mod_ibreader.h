@@ -4,7 +4,8 @@
 /* reader v1 on ibreader: .ikb books from files or blobs, and EPUBs, which are
  * converted while they are open. With a store the result is kept, see
  * rdr_shelf.h; without, chapters are converted each time they are shown. There it
- * also keeps the place where each book was left, see rdr_place.c.
+ * also keeps the place where each book was left, see rdr_place.c, and marks and
+ * notes, see rdr_marks.c.
  *
  * One worker lays out and draws; the main thread only checks, charges and
  * queues. Every document has one fixed budget for whatever ibreader allocates.
@@ -28,6 +29,7 @@ typedef struct {
     bool                  two_tone; /* paper: letters without shades, which look pale there */
     cart_notify_t         notify; /* asks for mod_ibreader_work() */
     uint64_t            (*unix_s)(void); /* any thread; 0 = not known, as without it */
+    void                (*random)(uint8_t *out, size_t n); /* worker; without it nothing is marked */
     uint8_t               device_id[16]; /* random, and always the same; all 0 = none */
     uint32_t              doc_bytes; /* budget of a document: indexes, one chapter with its
                                         layout, twice that while changing chapters if it

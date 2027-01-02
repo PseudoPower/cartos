@@ -16,7 +16,11 @@ typedef struct {
     rdr_view_t            view;
     cart_reader_loc_t     at;
     uint8_t               hint;
-    cart_reader_toc_req_t toc;
+    cart_reader_toc_req_t toc;   /* and GET_MARKS */
+    uint32_t              mark;  /* GET_NOTE, UNMARK; BOOKMARK: on */
+    uint16_t              style; /* MARK, with the note in blob; SELECT: how */
+    uint16_t              note_len;
+    int16_t               x, y;
     struct blob          *blob;
 } job_t;
 
@@ -61,11 +65,17 @@ static void unlock(mod_ibreader_t *m) { m->sys.unlock_fn(m->sys.ctx); }
 
 /* ---- The place in the book ---- */
 
+static rdr_writer_t writer(const mod_ibreader_t *m)
+{
+    rdr_writer_t by = {.now = m->cfg.unix_s ? m->cfg.unix_s() : 0u, .random = m->cfg.random};
+    memcpy(by.device, m->cfg.device_id, sizeof(by.device));
+    return by;
+}
+
 /* Any thread. What cannot be written is given up until the next page. */
 static void save_place(mod_ibreader_t *m)
 {
-    rdr_writer_t by = {.now = m->cfg.unix_s ? m->cfg.unix_s() : 0u};
-    memcpy(by.device, m->cfg.device_id, sizeof(by.device));
+    const rdr_writer_t by = writer(m);
     size_t n = 0u;
     lock(m);
     const uint64_t book = m->place.now.book;
@@ -337,7 +347,7 @@ static cart_err_t do_render(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_asyn
     if (!j->page) return CART_ERR_FAULT; /* cannot happen: jobs run in order */
     const cart_err_t place = rdr_doc_locate(d, &j->at);
     if (place != CART_OK) return place;
-    if (!page_shows(j->page, &j->view, j->at)) {
+    if (!page_shows(j->page, &j->view, j->at) || !rdr_doc_fresh(d, j->page)) {
         page_prepare(j->page, &j->view);
         const cart_err_t err = rdr_doc_draw(d, &j->view, j->at, j->page);
         if (err != CART_OK) return err;
@@ -379,6 +389,75 @@ static void do_prefetch(mod_ibreader_t *m, job_t *j)
     unlock(m);
 }
 
+static cart_err_t blob_new(mod_ibreader_t *m, rdr_doc_t *d, cart_mem_account_t account, size_t cap, blob_t **out)
+{
+    void *p = NULL;
+    cart_mem_ticket_t ticket = 0u;
+    cart_mem_ledger_t *ledger = cart_host_memory(d->host);
+    const cart_err_t err = obtain(m, ledger, account, sizeof(blob_t) + cap, 0u, &p, &ticket);
+    if (err != CART_OK) return err;
+    *out = (blob_t *)p;
+    **out = (blob_t){.m = m, .ledger = ledger, .ticket = ticket, .cap = cap};
+    return CART_OK;
+}
+
+static void hand_over(job_t *j, size_t len, cart_async_resource_t *res)
+{
+    j->blob->desc = (cart_blob_desc_t){j->blob->data, (uint32_t)len};
+    *res = (cart_async_resource_t){.type_id = CART_TYPE_BLOB, .ptr = j->blob, .dtor = blob_dtor};
+    j->blob = NULL;
+}
+
+/* All that is about the page shown last, and about marks. */
+static cart_err_t do_marks(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_resource_t *res)
+{
+    rdr_doc_t *d = j->doc;
+    const rdr_writer_t by = writer(m);
+    cart_err_t err = CART_OK;
+    size_t len = 0u;
+    lock(m);
+    const bool shown = d->shown;
+    const rdr_view_t view = d->last_view;
+    const cart_reader_loc_t at = d->last_meta.start;
+    unlock(m);
+    if (!shown && (j->op == CART_READER_OP_SELECT || j->op == CART_READER_OP_BOOKMARK)) return CART_ERR_INVALID;
+    switch (j->op) {
+    case CART_READER_OP_SELECT: {
+        cart_reader_selection_t s;
+        err = rdr_doc_select(d, &view, at, (cart_reader_select_t)j->style, j->x, j->y, &s);
+        cart_reader_selection_encode(w, &s);
+        return err;
+    }
+    case CART_READER_OP_MARK: {
+        uint32_t mark = 0u;
+        const cart_reader_mark_req_t q = {
+            .mark = j->mark, .style = j->style, .note_len = j->note_len, .note = j->blob ? j->blob->data : NULL
+        };
+        err = rdr_doc_mark(d, &by, &q, &mark);
+        cart_wr_u32(w, mark);
+        return err;
+    }
+    case CART_READER_OP_UNMARK:
+        return rdr_marks_remove(d, &by, j->mark);
+    case CART_READER_OP_BOOKMARK:
+        return rdr_doc_bookmark(d, &by, &view, at, j->mark != 0u);
+    case CART_READER_OP_GET_NOTE:
+        err = rdr_marks_note(d, j->mark, j->blob->data, j->blob->cap, &len);
+        if (err == CART_OK && len != 0u) hand_over(j, len, res);
+        return err;
+    default: { /* GET_MARKS */
+        cart_reader_marks_head_t head;
+        cart_wr_t entries = cart_wr_init(j->blob->data, j->blob->cap);
+        err = rdr_marks_list(d, &j->toc, &entries, &head);
+        if (err == CART_OK && entries.bad) err = CART_ERR_FAULT;
+        if (err != CART_OK) return err;
+        cart_reader_marks_head_encode(w, &head);
+        hand_over(j, entries.len, res);
+        return CART_OK;
+    }
+    }
+}
+
 static cart_err_t run(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_resource_t *res)
 {
     rdr_doc_t *d = j->doc;
@@ -408,18 +487,18 @@ static cart_err_t run(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_reso
     case CART_READER_OP_PREFETCH:
         do_prefetch(m, j);
         return CART_OK;
-    default: { /* GET_TOC */
+    case CART_READER_OP_GET_TOC: {
         cart_reader_toc_head_t head;
         cart_wr_t entries = cart_wr_init(j->blob->data, j->blob->cap);
         err = rdr_doc_toc(d, &j->toc, &entries, &head);
         if (err == CART_OK && entries.bad) err = CART_ERR_FAULT;
         if (err != CART_OK) return err;
         cart_reader_toc_head_encode(w, &head);
-        j->blob->desc = (cart_blob_desc_t){j->blob->data, (uint32_t)entries.len};
-        *res = (cart_async_resource_t){.type_id = CART_TYPE_BLOB, .ptr = j->blob, .dtor = blob_dtor};
-        j->blob = NULL;
+        hand_over(j, entries.len, res);
         return CART_OK;
     }
+    default:
+        return do_marks(m, j, w, res);
     }
 }
 
@@ -575,14 +654,17 @@ static cart_err_t toc_blob(mod_ibreader_t *m, cart_mem_account_t account, job_t 
     const uint32_t total = j->doc->toc_entries;
     const uint32_t left = j->toc.offset < total ? total - j->toc.offset : 0u;
     const size_t cap = (size_t)(left < j->toc.limit ? left : j->toc.limit) * CART_READER_TOC_SIZE;
-    void *p = NULL;
-    cart_mem_ticket_t ticket = 0u;
-    cart_mem_ledger_t *ledger = cart_host_memory(j->doc->host);
-    const cart_err_t err = obtain(m, ledger, account, sizeof(blob_t) + cap, 0u, &p, &ticket);
-    if (err != CART_OK) return err;
-    j->blob = (blob_t *)p;
-    *j->blob = (blob_t){.m = m, .ledger = ledger, .ticket = ticket, .cap = cap};
-    return CART_OK;
+    return blob_new(m, j->doc, account, cap, &j->blob);
+}
+
+/* How many there are only the worker knows; nobody shows many at a time. */
+#define MARKS_AT_ONCE 32u
+#define NOTE_MAX      16384u /* of the format */
+
+static cart_err_t marks_blob(mod_ibreader_t *m, cart_mem_account_t account, job_t *j)
+{
+    if (j->toc.limit > MARKS_AT_ONCE) j->toc.limit = MARKS_AT_ONCE;
+    return blob_new(m, j->doc, account, (size_t)j->toc.limit * CART_READER_MARK_SIZE, &j->blob);
 }
 
 /* Decodes and obtains everything the job needs. What it took is in j, also on
@@ -592,6 +674,7 @@ static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
 {
     cart_handle_t h = CART_HANDLE_INVALID;
     cart_reader_render_t q = {0};
+    cart_reader_mark_req_t mark = {0};
     switch (j->op) {
     case CART_READER_OP_OPEN: {
         cart_reader_source_t src;
@@ -617,6 +700,25 @@ static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
         if (!cart_rd_done(&r)) return CART_ERR_INVALID;
         break;
     }
+    case CART_READER_OP_SELECT: {
+        cart_reader_select_t how;
+        if (!cart_reader_select_decode(req, len, &h, &how, &j->x, &j->y)) return CART_ERR_INVALID;
+        j->style = (uint16_t)how;
+        break;
+    }
+    case CART_READER_OP_MARK:
+        if (!cart_reader_mark_req_decode(req, len, &mark)) return CART_ERR_INVALID;
+        h = mark.doc;
+        j->mark = mark.mark;
+        j->style = mark.style;
+        j->note_len = mark.note_len;
+        break;
+    case CART_READER_OP_UNMARK:
+    case CART_READER_OP_BOOKMARK:
+    case CART_READER_OP_GET_NOTE:
+        if (!cart_reader_pair_decode(req, len, &h, &j->mark)) return CART_ERR_INVALID;
+        break;
+    case CART_READER_OP_GET_MARKS:
     case CART_READER_OP_GET_TOC:
         if (!cart_reader_toc_req_decode(req, len, &j->toc)) return CART_ERR_INVALID;
         h = j->toc.doc;
@@ -630,6 +732,13 @@ static cart_err_t prepare(mod_ibreader_t *m, cart_host_t *host, cart_mem_account
     atomic_fetch_add_explicit(&d->refs, 1u, memory_order_relaxed);
     j->doc = d;
     if (j->op == CART_READER_OP_GET_TOC) return toc_blob(m, account, j);
+    if (j->op == CART_READER_OP_GET_MARKS) return marks_blob(m, account, j);
+    if (j->op == CART_READER_OP_GET_NOTE) return blob_new(m, d, account, NOTE_MAX, &j->blob);
+    if (mark.note && mark.note_len != 0u) {
+        const cart_err_t err = blob_new(m, d, account, mark.note_len, &j->blob);
+        if (err == CART_OK) memcpy(j->blob->data, mark.note, mark.note_len);
+        return err;
+    }
     if (j->op == CART_READER_OP_PREFETCH) return prefetch_page(m, account, j);
     if (j->op != CART_READER_OP_RENDER) return CART_OK;
 

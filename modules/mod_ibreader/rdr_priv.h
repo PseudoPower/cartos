@@ -73,6 +73,7 @@ typedef struct {
 
 typedef struct {
     uint64_t now;        /* Unix seconds, 0 = not known */
+    void   (*random)(uint8_t *out, size_t n);
     uint8_t  device[16]; /* all 0 = has no name */
 } rdr_writer_t;
 
@@ -85,6 +86,72 @@ size_t     rdr_place_encode(uint8_t buf[RDR_PLACE_FILE], const rdr_progress_t *p
 cart_err_t rdr_place_save(const cart_store_api_t *store, uint64_t book, const uint8_t *buf, size_t n);
 void       rdr_anchor_set(rdr_anchor_t *a, const char *text, uint32_t size, uint32_t offset); /* offset and quote */
 bool       rdr_anchor_find(const rdr_anchor_t *a, const char *text, uint32_t size, uint32_t near, uint32_t *out);
+void       rdr_anchor_encode(cart_wr_t *w, const rdr_anchor_t *a);
+bool       rdr_anchor_decode(cart_rd_t r, rdr_anchor_t *a);
+
+/* What the files in cartos/user have in common. */
+#define RDR_IKU_HEAD  32u
+#define RDR_USER_PATH 33u
+typedef struct {
+    uint32_t records;
+    uint32_t body; /* bytes after the head, and their sum */
+    uint32_t crc;
+    uint64_t book;
+} rdr_iku_t;
+/* ending: four characters. Returns the length. */
+size_t     rdr_user_path(uint64_t book, const char *ending, char path[RDR_USER_PATH]);
+void       rdr_iku_encode(uint8_t out[RDR_IKU_HEAD], uint32_t kind, const rdr_iku_t *h);
+/* For out->book and a file of this size. CART_ERR_VERSION for what a later version
+ * has written, NOT_FOUND for anything else that is not right. */
+cart_err_t rdr_iku_decode(const uint8_t in[RDR_IKU_HEAD], uint32_t kind, uint64_t size, rdr_iku_t *out);
+/* The next field of a record. False at the end, or when it does not fit. */
+bool       rdr_next_field(cart_rd_t *r, uint32_t *tag, cart_rd_t *value);
+
+/* ---- rdr_marks.c: marks, notes and bookmarks ---- */
+enum {
+    RDR_MARK_DEAD = 1u << 0,   /* removed, or nothing this version can read: only kept */
+    RDR_MARK_NOTE = 1u << 1,
+    RDR_MARK_PLACED = 1u << 2, /* chapter and offset are where it is now */
+    RDR_MARK_AWAY = 1u << 3    /* but in another chapter, and its own was not looked at yet */
+};
+typedef struct {
+    uint32_t at, size;      /* in the file, with the four bytes of the size */
+    uint32_t chapter, offset, length;
+    uint32_t home, was;     /* chapter and offset as written */
+    uint32_t text_size, text_crc; /* of that chapter then */
+    uint8_t  style, flags;
+    uint8_t  tried;         /* bit k: chapter home + k - 2 was looked through */
+} rdr_mark_t;
+
+typedef struct {
+    uint16_t       tag;
+    uint16_t       len;
+    bool           drop;
+    const uint8_t *data;
+} rdr_field_t;
+
+typedef struct {
+    uint64_t    book;      /* 0 = none are kept */
+    cart_err_t  err;       /* the file must stay as it is, and nothing of it is known */
+    bool        damaged;   /* to be put aside before there is a new one */
+    bool        moved;     /* a chapter is not what it was */
+    rdr_mark_t *mark;      /* in the order of the file */
+    uint32_t    count, cap;
+    uint32_t    file_size; /* 0 = there is none */
+    uint32_t    rev;       /* changes with every mark */
+    rdr_field_t edit[16];  /* of the change under way, by tag */
+    uint32_t    edits, nums;
+    uint8_t     num[48];
+    uint8_t     anchor[160];
+} rdr_marks_t;
+
+/* The text of one chapter. */
+typedef struct {
+    const char *text;
+    uint32_t    size;
+    uint32_t    crc;
+    uint32_t    chapter;
+} rdr_text_t;
 
 /* ---- Pages ---- */
 typedef struct {
@@ -107,6 +174,8 @@ typedef struct {
     rdr_anchor_t        anchor;  /* of its start */
     uint32_t            from;    /* offsets of the chapter that lead to this page */
     uint32_t            last;
+    uint32_t            rev;     /* of the marks on it */
+    uint32_t            sel_from, sel_to; /* selected on it, 0 and 0 = nothing */
     uint8_t             rows[];
 } rdr_page_t;
 
@@ -135,6 +204,7 @@ typedef struct {
     cart_reader_loc_t  place;  /* and where, for RENDER: see RDR_LEFT_PLACE */
     uint32_t           summed; /* worker: chapter + 1 of the sum below */
     uint32_t           sum;
+    uint32_t           settled; /* worker: chapter + 1 whose marks were found */
     union { /* immutable once OPEN has succeeded, but for lengths learnt later */
         struct {
             ikb_reader_t    book;
@@ -158,6 +228,11 @@ typedef struct {
     rd_image_decoder_t images;
     rd_session_t       session;
     bool               in_session;
+    rdr_marks_t        marks;  /* worker */
+    struct {
+        uint32_t chapter, from, to; /* from == to: nothing */
+        uint32_t fixed_from, fixed_to; /* what EXTEND starts from */
+    } sel;
     rdr_view_t         laid_out;
     union {
         rdr_font_t        faces; /* with a shared font */
@@ -179,7 +254,37 @@ typedef struct {
     rdr_view_t          asked_view;
 } rdr_doc_t;
 
+void       rdr_marks_load(rdr_doc_t *d);
+void       rdr_marks_free(rdr_doc_t *d);
+/* Finds the marks that are in this chapter. */
+void       rdr_marks_settle(rdr_doc_t *d, const rdr_text_t *t);
+/* length 0 makes a bookmark. note_len may be CART_READER_KEEP. */
+cart_err_t rdr_marks_add(rdr_doc_t *d, const rdr_writer_t *by, const rdr_text_t *t, uint32_t offset, uint32_t length,
+                         const cart_reader_mark_req_t *q, uint32_t *out_mark);
+cart_err_t rdr_marks_change(rdr_doc_t *d, const rdr_writer_t *by, const cart_reader_mark_req_t *q);
+cart_err_t rdr_marks_remove(rdr_doc_t *d, const rdr_writer_t *by, uint32_t mark);
+cart_err_t rdr_marks_list(rdr_doc_t *d, const cart_reader_toc_req_t *q, cart_wr_t *entries, cart_reader_marks_head_t *head);
+/* data NULL: only the length. */
+cart_err_t rdr_marks_note(rdr_doc_t *d, uint32_t mark, uint8_t *data, size_t cap, size_t *len);
+
+/* ---- rdr_paint.c: what is drawn over a page, and what is under a finger ---- */
+void       rdr_paint(rdr_doc_t *d, rdr_page_t *page);
+/* A character, or none when the page has no text. */
+typedef struct {
+    uint32_t offset, length;
+    bool     exact; /* the point is on it, not only near */
+} rdr_hit_t;
+rdr_hit_t  rdr_hit(rdr_doc_t *d, int16_t x, int16_t y);
+void       rdr_extent(rdr_doc_t *d, uint32_t from, uint32_t to, uint16_t *top, uint16_t *bottom);
+
 cart_err_t rdr_doc_open(rdr_doc_t *d);
+cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, cart_reader_select_t how,
+                          int16_t x, int16_t y, cart_reader_selection_t *out);
+cart_err_t rdr_doc_mark(rdr_doc_t *d, const rdr_writer_t *by, const cart_reader_mark_req_t *q, uint32_t *out_mark);
+cart_err_t rdr_doc_bookmark(rdr_doc_t *d, const rdr_writer_t *by, const rdr_view_t *v, cart_reader_loc_t at, bool on);
+uint32_t   rdr_doc_uid(const rdr_doc_t *d, uint32_t chapter);
+/* The page looks as it would if it were drawn now. */
+bool       rdr_doc_fresh(const rdr_doc_t *d, const rdr_page_t *page);
 void       rdr_doc_close(rdr_doc_t *d);
 cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *view, cart_reader_loc_t at, rdr_page_t *page);
 cart_err_t rdr_doc_load(rdr_doc_t *d, uint32_t chapter, uint32_t *out_length);

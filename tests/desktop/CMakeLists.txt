@@ -62,6 +62,9 @@ target_compile_options(cartos_epub_gen PRIVATE -w)
 cartos_desktop_test(test_epub
     cartos_test_driver cartos_mod_ibreader ibreader::reader cartos_port_posix cartos_epub_gen)
 target_compile_options(test_epub PRIVATE -Wno-frame-larger-than) # paths and pages on the stack of a desktop
+cartos_desktop_test(test_marks
+    cartos_test_driver cartos_mod_ibreader ibreader::reader cartos_port_posix cartos_epub_gen)
+target_compile_options(test_marks PRIVATE -Wno-frame-larger-than)
 cartos_desktop_test(test_timer cartos_test_driver cartos_mod_timer)
 cartos_desktop_test(test_settings cartos_test_driver cartos_mod_settings)
 cartos_desktop_test(test_power cartos_test_driver cartos_mod_power)

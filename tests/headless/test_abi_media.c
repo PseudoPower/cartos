@@ -3,7 +3,7 @@
 #include "cart_reader_v1.h"
 #include "golden.h"
 
-static uint8_t   buf[128];
+static uint8_t   buf[CART_READER_MARK_SIZE];
 static cart_wr_t fresh(void) { return cart_wr_init(buf, sizeof(buf)); }
 
 /* ---- audio ---- */
@@ -141,6 +141,94 @@ static bool pair_ok(const uint8_t *b, size_t n)
     return cart_reader_pair_decode(b, n, &x, &y) && x == 1u && y == 258u;
 }
 
+static bool select_ok(const uint8_t *b, size_t n)
+{
+    cart_handle_t doc;
+    cart_reader_select_t how;
+    int16_t x, y;
+    return cart_reader_select_decode(b, n, &doc, &how, &x, &y) && doc == 1u && how == CART_READER_SELECT_GRAB &&
+           x == -2 && y == 300;
+}
+
+static bool selection_ok(const uint8_t *b, size_t n)
+{
+    cart_reader_selection_t s;
+    return cart_reader_selection_decode(b, n, &s) && s.at.chapter == 1u && s.at.offset == 2u && s.length == 3u &&
+           s.mark == 4u && s.top == 5u && s.bottom == 6u;
+}
+
+static bool mark_req_ok(const uint8_t *b, size_t n)
+{
+    cart_reader_mark_req_t q;
+    return cart_reader_mark_req_decode(b, n, &q) && q.doc == 1u && q.mark == 2u && q.style == CART_READER_WAVE &&
+           q.note_len == 3u && memcmp(q.note, "章", 3u) == 0;
+}
+
+static bool marks_head_ok(const uint8_t *b, size_t n)
+{
+    cart_reader_marks_head_t h;
+    return cart_reader_marks_head_decode(b, n, &h) && h.next_offset == 5u && h.count == 3u && h.end && h.total == 5u;
+}
+
+static bool mark_ok(const uint8_t *b, size_t n)
+{
+    cart_rd_t r = cart_rd_init(b, n);
+    cart_reader_mark_t m;
+    return cart_reader_mark_decode(&r, &m) && cart_rd_done(&r) && m.at.chapter == 1u && m.at.offset == 2u &&
+           m.length == 3u && m.mark == 4u && m.style == CART_READER_REVERSE &&
+           m.flags == (CART_READER_MARK_NOTE | CART_READER_MARK_LOST) && strcmp(m.text, "章") == 0 &&
+           strcmp(m.note, "b") == 0;
+}
+
+static void test_marks(void)
+{
+    static const uint8_t select[] = {1, 0, 0, 0, 4, 0, 0, 0, 0xFE, 0xFF, 0x2C, 1};
+    cart_wr_t w = fresh();
+    cart_reader_select_encode(&w, 1u, CART_READER_SELECT_GRAB, -2, 300);
+    GOLDEN_ENCODED(w, select);
+    golden_cuts(select, sizeof(select), select_ok);
+    golden_poke(select, sizeof(select), 4u, 5u, select_ok);
+    golden_poke(select, sizeof(select), 6u, 1u, select_ok);
+
+    static const uint8_t selection[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 6, 0};
+    w = fresh();
+    cart_reader_selection_encode(&w, &(cart_reader_selection_t){{1u, 2u}, 3u, 4u, 5u, 6u});
+    GOLDEN_ENCODED(w, selection);
+    golden_cuts(selection, sizeof(selection), selection_ok);
+
+    static const uint8_t req[] = {1, 0, 0, 0, 2, 0, 0, 0, 2, 0, 3, 0, 0xE7, 0xAB, 0xA0};
+    w = fresh();
+    cart_reader_mark_req_encode(&w, &(cart_reader_mark_req_t){1u, 2u, CART_READER_WAVE, 3u, (const uint8_t *)"章"});
+    GOLDEN_ENCODED(w, req);
+    golden_cuts(req, sizeof(req), mark_req_ok);
+    golden_poke(req, sizeof(req), 8u, 4u, mark_req_ok);
+    golden_poke(req, sizeof(req), 12u, 0xFFu, mark_req_ok);
+    /* A new mark must say what it looks like. */
+    w = fresh();
+    cart_reader_mark_req_encode(&w, &(cart_reader_mark_req_t){.doc = 1u, .style = CART_READER_KEEP});
+    assert(w.bad);
+
+    static const uint8_t head[] = {5, 0, 0, 0, 3, 0, 1, 0, 5, 0, 0, 0};
+    w = fresh();
+    cart_reader_marks_head_encode(&w, &(cart_reader_marks_head_t){5u, 3u, true, 5u});
+    GOLDEN_ENCODED(w, head);
+    golden_cuts(head, sizeof(head), marks_head_ok);
+    golden_poke(head, sizeof(head), 6u, 2u, marks_head_ok);
+
+    static const uint8_t mark[CART_READER_MARK_SIZE] = {
+        1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 3, 0, 6, 0, 0xE7, 0xAB, 0xA0, [116] = 'b'
+    };
+    w = fresh();
+    cart_reader_mark_encode(&w, &(cart_reader_mark_t){
+        {1u, 2u}, 3u, 4u, CART_READER_REVERSE, CART_READER_MARK_NOTE | CART_READER_MARK_LOST, "章", "b"});
+    GOLDEN_ENCODED(w, mark);
+    golden_cuts(mark, sizeof(mark), mark_ok);
+    golden_poke(mark, sizeof(mark), 12u, 0u, mark_ok);
+    golden_poke(mark, sizeof(mark), 16u, 4u, mark_ok);
+    golden_poke(mark, sizeof(mark), 18u, 14u, mark_ok);
+    golden_poke(mark, sizeof(mark), 20u, 0xFFu, mark_ok);
+}
+
 static void test_reader(void)
 {
     static const uint8_t uri[] = {1, 0, 2, 0, 0, 0, 0, 0, '/', 'b'};
@@ -184,7 +272,7 @@ static void test_reader(void)
         {1u, 0u}, {0u, 200u}, {1u, 100u}, CART_READER_PAGE_LAST});
     GOLDEN_ENCODED(w, page);
     golden_cuts(page, sizeof(page), page_ok);
-    golden_poke(page, sizeof(page), 24u, 4u, page_ok);
+    golden_poke(page, sizeof(page), 24u, 16u, page_ok);
 
     static const uint8_t toc_req[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0};
     w = fresh();
@@ -233,5 +321,6 @@ int main(void)
 {
     test_audio();
     test_reader();
+    test_marks();
     return 0;
 }

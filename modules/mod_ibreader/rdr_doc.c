@@ -173,7 +173,7 @@ static uint64_t id_of_ikb(const ikb_header_t *h)
     return rdr_hash(0u, all, sizeof(all));
 }
 
-static uint32_t uid_of(const rdr_doc_t *d, uint32_t chapter)
+uint32_t rdr_doc_uid(const rdr_doc_t *d, uint32_t chapter)
 {
     return d->is_epub ? chapter : d->ikb.index.chapter_uids[chapter];
 }
@@ -182,6 +182,7 @@ static uint32_t uid_of(const rdr_doc_t *d, uint32_t chapter)
 static void find_chapter(rdr_doc_t *d)
 {
     const uint64_t book = d->left.book != 0u ? d->left.book : d->is_epub ? 0u : id_of_ikb(&d->ikb.book.hdr);
+    d->marks.book = book;
     if (book == 0u) return;
     const cart_err_t err = rdr_place_load(&d->files, book, d->place_file, &d->left);
     if (err != CART_OK) { /* and what cannot be read now is not written over */
@@ -189,9 +190,9 @@ static void find_chapter(rdr_doc_t *d)
         return;
     }
     uint32_t ch = d->left.at.chapter;
-    if (ch >= d->chapters || uid_of(d, ch) != d->left.at.uid) {
+    if (ch >= d->chapters || rdr_doc_uid(d, ch) != d->left.at.uid) {
         for (uint32_t i = 0u; i < d->chapters; ++i) {
-            if (uid_of(d, i) != d->left.at.uid) continue;
+            if (rdr_doc_uid(d, i) != d->left.at.uid) continue;
             ch = i;
             break;
         }
@@ -257,7 +258,10 @@ cart_err_t rdr_doc_open(rdr_doc_t *d)
     }
     d->io = (ikb_io_t){.read_at = read_at, .get_size = get_size, .ctx = d};
     const cart_err_t err = explain(d, rdr_epub_is(&d->io) ? open_epub(d) : open_ikb(d));
-    if (err == CART_OK && !d->copy && d->store.create) find_chapter(d);
+    if (err == CART_OK && !d->copy && d->store.create) {
+        find_chapter(d);
+        rdr_marks_load(d); /* without them the book is still a book */
+    }
     return err;
 }
 
@@ -270,6 +274,7 @@ static void end_session(rdr_doc_t *d)
 void rdr_doc_close(rdr_doc_t *d)
 {
     end_session(d);
+    rdr_marks_free(d);
     if (d->shelved) rdr_shelf_close(&d->shelf);
     if (d->is_epub) rdr_epub_close(&d->epub);
     else rd_source_ikb_free(&d->ikb.index);
@@ -389,7 +394,7 @@ static ikb_err_t start_session(rdr_doc_t *d, const rdr_view_t *v, cart_reader_lo
     cfg.image_decoder = &d->images;
     cfg.alloc = &alloc;
     cfg.layout_cfg = layout_cfg(d, v);
-    const rd_position_t pos = {.chapter_uid = uid_of(d, at.chapter), .text_offset = at.offset};
+    const rd_position_t pos = {.chapter_uid = rdr_doc_uid(d, at.chapter), .text_offset = at.offset};
     const ikb_err_t err = rd_session_open(&d->session, &cfg, &pos);
     d->in_session = err == IKB_OK;
     if (d->in_session) d->laid_out = *v;
@@ -424,6 +429,17 @@ static ikb_err_t seek(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at)
     return err;
 }
 
+/* Of the chapter in the session. Its sum is made once. */
+static rdr_text_t text_of(rdr_doc_t *d)
+{
+    const rd_session_t *s = &d->session;
+    const uint32_t ch = s->cur.chapter_index, size = s->cur.missing ? 0u : s->cur.view.text_size;
+    const char *text = s->cur.missing ? NULL : s->cur.view.text;
+    if (d->summed != ch + 1u || size == 0u) d->sum = ikb_crc32(text, size);
+    d->summed = size != 0u ? ch + 1u : 0u;
+    return (rdr_text_t){.text = text, .size = size, .crc = d->sum, .chapter = ch};
+}
+
 /* A page that starts where its neighbour does could never be reached or left by
  * location. Such pages are passed over so that turning always makes progress. */
 static void describe(rdr_doc_t *d, rdr_page_t *page)
@@ -450,15 +466,15 @@ static void describe(rdr_doc_t *d, rdr_page_t *page)
     page->from = has_prev ? start : 0u;
     page->last = next < pages ? m->next.offset - 1u : UINT32_MAX;
 
-    const char *text = s->cur.missing ? NULL : s->cur.view.text;
-    const uint32_t size = s->cur.missing ? 0u : s->cur.view.text_size;
-    if (d->summed != ch + 1u || size == 0u) d->sum = ikb_crc32(text, size);
-    d->summed = size != 0u ? ch + 1u : 0u;
+    const rdr_text_t t = text_of(d);
     page->anchor = (rdr_anchor_t){
-        .uid = uid_of(d, ch), .chapter = ch, .text_size = size, .text_crc = d->sum, .parts = rdr_doc_parts(d, m)
+        .uid = rdr_doc_uid(d, ch), .chapter = ch, .text_size = t.size, .text_crc = t.crc, .parts = rdr_doc_parts(d, m)
     };
-    rdr_anchor_set(&page->anchor, text, size, start);
+    rdr_anchor_set(&page->anchor, t.text, t.size, start);
 }
+
+/* Of the session, from 1. */
+static uint32_t at_chapter(const rdr_doc_t *d) { return d->session.cur.chapter_index + 1u; }
 
 cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, rdr_page_t *page)
 {
@@ -479,9 +495,166 @@ cart_err_t rdr_doc_draw(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at,
     if (err == IKB_OK) {
         describe(d, page);
         page->view = *v;
+        if (d->settled != at_chapter(d)) {
+            const rdr_text_t t = text_of(d);
+            if (t.size != 0u) rdr_marks_settle(d, &t);
+            d->settled = at_chapter(d);
+        }
+        rdr_paint(d, page);
         page->drawn = true;
     }
     return explain(d, err);
+}
+
+bool rdr_doc_fresh(const rdr_doc_t *d, const rdr_page_t *page)
+{
+    const bool on = d->sel.chapter == page->meta.start.chapter && d->sel.from <= page->last && d->sel.to > page->from;
+    return page->rev == d->marks.rev && page->sel_from == (on ? d->sel.from : 0u) && page->sel_to == (on ? d->sel.to : 0u);
+}
+
+/* ---- Selection ---- */
+
+/* Letters that belong together: of a Latin word, say. Everything else stands alone. */
+static bool in_word(const char *text, uint32_t size, uint32_t at)
+{
+    const uint8_t c = (uint8_t)text[at];
+    if (c < 0x80u) {
+        const bool letter = (c >= '0' && c <= '9') || ((c | 0x20u) >= 'a' && (c | 0x20u) <= 'z');
+        const bool joins = (c == '\'' || c == '-') && at > 0u && at + 1u < size;
+        return letter || (joins && in_word(text, size, at - 1u) && (((uint8_t)text[at + 1u] | 0x20u) >= 'a') &&
+                          (((uint8_t)text[at + 1u] | 0x20u) <= 'z'));
+    }
+    if (c == 0xE2u && at + 2u < size) { /* the curved apostrophe */
+        return (uint8_t)text[at + 1u] == 0x80u && (uint8_t)text[at + 2u] == 0x99u && at > 0u && at + 3u < size &&
+               ((uint8_t)text[at - 1u] | 0x20u) >= 'a' && ((uint8_t)text[at - 1u] | 0x20u) <= 'z' &&
+               ((uint8_t)text[at + 3u] | 0x20u) >= 'a' && ((uint8_t)text[at + 3u] | 0x20u) <= 'z';
+    }
+    return c >= 0xC3u && c <= 0xD4u; /* Latin with accents, Greek, Cyrillic */
+}
+
+static uint32_t after(const rdr_text_t *t, uint32_t at)
+{
+    do ++at;
+    while (at < t->size && ((uint8_t)t->text[at] & 0xC0u) == 0x80u);
+    return at;
+}
+static uint32_t ahead_of(const rdr_text_t *t, uint32_t at)
+{
+    do --at;
+    while (at > 0u && ((uint8_t)t->text[at] & 0xC0u) == 0x80u);
+    return at;
+}
+
+static void word_at(const rdr_text_t *t, uint32_t at, uint32_t *from, uint32_t *to)
+{
+    *from = at;
+    *to = after(t, at);
+    if (!in_word(t->text, t->size, at)) return;
+    while (*from > 0u && in_word(t->text, t->size, ahead_of(t, *from))) *from = ahead_of(t, *from);
+    while (*to < t->size && in_word(t->text, t->size, *to)) *to = after(t, *to);
+}
+
+/* The topmost is the one made last. */
+static uint32_t mark_at(const rdr_doc_t *d, uint32_t chapter, uint32_t offset)
+{
+    for (uint32_t i = d->marks.count; i-- > 0u;) {
+        const rdr_mark_t *k = &d->marks.mark[i];
+        if ((k->flags & (RDR_MARK_DEAD | RDR_MARK_PLACED)) != RDR_MARK_PLACED || k->chapter != chapter) continue;
+        if (offset >= k->offset && offset - k->offset < k->length) return i + 1u;
+    }
+    return 0u;
+}
+
+static void select_at(rdr_doc_t *d, const rdr_text_t *t, cart_reader_select_t how, const rdr_hit_t *hit)
+{
+    uint32_t from, to;
+    word_at(t, hit->offset, &from, &to);
+    const bool none = d->sel.from == d->sel.to || d->sel.chapter != t->chapter;
+    if (how == CART_READER_SELECT_WORD || none) {
+        d->sel.chapter = t->chapter;
+        d->sel.from = d->sel.fixed_from = from;
+        d->sel.to = d->sel.fixed_to = to;
+    } else if (how == CART_READER_SELECT_GRAB) {
+        const uint32_t to_start = from > d->sel.from ? from - d->sel.from : d->sel.from - from;
+        const uint32_t to_end = to > d->sel.to ? to - d->sel.to : d->sel.to - to;
+        if (to_start < to_end) word_at(t, ahead_of(t, d->sel.to), &d->sel.fixed_from, &d->sel.fixed_to);
+        else word_at(t, d->sel.from, &d->sel.fixed_from, &d->sel.fixed_to);
+        if (d->sel.fixed_from < d->sel.from) d->sel.fixed_from = d->sel.from;
+        if (d->sel.fixed_to > d->sel.to) d->sel.fixed_to = d->sel.to;
+    } else {
+        d->sel.from = from < d->sel.fixed_from ? from : d->sel.fixed_from;
+        d->sel.to = to > d->sel.fixed_to ? to : d->sel.fixed_to;
+    }
+}
+
+cart_err_t rdr_doc_select(rdr_doc_t *d, const rdr_view_t *v, cart_reader_loc_t at, cart_reader_select_t how,
+                          int16_t x, int16_t y, cart_reader_selection_t *out)
+{
+    *out = (cart_reader_selection_t){.at = at};
+    if (how == CART_READER_SELECT_CLEAR) {
+        d->sel.from = d->sel.to = 0u;
+        return CART_OK;
+    }
+    const ikb_err_t err = seek(d, v, at);
+    if (err != IKB_OK) return explain(d, err);
+    const rdr_text_t t = text_of(d);
+    const rdr_hit_t hit = t.size != 0u ? rdr_hit(d, x, y) : (rdr_hit_t){0};
+    if (how == CART_READER_SELECT_LOOK) {
+        out->mark = hit.exact ? mark_at(d, t.chapter, hit.offset) : 0u;
+        const rdr_mark_t *k = out->mark != 0u ? &d->marks.mark[out->mark - 1u] : NULL;
+        if (!k) return CART_OK;
+        out->at.offset = k->offset;
+        out->length = k->length;
+    } else {
+        if (how == CART_READER_SELECT_WORD) d->sel.from = d->sel.to = 0u;
+        if (hit.length != 0u && (hit.exact || how != CART_READER_SELECT_WORD)) select_at(d, &t, how, &hit);
+        if (d->sel.chapter != t.chapter || d->sel.from == d->sel.to) return CART_OK;
+        out->at.offset = d->sel.from;
+        out->length = d->sel.to - d->sel.from;
+    }
+    rdr_extent(d, out->at.offset, out->at.offset + out->length, &out->top, &out->bottom);
+    return CART_OK;
+}
+
+cart_err_t rdr_doc_mark(rdr_doc_t *d, const rdr_writer_t *by, const cart_reader_mark_req_t *q, uint32_t *out_mark)
+{
+    *out_mark = q->mark;
+    if (q->mark != 0u) return rdr_marks_change(d, by, q);
+    if (d->sel.from == d->sel.to) return CART_ERR_INVALID;
+    if (!d->in_session) return CART_ERR_INVALID;
+    const rdr_view_t v = d->laid_out;
+    const ikb_err_t err = seek(d, &v, (cart_reader_loc_t){d->sel.chapter, d->sel.from});
+    if (err != IKB_OK) return explain(d, err);
+    const rdr_text_t t = text_of(d);
+    const cart_err_t done = rdr_marks_add(d, by, &t, d->sel.from, d->sel.to - d->sel.from, q, out_mark);
+    if (done == CART_OK) d->sel.from = d->sel.to = 0u;
+    return done;
+}
+
+/* On the page that starts here: one, or none any more. */
+cart_err_t rdr_doc_bookmark(rdr_doc_t *d, const rdr_writer_t *by, const rdr_view_t *v, cart_reader_loc_t at, bool on)
+{
+    static const cart_reader_mark_req_t plain = {.note_len = CART_READER_KEEP};
+    const ikb_err_t err = seek(d, v, at);
+    if (err != IKB_OK) return explain(d, err);
+    const rd_session_t *s = &d->session;
+    const rdr_text_t t = text_of(d);
+    if (t.size == 0u) return CART_ERR_INVALID;
+    const uint32_t end = s->cur_page + 1u < s->cur.layout.page_count ? rd_layout_page_offset(&s->cur.layout, s->cur_page + 1u)
+                                                                    : UINT32_MAX;
+    bool there = false;
+    for (uint32_t i = 0u; i < d->marks.count; ++i) {
+        const rdr_mark_t *k = &d->marks.mark[i];
+        if ((k->flags & (RDR_MARK_DEAD | RDR_MARK_PLACED)) != RDR_MARK_PLACED || k->length != 0u) continue;
+        if (k->chapter != at.chapter || k->offset < at.offset || k->offset >= end) continue;
+        there = true;
+        const cart_err_t gone = on ? CART_OK : rdr_marks_remove(d, by, i + 1u);
+        if (gone != CART_OK) return gone;
+    }
+    uint32_t mark;
+    /* A page may begin with nothing but the end of the chapter before it. */
+    const uint32_t from = at.offset < t.size ? at.offset : ahead_of(&t, t.size);
+    return on && !there ? rdr_marks_add(d, by, &t, from, 0u, &plain, &mark) : CART_OK;
 }
 
 /* Of an EPUB nobody knows how much text a chapter has before it was opened. Its

@@ -26,6 +26,23 @@
  *                 -> CART_TYPE_BLOB of count entries, next_offset:u32 count:u16
  *                    flags:u16 (bit0 end)
  *                    entry: location level:u16 state:u16 title[64]       76 B
+ *   SELECT        doc:u32 how:u16 reserved:u16 x:i16 y:i16              12 B
+ *                 in the page last rendered, see cart_reader_select_t
+ *                 -> no handle, selection: location length:u32 mark:u32
+ *                    top:u16 bottom:u16                                  20 B
+ *   MARK          doc:u32 mark:u32 style:u16 note_len:u16 note
+ *                 mark 0 makes one of the selection, which ends with that.
+ *                 CART_READER_KEEP leaves the style or the note as it is
+ *                 -> no handle, mark:u32
+ *   UNMARK        doc:u32 mark:u32 -> nothing
+ *   BOOKMARK      doc:u32 on:u32   for the page last rendered -> nothing
+ *   GET_MARKS     as GET_TOC, in the order of the book
+ *                 -> CART_TYPE_BLOB of count entries, next_offset:u32 count:u16
+ *                    flags:u16 total:u32
+ *                    entry: location length:u32 mark:u32 style:u16 flags:u16
+ *                           text[96] note[96]                           212 B
+ *   GET_NOTE      doc:u32 mark:u32 -> CART_TYPE_BLOB with the whole note, which
+ *                 may be longer than MARK takes; no handle if there is none
  * Synchronous:
  *   SET_STYLE     doc:u32 font_px:u16 line_percent:u16 margin_x:u16 margin_y:u16
  *                 justify:u8 reserved:u8[3]     used by later RENDER     16 B
@@ -42,7 +59,15 @@
  * one that failed is shown as a page that says so. parts of GET_STATE tells how far
  * this is; at CART_READER_PARTS nothing more is going to change. CART_EV_SERVICE
  * (no payload, all arguments 0) says that GET_STATE has something new.
- * parts runs from 0 to CART_READER_PARTS over the whole book. */
+ * parts runs from 0 to CART_READER_PARTS over the whole book.
+ *
+ * Marks are lines below, or the reverse of, some of the text, with or without a
+ * note, and bookmarks. The service draws them, and the selection in reverse, with
+ * every RENDER; after a change the application asks for the page again. It keeps
+ * them in a file for each book and finds them again when the text has changed a
+ * little. Numbers of marks hold while the document is open. DENIED where nothing
+ * can be kept, VERSION when a later version has written the file. An operation
+ * that fails has changed nothing. */
 #include "cart_abi_wire.h"
 
 #define CART_READER_SERVICE "reader"
@@ -51,6 +76,8 @@
 enum {
     CART_READER_OP_OPEN = 1, CART_READER_OP_LOAD_CHAPTER = 2, CART_READER_OP_RENDER = 3,
     CART_READER_OP_PREFETCH = 4, CART_READER_OP_GET_TOC = 5,
+    CART_READER_OP_SELECT = 6, CART_READER_OP_MARK = 7, CART_READER_OP_UNMARK = 8,
+    CART_READER_OP_BOOKMARK = 9, CART_READER_OP_GET_MARKS = 10, CART_READER_OP_GET_NOTE = 11,
     CART_READER_OP_SET_STYLE = 16, CART_READER_OP_GET_PROGRESS = 17, CART_READER_OP_RESOLVE = 18,
     CART_READER_OP_GET_STATE = 19, CART_READER_OP_GET_PLACE = 20
 };
@@ -65,6 +92,14 @@ enum {
 #define CART_READER_TOC_SIZE      76u
 #define CART_READER_STYLE_SIZE    16u
 #define CART_READER_STATE_SIZE    20u
+#define CART_READER_SELECT_SIZE   12u
+#define CART_READER_SELECTION_SIZE 20u
+#define CART_READER_MARK_HEAD_SIZE 12u
+#define CART_READER_MARKS_HEAD_SIZE 12u
+#define CART_READER_MARK_SIZE     212u
+#define CART_READER_EXCERPT_MAX   96u   /* including NUL */
+#define CART_READER_NOTE_MAX      1024u /* bytes of UTF-8 in MARK */
+#define CART_READER_KEEP          0xFFFFu
 
 typedef struct {
     uint32_t chapter;
@@ -182,7 +217,12 @@ static inline bool cart_reader_render_decode(const uint8_t *buf, size_t len, car
            out->hint <= CART_REFRESH_FULL;
 }
 
-enum { CART_READER_PAGE_FIRST = 1u << 0, CART_READER_PAGE_LAST = 1u << 1 };
+enum {
+    CART_READER_PAGE_FIRST = 1u << 0, CART_READER_PAGE_LAST = 1u << 1,
+    CART_READER_PAGE_BOOKMARK = 1u << 2, /* has one */
+    CART_READER_PAGE_MARKS = 1u << 3,    /* LOOK may find a mark */
+    CART_READER_PAGE_FLAGS = 15u
+};
 
 /* prev equals start on the first page of the book, next on the last one. */
 typedef struct {
@@ -208,7 +248,7 @@ static inline bool cart_reader_page_decode(const uint8_t *buf, size_t len, cart_
     out->next = cart_reader_loc_decode(&r);
     out->flags = cart_rd_u32(&r);
     return cart_rd_done(&r) &&
-           (out->flags & ~(uint32_t)(CART_READER_PAGE_FIRST | CART_READER_PAGE_LAST)) == 0u;
+           (out->flags & ~(uint32_t)CART_READER_PAGE_FLAGS) == 0u;
 }
 
 typedef struct {
@@ -366,6 +406,179 @@ static inline bool cart_reader_style_decode(const uint8_t *buf, size_t len, cart
     cart_rd_zero(&r, 3u);
     out->justify = justify == 1u;
     return cart_rd_done(&r) && justify <= 1u && cart_reader_style_ok(out);
+}
+
+/* ---- Selection and marks ---- */
+
+typedef enum {
+    CART_READER_SELECT_LOOK = 0,   /* changes nothing; the mark is the one at the point */
+    CART_READER_SELECT_CLEAR = 1,
+    CART_READER_SELECT_WORD = 2,   /* the word or the character at the point */
+    CART_READER_SELECT_EXTEND = 3, /* from there, or from the other end, to the point */
+    CART_READER_SELECT_GRAB = 4    /* the end nearer to the point is what EXTEND moves */
+} cart_reader_select_t;
+
+static inline void cart_reader_select_encode(cart_wr_t *w, cart_handle_t doc, cart_reader_select_t how,
+                                             int16_t x, int16_t y)
+{
+    cart_wr_u32(w, doc);
+    cart_wr_u16(w, (uint16_t)how);
+    cart_wr_u16(w, 0u);
+    cart_wr_u16(w, (uint16_t)x);
+    cart_wr_u16(w, (uint16_t)y);
+}
+
+static inline bool cart_reader_select_decode(const uint8_t *buf, size_t len, cart_handle_t *doc,
+                                             cart_reader_select_t *how, int16_t *x, int16_t *y)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    *doc = cart_rd_u32(&r);
+    const uint16_t h = cart_rd_u16(&r);
+    cart_rd_zero(&r, 2u);
+    const uint16_t px = cart_rd_u16(&r), py = cart_rd_u16(&r);
+    *how = (cart_reader_select_t)(h <= CART_READER_SELECT_GRAB ? h : 0u);
+    memcpy(x, &px, sizeof(*x));
+    memcpy(y, &py, sizeof(*y));
+    return cart_rd_done(&r) && h <= CART_READER_SELECT_GRAB;
+}
+
+/* length 0: nothing is selected. top and bottom are where it is on the page. */
+typedef struct {
+    cart_reader_loc_t at;
+    uint32_t          length;
+    uint32_t          mark; /* LOOK only, 0 = none */
+    uint16_t          top;
+    uint16_t          bottom;
+} cart_reader_selection_t;
+
+static inline void cart_reader_selection_encode(cart_wr_t *w, const cart_reader_selection_t *s)
+{
+    cart_reader_loc_encode(w, s->at);
+    cart_wr_u32(w, s->length);
+    cart_wr_u32(w, s->mark);
+    cart_wr_u16(w, s->top);
+    cart_wr_u16(w, s->bottom);
+}
+
+static inline bool cart_reader_selection_decode(const uint8_t *buf, size_t len, cart_reader_selection_t *out)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    out->at = cart_reader_loc_decode(&r);
+    out->length = cart_rd_u32(&r);
+    out->mark = cart_rd_u32(&r);
+    out->top = cart_rd_u16(&r);
+    out->bottom = cart_rd_u16(&r);
+    return cart_rd_done(&r);
+}
+
+typedef enum {
+    CART_READER_LINE = 0, CART_READER_DASHES = 1, CART_READER_WAVE = 2, CART_READER_REVERSE = 3
+} cart_reader_line_t;
+
+typedef struct {
+    cart_handle_t  doc;
+    uint32_t       mark;     /* 0 = a new one */
+    uint16_t       style;    /* cart_reader_line_t or CART_READER_KEEP */
+    uint16_t       note_len; /* 0 removes it; or CART_READER_KEEP */
+    const uint8_t *note;     /* borrowed, not terminated */
+} cart_reader_mark_req_t;
+
+static inline bool cart_reader_mark_req_ok(const cart_reader_mark_req_t *q)
+{
+    if (q->style > CART_READER_REVERSE && (q->style != CART_READER_KEEP || q->mark == 0u)) return false;
+    if (q->note_len == CART_READER_KEEP || q->note_len == 0u) return true;
+    return q->note_len <= CART_READER_NOTE_MAX && q->note && cart_utf8_valid(q->note, q->note_len);
+}
+
+static inline void cart_reader_mark_req_encode(cart_wr_t *w, const cart_reader_mark_req_t *q)
+{
+    if (!cart_reader_mark_req_ok(q)) {
+        w->bad = true;
+        return;
+    }
+    cart_wr_u32(w, q->doc);
+    cart_wr_u32(w, q->mark);
+    cart_wr_u16(w, q->style);
+    cart_wr_u16(w, q->note_len);
+    if (q->note_len != CART_READER_KEEP) cart_wr_bytes(w, q->note, q->note_len);
+}
+
+static inline bool cart_reader_mark_req_decode(const uint8_t *buf, size_t len, cart_reader_mark_req_t *out)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    out->doc = cart_rd_u32(&r);
+    out->mark = cart_rd_u32(&r);
+    out->style = cart_rd_u16(&r);
+    out->note_len = cart_rd_u16(&r);
+    out->note = out->note_len != CART_READER_KEEP ? cart_rd_take(&r, out->note_len) : NULL;
+    return cart_rd_done(&r) && cart_reader_mark_req_ok(out);
+}
+
+typedef struct {
+    uint32_t next_offset;
+    uint16_t count;
+    bool     end;
+    uint32_t total;
+} cart_reader_marks_head_t;
+
+static inline void cart_reader_marks_head_encode(cart_wr_t *w, const cart_reader_marks_head_t *h)
+{
+    cart_wr_u32(w, h->next_offset);
+    cart_wr_u16(w, h->count);
+    cart_wr_u16(w, h->end ? 1u : 0u);
+    cart_wr_u32(w, h->total);
+}
+
+static inline bool cart_reader_marks_head_decode(const uint8_t *buf, size_t len, cart_reader_marks_head_t *out)
+{
+    cart_rd_t r = cart_rd_init(buf, len);
+    out->next_offset = cart_rd_u32(&r);
+    out->count = cart_rd_u16(&r);
+    const uint16_t flags = cart_rd_u16(&r);
+    out->end = flags == 1u;
+    out->total = cart_rd_u32(&r);
+    return cart_rd_done(&r) && flags <= 1u;
+}
+
+enum {
+    CART_READER_MARK_BOOKMARK = 1u << 0, /* length is 0 */
+    CART_READER_MARK_NOTE = 1u << 1,
+    CART_READER_MARK_LOST = 1u << 2,     /* the text is not what it was; at is where it used to be */
+    CART_READER_MARK_FLAGS = 7u
+};
+
+typedef struct {
+    cart_reader_loc_t at;
+    uint32_t          length;
+    uint32_t          mark;
+    uint16_t          style; /* cart_reader_line_t */
+    uint16_t          flags;
+    char              text[CART_READER_EXCERPT_MAX]; /* how they begin; line ends are spaces */
+    char              note[CART_READER_EXCERPT_MAX];
+} cart_reader_mark_t;
+
+static inline void cart_reader_mark_encode(cart_wr_t *w, const cart_reader_mark_t *m)
+{
+    cart_reader_loc_encode(w, m->at);
+    cart_wr_u32(w, m->length);
+    cart_wr_u32(w, m->mark);
+    cart_wr_u16(w, m->style);
+    cart_wr_u16(w, m->flags);
+    cart_wr_str(w, m->text, sizeof(m->text));
+    cart_wr_str(w, m->note, sizeof(m->note));
+}
+
+static inline bool cart_reader_mark_decode(cart_rd_t *r, cart_reader_mark_t *out)
+{
+    out->at = cart_reader_loc_decode(r);
+    out->length = cart_rd_u32(r);
+    out->mark = cart_rd_u32(r);
+    out->style = cart_rd_u16(r);
+    out->flags = cart_rd_u16(r);
+    cart_rd_str(r, out->text, sizeof(out->text));
+    cart_rd_str(r, out->note, sizeof(out->note));
+    return !r->bad && out->mark != 0u && out->style <= CART_READER_REVERSE &&
+           (out->flags & ~(uint32_t)CART_READER_MARK_FLAGS) == 0u;
 }
 
 #endif /* CARTOS_READER_V1_H */

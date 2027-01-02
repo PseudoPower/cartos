@@ -47,12 +47,12 @@ if(CARTOS_STB_DIR)
     set(CARTOS_STB_IMAGE_DIR ${CARTOS_STB_DIR})
 else()
     FetchContent_Declare(cartos_stb_truetype
-        URL https://raw.githubusercontent.com/PseudoPower/ibreader/b0435689b0b50a2f8ac05aaa088e4821bffac994/third_party/stb_truetype.h
+        URL https://raw.githubusercontent.com/PseudoPower/ibreader/eafee1b06c24de085aa4cf8811cec836120a770c/third_party/stb_truetype.h
         URL_HASH SHA256=428cfe93520f2aed5e413a220b0db5bba5b17e2ebe5a64e4a8efa9eeeb67ec5f
         DOWNLOAD_NO_EXTRACT TRUE
     )
     FetchContent_Declare(cartos_stb_image
-        URL https://raw.githubusercontent.com/PseudoPower/ibreader/b0435689b0b50a2f8ac05aaa088e4821bffac994/third_party/stb_image.h
+        URL https://raw.githubusercontent.com/PseudoPower/ibreader/eafee1b06c24de085aa4cf8811cec836120a770c/third_party/stb_image.h
         URL_HASH SHA256=dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020
         DOWNLOAD_NO_EXTRACT TRUE
     )

@@ -298,6 +298,13 @@ static uint64_t unix_s(void)
     return t > 0 ? (uint64_t)t : 0u;
 }
 
+static void random_bytes(uint8_t *out, size_t n)
+{
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f || fread(out, 1u, n, f) != n) memset(out, 0, n);
+    if (f) (void)fclose(f);
+}
+
 static bool create_modules(desk_t *d)
 {
     const desk_cfg_t *c = &d->cfg;
@@ -328,6 +335,7 @@ static bool create_modules(desk_t *d)
         .sys = &reader_sys, .files = cart_posix_files_interface(&d->files), .font = d->font,
         .store = c->untouched ? (cart_store_api_t){0} : cart_posix_store_interface(&d->files),
         .dirs = cart_posix_dirs_interface(&d->files), .two_tone = ui.two_tone, .unix_s = unix_s,
+        .random = random_bytes,
         .doc_bytes = c->small ? SMALL_BOOK_BYTES : BOOK_BYTES
     };
     mod_audio_cfg_t audio = {
