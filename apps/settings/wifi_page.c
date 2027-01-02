@@ -121,14 +121,14 @@ static uint32_t add_keys(wifi_page_t *p, cart_ui_t *ui, const char *back, const 
 {
     const uint32_t bar = cart_ui_add(ui, CART_UI_KEY_BAR, p->screen);
     cart_ui_set(ui, add(ui, bar, CART_UI_ROW_BTN, back), CART_UI_PROP_KEY, CART_KEY_BACK);
-    return add(ui, bar, CART_UI_ROW_BTN, go);
+    return go ? add(ui, bar, CART_UI_ROW_BTN, go) : 0u;
 }
 
 static cart_err_t show_list(wifi_page_t *p, cart_ui_t *ui, uint32_t old)
 {
     new_screen(p, ui, old, LIST, "Wi-Fi");
     const bool on = p->now.what != CART_WIFI_OFF;
-    p->sw = add(ui, p->screen, CART_UI_SWITCH_ROW, "Wi-Fi");
+    p->sw = add(ui, p->screen, CART_UI_SWITCH_ROW, "使用 Wi-Fi");
     cart_ui_set(ui, p->sw, CART_UI_PROP_VALUE, on ? 1u : 0u);
     cart_ui_set(ui, p->sw, CART_UI_PROP_ENABLED, p->req == 0u ? 1u : 0u);
     add_line(p, ui, list_line(p));
@@ -141,7 +141,7 @@ static cart_err_t show_list(wifi_page_t *p, cart_ui_t *ui, uint32_t old)
         p->row[i] = add(ui, p->list, CART_UI_ROW_BTN, NULL);
         cart_ui_set(ui, p->row[i], CART_UI_PROP_ITEM_INDEX, NONE);
     }
-    p->again = add_keys(p, ui, "返回", on ? "重新查找" : "");
+    p->again = add_keys(p, ui, "返回", on ? "重新查找" : NULL);
     return cart_ui_commit(ui, CART_REFRESH_AUTO);
 }
 
@@ -228,6 +228,7 @@ static cart_err_t answered(wifi_page_t *p, cart_ui_t *ui, cart_err_t err)
     if (p->op == CART_WIFI_OP_SCAN) p->looked = true;
     if (p->op == CART_WIFI_OP_SWITCH && p->err == CART_OK && p->page != 0u) search(p);
     count_them(p);
+    /* A sheet that is open goes with the page; what it was for may have changed. */
     return p->page == LIST ? show_list(p, ui, p->screen) : CART_OK;
 }
 
@@ -307,7 +308,7 @@ cart_err_t wifi_page_event(wifi_page_t *p, cart_ui_t *ui, const cart_event_t *ev
         /* While something is under way, its answer draws the page. */
         if (err != CART_OK || p->page != LIST || p->req != 0u) return err;
         cart_ui_text(ui, p->line, CART_UI_PROP_TEXT, list_line(p));
-        return fill(p, ui, p->first, p->count - p->first);
+        return p->now.what == CART_WIFI_OFF ? show_list(p, ui, p->screen) : fill(p, ui, p->first, p->count - p->first);
     }
     if (ev->type == CART_EV_KEY && ev->arg0 == CART_KEY_BACK) {
         if (p->page == KEY) {

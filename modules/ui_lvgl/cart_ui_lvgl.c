@@ -560,7 +560,7 @@ static void build(cart_ui_lvgl_t *ui, node_t *n, const node_t *parent)
         border(n->obj, ui->line, LV_BORDER_SIDE_BOTTOM);
         n->label = label(ui, n->obj, FONT_TITLE);
         lv_label_set_long_mode(n->label, LV_LABEL_LONG_MODE_CLIP);
-        lv_obj_set_flex_grow(n->label, 1);
+        lv_obj_set_flex_grow(n->label, 5); /* the title before its buttons */
         break;
     case CART_UI_BOTTOM_SHEET:
     case CART_UI_MODAL_CARD:
@@ -585,7 +585,7 @@ static void build(cart_ui_lvgl_t *ui, node_t *n, const node_t *parent)
         row_texts(ui, n);
         if (in_row) { /* beside others */
             lv_obj_set_width(n->obj, LV_SIZE_CONTENT);
-            lv_obj_set_flex_grow(n->obj, 1);
+            lv_obj_set_flex_grow(n->obj, parent->kind == CART_UI_TOP_BAR ? 2 : 1);
         }
         if (in_row || (!ui->compact && parent && parent->kind != CART_UI_LIST_VIEW)) {
             lv_obj_set_style_text_align(n->obj, LV_TEXT_ALIGN_CENTER, 0);

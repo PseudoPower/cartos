@@ -83,8 +83,22 @@ see 需要时自动连接
 wait 1100
 tap Wi-Fi
 wait 1100
-# off
-mark
+# off, kept, and on again
+see 咖啡馆
+tap 使用 Wi-Fi
+see 请稍候…
+wait 1100
+see 打开以后，微信读书才能联网。
+miss 咖啡馆
+miss 重新查找
+key back
+see 关
+tap Wi-Fi
+tap 使用 Wi-Fi
+wait 1100
+see 正在查找附近的网络…
+wait 1100
+see 咖啡馆
 key back
 key back
 app launcher

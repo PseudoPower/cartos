@@ -6,7 +6,8 @@
 # functions take its place. LVGL comes along, downloaded unless CARTOS_LVGL_DIR
 # is given; so do minimp3 for mod_audio, stb headers for mod_font/mod_ibreader
 # (unless CARTOS_STB_DIR is given), and the interpreter for .cart files.
-# mod_ibreader also wants the components ibreader and inkbook in the project.
+# mod_ibreader also wants the components ibreader and inkbook in the project, and
+# mod_weread the component libweread with CONFIG_WR_WITH_IKB.
 get_filename_component(cartos_root ${CMAKE_CURRENT_LIST_DIR}/.. ABSOLUTE)
 
 macro(cartos_esp_component)
@@ -36,6 +37,9 @@ macro(cartos_esp_component)
     set(ce_requires "")
     if("mod_ibreader" IN_LIST ce_modules)
         set(ce_requires ibreader)
+    endif()
+    if("mod_weread" IN_LIST ce_modules)
+        list(APPEND ce_requires libweread)
     endif()
     idf_component_register(SRCS ${ce_srcs} INCLUDE_DIRS ${ce_incs} REQUIRES ${ce_requires}
         PRIV_INCLUDE_DIRS ${cartos_root}/core/src ${cartos_root}/sdk/catalog/include
