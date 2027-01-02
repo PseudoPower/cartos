@@ -18,7 +18,8 @@ typedef struct {
 
 struct cart_font {
     cart_sys_hal_t sys;
-    stbtt_fontinfo info;
+    stbtt_fontinfo info[2];
+    uint32_t       files;
     arena_t        arena;
     int            ascent, descent, line_gap;
     uint32_t       cache_limit;
@@ -44,14 +45,20 @@ cart_err_t cart_font_create(const cart_sys_hal_t *sys, const cart_font_cfg_t *cf
     cart_err_t err = f->arena.base ? CART_OK : CART_ERR_NOMEM;
     if (err == CART_OK) {
         const int offset = stbtt_GetFontOffsetForIndex(cfg->data, (int)cfg->index);
-        if (offset < 0 || !stbtt_InitFont(&f->info, cfg->data, offset)) err = CART_ERR_INVALID;
+        if (offset < 0 || !stbtt_InitFont(&f->info[0], cfg->data, offset)) err = CART_ERR_INVALID;
+    }
+    f->files = 1u;
+    if (err == CART_OK && cfg->more) {
+        const int offset = cfg->more_size < 32u ? -1 : stbtt_GetFontOffsetForIndex(cfg->more, 0);
+        if (offset < 0 || !stbtt_InitFont(&f->info[1], cfg->more, offset)) err = CART_ERR_INVALID;
+        f->files = 2u;
     }
     if (err != CART_OK) {
         cart_font_destroy(f);
         return err;
     }
-    f->info.userdata = &f->arena;
-    stbtt_GetFontVMetrics(&f->info, &f->ascent, &f->descent, &f->line_gap);
+    f->info[0].userdata = f->info[1].userdata = &f->arena;
+    stbtt_GetFontVMetrics(&f->info[0], &f->ascent, &f->descent, &f->line_gap);
     *out = f;
     return CART_OK;
 }
@@ -64,14 +71,22 @@ void cart_font_destroy(cart_font_t *f)
     f->sys.free_fn(f->sys.ctx, f);
 }
 
-static float scale_of(const cart_font_t *f, uint16_t px)
+static float scale_of(const stbtt_fontinfo *info, uint16_t px)
 {
-    return stbtt_ScaleForMappingEmToPixels(&f->info, (float)px);
+    return stbtt_ScaleForMappingEmToPixels(info, (float)px);
+}
+
+/* The file that has the character and its glyph there, 0 if none does. */
+static const stbtt_fontinfo *find(const cart_font_t *f, uint32_t cp, int *glyph)
+{
+    uint32_t i = 0u;
+    while ((*glyph = stbtt_FindGlyphIndex(&f->info[i], (int)cp)) == 0 && i + 1u < f->files) ++i;
+    return &f->info[i];
 }
 
 void cart_font_metrics(const cart_font_t *f, uint16_t px, cart_font_metrics_t *out)
 {
-    const float s = scale_of(f, px);
+    const float s = scale_of(&f->info[0], px);
     out->ascent = (int16_t)ceilf((float)f->ascent * s);
     out->descent = (int16_t)ceilf((float)-f->descent * s);
     const int gap = f->line_gap > 0 ? (int)floorf((float)f->line_gap * s + 0.5f) : 0;
@@ -102,15 +117,16 @@ static entry_t *look_up(cart_font_t *f, uint16_t px, uint32_t cp)
         }
         if (set[i].used_at < e->used_at) e = &set[i];
     }
-    const int g = stbtt_FindGlyphIndex(&f->info, (int)cp);
+    int g;
+    const stbtt_fontinfo *info = find(f, cp, &g);
     if (g == 0) return NULL;
     drop_bitmap(f, e);
 
     int advance = 0, bearing = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    const float s = scale_of(f, px);
+    const float s = scale_of(info, px);
     f->arena.used = 0u;
-    stbtt_GetGlyphHMetrics(&f->info, g, &advance, &bearing);
-    stbtt_GetGlyphBitmapBox(&f->info, g, s, s, &x0, &y0, &x1, &y1);
+    stbtt_GetGlyphHMetrics(info, g, &advance, &bearing);
+    stbtt_GetGlyphBitmapBox(info, g, s, s, &x0, &y0, &x1, &y1);
     const bool blank = x1 <= x0 || y1 <= y0;
     *e = (entry_t){
         .codepoint = cp, .px = px, .used_at = ++f->clock, .has_bitmap = blank,
@@ -140,11 +156,12 @@ static bool make_room(cart_font_t *f, uint32_t bytes)
 
 static void render(cart_font_t *f, const entry_t *e, uint8_t *dst)
 {
-    const float s = scale_of(f, e->px);
+    int g;
+    const stbtt_fontinfo *info = find(f, e->codepoint, &g);
+    const float s = scale_of(info, e->px);
     f->arena.used = 0u;
     memset(dst, 0, (size_t)e->glyph.width * e->glyph.height);
-    stbtt_MakeGlyphBitmap(&f->info, dst, e->glyph.width, e->glyph.height, e->glyph.width, s, s,
-                          stbtt_FindGlyphIndex(&f->info, (int)e->codepoint));
+    stbtt_MakeGlyphBitmap(info, dst, e->glyph.width, e->glyph.height, e->glyph.width, s, s, g);
 }
 
 bool cart_font_glyph(cart_font_t *f, uint16_t px, uint32_t cp, cart_glyph_t *out, uint8_t *dst, size_t cap)
@@ -176,11 +193,13 @@ bool cart_font_glyph(cart_font_t *f, uint16_t px, uint32_t cp, cart_glyph_t *out
 
 bool cart_font_advance(const cart_font_t *f, uint16_t px, uint32_t cp, int16_t *out)
 {
-    /* Reads the file and nothing else, so no lock. */
-    const int g = px == 0u || cp > 0x10FFFFu ? 0 : stbtt_FindGlyphIndex(&f->info, (int)cp);
+    /* Reads the files and nothing else, so no lock. */
+    int g;
+    if (px == 0u || cp > 0x10FFFFu) return false;
+    const stbtt_fontinfo *info = find(f, cp, &g);
     if (g == 0) return false;
     int advance = 0, bearing = 0;
-    stbtt_GetGlyphHMetrics(&f->info, g, &advance, &bearing);
-    *out = (int16_t)floorf((float)advance * scale_of(f, px) + 0.5f);
+    stbtt_GetGlyphHMetrics(info, g, &advance, &bearing);
+    *out = (int16_t)floorf((float)advance * scale_of(info, px) + 0.5f);
     return true;
 }

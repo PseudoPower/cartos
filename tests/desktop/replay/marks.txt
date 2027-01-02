@@ -48,8 +48,12 @@ swipe left
 wait 300
 tap 270 600
 wait 300
-tap 这一页的书签
+tap 加书签
 wait 300
+miss 加书签
+tap 270 600
+wait 300
+see 去书签
 tap 笔记
 wait 300
 see 你好

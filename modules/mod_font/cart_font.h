@@ -1,7 +1,7 @@
 #ifndef CARTOS_FONT_H
 #define CARTOS_FONT_H
 
-/* One TrueType or OpenType file shared by everything that draws text. Glyphs are
+/* One TrueType or OpenType file, or two, shared by everything that draws text. Glyphs are
  * copied out, so a caller never sees another thread's eviction. All functions
  * except create and destroy may be called from any thread. */
 #include "cart_host.h"
@@ -14,6 +14,8 @@ typedef struct {
     size_t         size;
     uint32_t       index; /* face within a collection */
     uint32_t       cache_bytes; /* glyph bitmaps kept, least recently used go first */
+    const uint8_t *more;  /* a second file, for characters that the first lacks. May be NULL */
+    size_t         more_size;
 } cart_font_cfg_t;
 
 typedef struct {

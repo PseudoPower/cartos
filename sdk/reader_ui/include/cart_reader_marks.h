@@ -39,6 +39,7 @@ typedef struct {
     uint32_t          mark;
     uint32_t          others;
     uint16_t          style;
+    bool              marked;   /* the page had a bookmark when the menu came up */
     bool              bare;     /* a bookmark: nothing but to remove it */
     bool              too_long; /* the note, to be changed here */
     uint32_t          button[4], pills, write, remove, save, cancel, input;

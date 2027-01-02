@@ -89,6 +89,60 @@ static void test_glyphs(cart_font_t *f, const cart_font_cfg_t *cfg)
     assert(peak <= cart_font_footprint(cfg));
 }
 
+static const uint8_t *map_file(const char *const *names, size_t count, size_t *size)
+{
+    for (size_t i = 0u; i < count; ++i) {
+        const int fd = open(names[i], O_RDONLY);
+        struct stat st;
+        if (fd < 0) continue;
+        assert(fstat(fd, &st) == 0);
+        void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        assert(map != MAP_FAILED && close(fd) == 0);
+        *size = (size_t)st.st_size;
+        return (const uint8_t *)map;
+    }
+    return NULL;
+}
+
+/* What the first file lacks comes from the second, all else from the first. */
+static void test_second_file(const cart_sys_hal_t *sys)
+{
+    static const char *const latin[] = {
+        "/System/Library/Fonts/Monaco.ttf", "/System/Library/Fonts/Geneva.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    };
+    static uint8_t a[64 * 64], b[64 * 64];
+    cart_font_cfg_t cfg = {.cache_bytes = 16u * 1024u}, more = cfg;
+    cart_font_t *one = NULL, *two = NULL, *cjk = NULL;
+    cart_glyph_t g, h;
+    int16_t w = 0;
+    cfg.data = map_file(latin, sizeof(latin) / sizeof(latin[0]), &cfg.size);
+    more.data = map_file(candidates, sizeof(candidates) / sizeof(candidates[0]), &more.size);
+    if (!cfg.data || !more.data) {
+        (void)puts("no two font files here, second file skipped");
+        return;
+    }
+    assert(cart_font_create(sys, &cfg, &one) == CART_OK && cart_font_create(sys, &more, &cjk) == CART_OK);
+    cfg.more = more.data;
+    cfg.more_size = 4u;
+    assert(cart_font_create(sys, &cfg, &two) == CART_ERR_INVALID && !two);
+    cfg.more_size = more.size;
+    assert(cart_font_create(sys, &cfg, &two) == CART_OK);
+    assert(!cart_font_glyph(one, 32u, 0x4E2Du, &g, NULL, 0u));
+    for (uint32_t i = 0u; i < 2u; ++i) { /* drawn, then kept */
+        assert(cart_font_glyph(two, 32u, 0x4E2Du, &g, a, sizeof(a)) && cart_font_glyph(cjk, 32u, 0x4E2Du, &h, b, sizeof(b)));
+        assert(g.width == h.width && g.top == h.top && memcmp(a, b, (size_t)g.width * g.height) == 0);
+        assert(cart_font_glyph(two, 32u, 'R', &g, a, sizeof(a)) && cart_font_glyph(one, 32u, 'R', &h, b, sizeof(b)));
+        assert(g.width == h.width && g.top == h.top && memcmp(a, b, (size_t)g.width * g.height) == 0);
+    }
+    assert(cart_font_advance(two, 32u, 0x4E2Du, &w) && w == cart_font_glyph(cjk, 32u, 0x4E2Du, &h, NULL, 0u) * h.advance);
+    assert(!cart_font_glyph(two, 32u, 0x10FFFEu, &g, NULL, 0u));
+    cart_font_destroy(one);
+    cart_font_destroy(two);
+    cart_font_destroy(cjk);
+    assert(munmap((void *)(uintptr_t)more.data, more.size) == 0 && munmap((void *)(uintptr_t)cfg.data, cfg.size) == 0);
+}
+
 int main(void)
 {
     cart_posix_hal_t hal;
@@ -100,9 +154,9 @@ int main(void)
 
     static const uint8_t junk[64] = "not a font";
     cart_font_t *f = NULL;
-    assert(cart_font_create(&counted, &(cart_font_cfg_t){junk, sizeof(junk), 0u, 1024u}, &f) == CART_ERR_INVALID);
+    assert(cart_font_create(&counted, &(cart_font_cfg_t){.data = junk, .size = sizeof(junk), .cache_bytes = 1024u}, &f) == CART_ERR_INVALID);
     refuse = true;
-    assert(cart_font_create(&counted, &(cart_font_cfg_t){junk, sizeof(junk), 0u, 1024u}, &f) == CART_ERR_NOMEM);
+    assert(cart_font_create(&counted, &(cart_font_cfg_t){.data = junk, .size = sizeof(junk), .cache_bytes = 1024u}, &f) == CART_ERR_NOMEM);
     refuse = false;
     assert(live == 0u && !f);
 
@@ -114,7 +168,7 @@ int main(void)
         assert(fstat(fd, &st) == 0);
         void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
         assert(map != MAP_FAILED && close(fd) == 0);
-        const cart_font_cfg_t cfg = {(const uint8_t *)map, (size_t)st.st_size, 0u, 16u * 1024u};
+        const cart_font_cfg_t cfg = {.data = (const uint8_t *)map, .size = (size_t)st.st_size, .cache_bytes = 16u * 1024u};
         assert(cart_font_create(&counted, &cfg, &f) == CART_OK);
         peak = live;
         test_glyphs(f, &cfg);
@@ -123,6 +177,8 @@ int main(void)
         tested = true;
     }
     if (!tested) (void)puts("no CJK font file here, glyph checks skipped");
+    test_second_file(&counted);
+    assert(live == 0u);
     cart_posix_hal_deinit(&hal);
     return 0;
 }

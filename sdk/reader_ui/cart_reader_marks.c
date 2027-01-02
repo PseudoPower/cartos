@@ -545,8 +545,9 @@ static bool pressed(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r, 
         if (m->request == 0u) ask_rows(m, r, COUNT);
         return true;
     }
-    if (e->node_id == m->bookmark && e->kind == CART_UI_EV_TOGGLE_CHANGED) {
-        if (m->request == 0u) (void)start_pair(m, r, BOOKMARK, CART_READER_OP_BOOKMARK, (uint32_t)e->value);
+    if (e->node_id == m->bookmark && click) {
+        cart_reader_menu_hide(menu, ui); /* what it did is on the page */
+        if (m->request == 0u) (void)start_pair(m, r, BOOKMARK, CART_READER_OP_BOOKMARK, m->marked ? 0u : 1u);
         return true;
     }
     if (m->sheet == 0u) return false;
@@ -607,9 +608,9 @@ void cart_reader_marks_menu(cart_reader_marks_t *m, cart_ui_t *ui, const cart_re
 {
     if (!m || !ui || !r || !menu || menu->sheet == 0u) return;
     m->open_list = button(ui, menu->actions, "笔记");
-    m->bookmark = cart_ui_add(ui, CART_UI_SWITCH_ROW, menu->sheet);
-    cart_ui_text(ui, m->bookmark, CART_UI_PROP_TEXT, "这一页的书签");
-    cart_ui_set(ui, m->bookmark, CART_UI_PROP_VALUE, (r->at.flags & CART_READER_PAGE_BOOKMARK) != 0u ? 1u : 0u);
+    /* A button, since a row of its own makes the menu higher than the screen. */
+    m->marked = (r->at.flags & CART_READER_PAGE_BOOKMARK) != 0u;
+    m->bookmark = button(ui, menu->actions, m->marked ? "去书签" : "加书签");
 }
 
 cart_reader_marks_result_t cart_reader_marks_event(cart_reader_marks_t *m, cart_ui_t *ui, cart_reader_ui_t *r,
