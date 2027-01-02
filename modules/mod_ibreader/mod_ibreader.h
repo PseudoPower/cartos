@@ -3,7 +3,8 @@
 
 /* reader v1 on ibreader: .ikb books from files or blobs, and EPUBs, which are
  * converted while they are open. With a store the result is kept, see
- * rdr_shelf.h; without, chapters are converted each time they are shown.
+ * rdr_shelf.h; without, chapters are converted each time they are shown. There it
+ * also keeps the place where each book was left, see rdr_place.c.
  *
  * One worker lays out and draws; the main thread only checks, charges and
  * queues. Every document has one fixed budget for whatever ibreader allocates.
@@ -38,9 +39,10 @@ cart_service_t mod_ibreader_service(mod_ibreader_t *m);
 /* Worker thread: does one job. CART_WORK_NOW if more wait, else CART_WORK_IDLE. */
 uint32_t       mod_ibreader_work(void *m);
 /* Any thread. Until it is called with false, nothing but jobs is worked on, and what
- * is under way ends soon: for a host about to pause the worker. */
+ * is under way ends soon: for a host about to pause the worker. Writes down the
+ * place in the book first. */
 void           mod_ibreader_hold(mod_ibreader_t *m, bool on);
-/* Any thread: something is queued, running or being converted. */
+/* Any thread: something is queued, running, being converted or about to be written. */
 bool           mod_ibreader_busy(mod_ibreader_t *m);
 
 #endif /* CARTOS_MOD_IBREADER_H */

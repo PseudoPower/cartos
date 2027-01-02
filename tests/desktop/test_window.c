@@ -90,7 +90,7 @@ int main(void)
 #ifdef CARTS_DIR
         .carts_dir = CARTS_DIR,
 #endif
-        .apps = &cart_ref_apps, .home = "launcher", .library = LIBRARY_DIR, .width = 480u, .height = 800u,
+        .apps = &cart_ref_apps, .home = "launcher", .library = LIBRARY_DIR, .untouched = true, .width = 480u, .height = 800u,
         .dpi = 220u, .fmt = CART_PIX_I4, .threads = true
     };
     w = window_open(&cfg);

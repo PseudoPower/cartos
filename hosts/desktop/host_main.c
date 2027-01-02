@@ -349,6 +349,7 @@ int cartos_host_main(int argc, char **argv, const host_product_t *product)
         }
     }
     if (!o.desk.library) o.desk.library = ".";
+    o.desk.untouched = o.replay != NULL;
     if (o.desk.font && strcmp(o.desk.font, "none") == 0) o.desk.font = NULL;
     else if (!o.desk.font && !o.command && !o.desk.player) o.desk.font = system_font();
     o.desk.apps = o.desk.disk ? product->disk_apps : o.desk.player ? product->player_apps : product->apps;

@@ -33,6 +33,9 @@
  *   RESOLVE       doc:u32 parts:u32 -> location
  *   GET_STATE     doc:u32 chapter:u32 -> chapters:u32 ready:u32 failed:u32 parts:u32
  *                 state of that chapter:u32                              20 B
+ *   GET_PLACE     doc:u32 -> location where this book was left, the beginning if
+ *                 that is not known. The service keeps it by itself, for as long
+ *                 as the content of the file stays the same
  *
  * A book in another format is converted while it is open, chapter by chapter, and
  * the result is kept. RENDER of a chapter that is pending has it converted first;
@@ -49,7 +52,7 @@ enum {
     CART_READER_OP_OPEN = 1, CART_READER_OP_LOAD_CHAPTER = 2, CART_READER_OP_RENDER = 3,
     CART_READER_OP_PREFETCH = 4, CART_READER_OP_GET_TOC = 5,
     CART_READER_OP_SET_STYLE = 16, CART_READER_OP_GET_PROGRESS = 17, CART_READER_OP_RESOLVE = 18,
-    CART_READER_OP_GET_STATE = 19
+    CART_READER_OP_GET_STATE = 19, CART_READER_OP_GET_PLACE = 20
 };
 
 #define CART_READER_URI_MAX       512u

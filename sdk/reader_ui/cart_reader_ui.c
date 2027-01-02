@@ -102,6 +102,19 @@ static cart_err_t send_style(const cart_reader_ui_t *r)
     return cart_svc_call(r->svc_id, CART_READER_OP_SET_STYLE, req, w.len, NULL, NULL);
 }
 
+/* The beginning if the service does not know. */
+static void find_place(cart_reader_ui_t *r)
+{
+    uint8_t req[4], resp[8];
+    size_t len = sizeof(resp);
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_wr_u32(&w, r->doc);
+    if (cart_svc_call(r->svc_id, CART_READER_OP_GET_PLACE, req, w.len, resp, &len) != CART_OK ||
+        !cart_reader_pair_decode(resp, len, &r->goal.chapter, &r->goal.offset)) {
+        r->goal = (cart_reader_loc_t){0u, 0u};
+    }
+}
+
 static void opened(cart_reader_ui_t *r, const cart_event_t *ev)
 {
     r->doc = ev->handle;
@@ -113,6 +126,7 @@ static void opened(cart_reader_ui_t *r, const cart_event_t *ev)
         r->toc_entries = 0u;
     }
     if (r->styled) (void)send_style(r); /* or it looks as it does at first */
+    if (r->resume) find_place(r);
     look_up(r, r->goal.chapter);
     if (r->state.parts < CART_READER_PARTS && r->state.chapter == CART_READER_CHAPTER_PENDING) {
         r->status = CART_READER_UI_CONVERTING;
@@ -162,6 +176,7 @@ cart_err_t cart_reader_ui_open(cart_reader_ui_t *r, const cart_ui_t *ui, uint32_
         .ui_svc_id = ui->svc_id, .canvas = canvas, .svc_id = reader_svc_id, .has_goal = true,
         .ahead = r->ahead
     };
+    r->resume = !start;
     if (start) r->goal = *start;
 
     cart_ui_metrics_t m;
@@ -240,6 +255,7 @@ cart_err_t cart_reader_ui_go_to(cart_reader_ui_t *r, cart_reader_loc_t where)
     }
     r->goal = where;
     r->has_goal = true;
+    r->resume = false;
     r->turns = 0;
     return proceed(r);
 }

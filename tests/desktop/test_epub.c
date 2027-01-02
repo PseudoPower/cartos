@@ -37,7 +37,8 @@ static void *heap_alloc(void *ctx, size_t n)
     return hl_alloc(&env, n);
 }
 static void heap_free(void *ctx, void *p) { (void)ctx; hl_free(&env, p); }
-static uint64_t heap_now(void *ctx) { (void)ctx; return 0u; }
+static uint64_t clock_us;
+static uint64_t heap_now(void *ctx) { (void)ctx; return clock_us; }
 static void heap_lock(void *ctx) { (void)ctx; assert(pthread_mutex_lock(&mu) == 0); }
 static void heap_unlock(void *ctx) { (void)ctx; assert(pthread_mutex_unlock(&mu) == 0); }
 
@@ -48,7 +49,7 @@ static struct {
     uint32_t         fail_at; /* this call from now fails, 0 = none */
     bool             for_good;
     cart_err_t       err;
-    uint32_t         chapters, books; /* finished under their names */
+    uint32_t         chapters, books, places; /* finished under their names */
 } card;
 
 static bool broke(void)
@@ -77,6 +78,7 @@ static cart_err_t c_finish(void *ctx, void *file, const char *name, size_t len)
     const cart_err_t err = card.to.finish(card.to.ctx, file, name, len);
     if (name && err == CART_OK && memcmp(name + len - 4u, ".ikc", 4u) == 0) ++card.chapters;
     if (name && err == CART_OK && memcmp(name + len - 4u, ".ikb", 4u) == 0) ++card.books;
+    if (name && err == CART_OK && memcmp(name, ".cartos/places/", 15u) == 0) ++card.places;
     return err;
 }
 static cart_err_t c_remove(void *ctx, const char *path, size_t len)
@@ -121,6 +123,10 @@ typedef struct {
 static void count_it(const char *path, bool dir, void *ctx)
 {
     count_t *c = (count_t *)ctx;
+    if (strstr(path, "/.cartos/places")) {
+        assert(!strstr(path, ".tmp"));
+        return;
+    }
     const char *end = path + strlen(path) - 4u;
     if (dir) ++c->dirs;
     else if (strcmp(end, ".ikc") == 0) ++c->ikc;
@@ -165,7 +171,7 @@ static void boot_as(uint32_t doc_bytes, bool keep, cart_notify_t notify)
     };
     assert(cart_posix_files_init(&files, root) == CART_OK);
     card.to = cart_posix_store_interface(&files);
-    card.chapters = card.books = 0u;
+    card.chapters = card.books = card.places = 0u;
     mod_ibreader_cfg_t cfg = {
         .sys = &sys, .files = cart_posix_files_interface(&files), .notify = notify, .doc_bytes = doc_bytes
     };
@@ -487,6 +493,113 @@ static void test_asked_for_first(void)
     finish();
 }
 
+static cart_reader_loc_t left_at(cart_handle_t doc)
+{
+    uint8_t req[4], resp[8];
+    size_t len = sizeof(resp);
+    cart_wr_t w = cart_wr_init(req, sizeof(req));
+    cart_wr_u32(&w, doc);
+    assert(drv_call(CART_READER_OP_GET_PLACE, req, w.len, resp, &len) == CART_OK && len == sizeof(resp));
+    cart_rd_t r = cart_rd_init(resp, len);
+    return cart_reader_loc_decode(&r);
+}
+static bool is_at(cart_handle_t doc, uint32_t chapter, uint32_t offset)
+{
+    const cart_reader_loc_t at = left_at(doc);
+    return at.chapter == chapter && at.offset == offset;
+}
+
+static void spoil(const char *path, bool dir, void *ctx)
+{
+    if (dir) return;
+    FILE *f = fopen(path, "r+b");
+    assert(f && fseek(f, 5, SEEK_SET) == 0 && fputc(3, f) == 3 && fclose(f) == 0);
+    ++*(uint32_t *)ctx;
+}
+static void copy_it(const char *path, bool dir, void *ctx)
+{
+    (void)ctx;
+    static uint8_t data[GEN_EPUB_MAX];
+    if (dir) return;
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    const size_t n = fread(data, 1u, sizeof(data), f);
+    assert(feof(f) && fclose(f) == 0);
+    put("plain.ikb", data, n);
+}
+
+/* A book opens where it was left, whatever became of the device or the file's name. */
+static void test_place(void)
+{
+    clear_shelf();
+    make_book("short.epub", (gen_epub_t){.short_file = true});
+    boot(true);
+    cart_handle_t doc = open_book("book.epub");
+    assert(is_at(doc, 0u, 0u));
+    mod_ibreader_hold(mod, true); /* no conversion */
+    const cart_reader_loc_t there = page(doc, 3u, UINT32_MAX).at.start;
+    assert(there.chapter == 3u && there.offset != 0u);
+    /* Leafing on does not write every time, staying does. */
+    assert(mod_ibreader_work(mod) == 3000000u && card.places == 0u);
+    clock_us += 2999999u;
+    assert(mod_ibreader_work(mod) == 1u && card.places == 0u);
+    clock_us += 1u;
+    assert(mod_ibreader_work(mod) == CART_WORK_IDLE && card.places == 1u);
+    (void)page(doc, 3u, there.offset); /* the same page again */
+    assert(mod_ibreader_work(mod) == CART_WORK_IDLE && card.places == 1u);
+    /* Closing does, and so does another book. */
+    (void)page(doc, 4u, 0u);
+    drv_drop(doc);
+    assert(mod_ibreader_work(mod) == CART_WORK_IDLE && card.places == 2u);
+    doc = open_book("book.epub");
+    assert(is_at(doc, 4u, 0u));
+    (void)page(doc, 3u, there.offset);
+    const cart_handle_t other = open_book("short.epub");
+    assert(card.places == 3u && is_at(other, 0u, 0u));
+    (void)page(other, 1u, 0u);
+    drv_drop(other);
+    drv_drop(doc);
+    mod_ibreader_hold(mod, true); /* about to sleep */
+    assert(card.places == 4u);
+    finish();
+
+    /* After a start: what is missing is converted from there on. Then from the whole. */
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        boot(true);
+        doc = open_book("book.epub");
+        assert(is_at(doc, 3u, there.offset));
+        while (state(doc, 0u).ready == (i == 0u ? 1u : 0u)) assert(mod_ibreader_work(mod) == CART_WORK_NOW);
+        assert(state(doc, 3u).chapter == CART_READER_CHAPTER_READY);
+        all_work();
+        drv_drop(doc);
+        assert(card.places == 0u);
+        doc = open_book("short.epub");
+        assert(is_at(doc, 1u, 0u));
+        finish();
+    }
+
+    /* A book that needs no conversion, and a place that cannot be read. */
+    clear_shelf();
+    boot(true);
+    doc = open_book("book.epub");
+    all_work();
+    finish();
+    each_file("/.cartos/books", copy_it, NULL);
+    boot(true);
+    doc = open_book("plain.ikb");
+    (void)page(doc, 2u, 0u);
+    finish();
+    boot(true);
+    assert(is_at(open_book("plain.ikb"), 2u, 0u));
+    finish();
+    uint32_t spoilt = 0u;
+    each_file("/.cartos/places", spoil, &spoilt);
+    assert(spoilt == 1u);
+    boot(true);
+    assert(is_at(open_book("plain.ikb"), 0u, 0u));
+    finish();
+}
+
 static void test_broken_chapter(void)
 {
     clear_shelf();
@@ -698,6 +811,7 @@ int main(int argc, char **argv)
         test_without_a_card();
         test_from_start_to_end();
         test_asked_for_first();
+        test_place();
         test_broken_chapter();
         test_goes_on();
         test_card_failures();

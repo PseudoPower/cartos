@@ -40,6 +40,7 @@ typedef struct {
     const cart_registry_t *apps;
     const char            *home;     /* launcher mode, also the fallback; NULL = single application */
     const char            *library;  /* directory applications may read */
+    bool                   untouched; /* nothing is kept there: every run is like the first */
     const char            *carts_dir;   /* optional, separate from the media library */
     const char            *single_cart; /* one filename under carts_dir, no builtins */
     uint32_t               exec_timeout_ms; /* 0 uses the build default */

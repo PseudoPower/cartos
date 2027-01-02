@@ -73,7 +73,8 @@ if(NOT CARTOS_BUILD_HEADLESS)
     add_library(cartos_mod_ibreader STATIC
         mod_ibreader/mod_ibreader.c mod_ibreader/rdr_doc.c mod_ibreader/rdr_font.c mod_ibreader/rdr_image.c
         mod_ibreader/rdr_epub.c mod_ibreader/rdr_html.c mod_ibreader/rdr_css.c mod_ibreader/rdr_xml.c
-        mod_ibreader/rdr_zip.c mod_ibreader/rdr_inflate.c mod_ibreader/rdr_shelf.c)
+        mod_ibreader/rdr_zip.c mod_ibreader/rdr_inflate.c mod_ibreader/rdr_shelf.c
+        mod_ibreader/rdr_place.c)
     set_source_files_properties(mod_ibreader/rdr_image.c mod_ibreader/rdr_inflate.c PROPERTIES COMPILE_OPTIONS -Wno-frame-larger-than)
     target_include_directories(cartos_mod_ibreader PUBLIC mod_ibreader)
     target_include_directories(cartos_mod_ibreader SYSTEM PRIVATE ${CARTOS_STB_IMAGE_DIR} ${CARTOS_MINIZ_DIR})

@@ -42,7 +42,13 @@ static size_t file_path(const char *key, const char *file, char path[RDR_SHELF_P
     return join(path, key, name);
 }
 
-void rdr_shelf_key(const rdr_zip_t *zip, uint64_t size, char key[17])
+void rdr_key_text(uint64_t hash, char key[RDR_KEY])
+{
+    for (uint32_t i = 0u; i < 16u; ++i) key[i] = "0123456789abcdef"[hash >> (60u - 4u * i) & 15u];
+    key[16] = '\0';
+}
+
+void rdr_shelf_key(const rdr_zip_t *zip, uint64_t size, char key[RDR_KEY])
 {
     const uint32_t all[3] = {VERSION, (uint32_t)size, (uint32_t)(size >> 32)};
     uint64_t h = rdr_hash(0u, all, sizeof(all));
@@ -51,8 +57,7 @@ void rdr_shelf_key(const rdr_zip_t *zip, uint64_t size, char key[17])
         const uint32_t one[6] = {(uint32_t)e->name, (uint32_t)(e->name >> 32), e->size, e->packed, e->crc, e->method};
         h = rdr_hash(h, one, sizeof(one));
     }
-    for (uint32_t i = 0u; i < 16u; ++i) key[i] = "0123456789abcdef"[h >> (60u - 4u * i) & 15u];
-    key[16] = '\0';
+    rdr_key_text(h, key);
 }
 
 static void remove_file(const rdr_shelf_cfg_t *c, const char *path, size_t len)

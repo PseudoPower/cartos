@@ -32,6 +32,7 @@ typedef struct {
     uint8_t                 format;
     int8_t                  turns;    /* swipes waiting, forward positive */
     bool                    has_goal;
+    bool                    resume;   /* goal: where the book was left */
     bool                    styled;   /* style is set, else the service decides */
     bool                    preparing;  /* the page asked for is in a chapter not converted yet */
     bool                    look_ahead; /* the page shown has not been followed up yet */
@@ -53,7 +54,8 @@ typedef struct {
 /* Starts opening. r must be zeroed state or a closed or failed view, and the
  * canvas already committed. Sends its own 28-byte surface batch without touching
  * ui's pending buffer. Status is OPENING on CART_OK, or FAILED with no held
- * document on failure. start may be NULL for the beginning. CART_ERR_BUSY while
+ * document on failure. start may be NULL for where the
+ * book was left. CART_ERR_BUSY while
  * a document is open, or after a close until the request it left behind is
  * answered. The request needs
  * up to 520 bytes of free room in ui's buffer. */

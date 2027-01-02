@@ -37,6 +37,7 @@ typedef enum {
 
 #define RDR_SHELF_DIR ".cartos/books/"
 #define RDR_SHELF_PATH 48u
+#define RDR_KEY 17u /* with its NUL */
 
 typedef struct {
     rdr_shelf_cfg_t cfg;
@@ -69,7 +70,8 @@ typedef struct {
 } rdr_shelf_t;
 
 /* The name a book in this archive has on the shelf. */
-void      rdr_shelf_key(const rdr_zip_t *zip, uint64_t size, char key[17]);
+void      rdr_shelf_key(const rdr_zip_t *zip, uint64_t size, char key[RDR_KEY]);
+void      rdr_key_text(uint64_t hash, char key[RDR_KEY]);
 /* The path of the finished book. */
 size_t    rdr_shelf_book(const char *key, char path[RDR_SHELF_PATH]);
 /* Removes the finished book, which turned out to be damaged. */

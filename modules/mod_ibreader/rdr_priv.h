@@ -74,6 +74,10 @@ typedef struct {
     uint8_t             rows[];
 } rdr_page_t;
 
+/* ---- rdr_place.c: where a book was left ---- */
+bool       rdr_place_load(const cart_file_api_t *files, const char *key, cart_reader_loc_t *out);
+cart_err_t rdr_place_save(const cart_store_api_t *store, const char *key, cart_reader_loc_t at);
+
 /* ---- rdr_doc.c ---- */
 typedef struct {
     atomic_uint        refs;
@@ -93,6 +97,8 @@ typedef struct {
     uint8_t            uri[CART_READER_URI_MAX];
     ikb_io_t           io;
     bool               is_epub;
+    char               key[RDR_KEY]; /* of the content, "" = its place is not kept */
+    cart_reader_loc_t  place;        /* where it was left; not changed after OPEN */
     union { /* immutable once OPEN has succeeded, but for lengths learnt later */
         struct {
             ikb_reader_t    book;

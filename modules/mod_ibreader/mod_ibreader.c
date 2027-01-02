@@ -3,6 +3,7 @@
 #include <string.h>
 
 #define JOBS 16u
+#define PLACE_US 3000000u /* on one page, then it is worth writing down */
 
 typedef struct {
     uint16_t              op;
@@ -43,12 +44,71 @@ struct mod_ibreader {
     atomic_bool        urgent;  /* jobs wait, or the host does */
     atomic_bool        held;    /* no steps for now */
     bool               untold;  /* worker: news the host had no room for */
+    /* Where the book shown last is open. Under sys's lock; set by the worker. */
+    struct {
+        char              key[RDR_KEY];
+        cart_reader_loc_t at;
+        bool              unsaved;
+        bool              writing;
+        uint64_t          due; /* 0 = at once, the book is closed */
+    } place;
 };
 
 #define RETRY_US 50000u
 
 static void lock(mod_ibreader_t *m) { m->sys.lock_fn(m->sys.ctx); }
 static void unlock(mod_ibreader_t *m) { m->sys.unlock_fn(m->sys.ctx); }
+
+/* ---- The place in the book ---- */
+
+/* Any thread. What cannot be written is given up until the next page. */
+static void save_place(mod_ibreader_t *m)
+{
+    char key[RDR_KEY];
+    lock(m);
+    const bool go = m->place.unsaved && !m->place.writing;
+    const cart_reader_loc_t at = m->place.at;
+    memcpy(key, m->place.key, sizeof(key));
+    if (go) {
+        m->place.unsaved = false;
+        m->place.writing = true;
+    }
+    unlock(m);
+    if (!go) return;
+    (void)rdr_place_save(&m->cfg.store, key, at);
+    lock(m);
+    m->place.writing = false;
+    unlock(m);
+}
+
+/* Worker: this page is shown, or the book is opened there. */
+static void note_place(mod_ibreader_t *m, const rdr_doc_t *d, cart_reader_loc_t at, bool opened)
+{
+    if (d->key[0] == '\0') return;
+    lock(m);
+    const bool other = strcmp(m->place.key, d->key) != 0;
+    unlock(m);
+    if (other) save_place(m);
+    lock(m);
+    const bool moved = other || m->place.at.chapter != at.chapter || m->place.at.offset != at.offset;
+    memcpy(m->place.key, d->key, sizeof(m->place.key));
+    m->place.at = at;
+    if (moved && !opened) {
+        m->place.unsaved = true;
+        m->place.due = m->sys.now_us(m->sys.ctx) + PLACE_US;
+    }
+    unlock(m);
+}
+
+/* With nothing else to do: until the place has to be written. */
+static uint32_t place_wait(mod_ibreader_t *m)
+{
+    lock(m);
+    const uint64_t now = m->sys.now_us(m->sys.ctx), due = m->place.due;
+    const bool unsaved = m->place.unsaved;
+    unlock(m);
+    return !unsaved ? CART_WORK_IDLE : due <= now ? CART_WORK_NOW : (uint32_t)(due - now);
+}
 
 /* Charged, then allocated. */
 static cart_err_t obtain(mod_ibreader_t *m, cart_mem_ledger_t *ledger, cart_mem_account_t account,
@@ -165,9 +225,13 @@ static void doc_dtor(void *ptr, void *ctx)
     (void)ctx;
     rdr_doc_t *d = (rdr_doc_t *)ptr;
     lock(d->m);
-    if (d->m->shelving == d) d->m->shelving = NULL;
-    unlock(d->m);
+    mod_ibreader_t *m = d->m;
+    if (m->shelving == d) m->shelving = NULL;
+    const bool left = m->place.unsaved && strcmp(m->place.key, d->key) == 0;
+    if (left) m->place.due = 0u;
+    unlock(m);
     doc_drop(d);
+    if (left) cart_notify(&m->cfg.notify);
 }
 
 static void blob_drop(blob_t *b)
@@ -274,6 +338,7 @@ static cart_err_t do_render(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_asyn
     d->last_view = j->view;
     d->last_meta = j->page->meta;
     unlock(m);
+    note_place(m, d, j->page->meta.start, false);
     *res = (cart_async_resource_t){.type_id = CART_TYPE_SURFACE, .ptr = j->page, .dtor = page_dtor};
     j->page = NULL;
     return CART_OK;
@@ -309,8 +374,10 @@ static cart_err_t run(mod_ibreader_t *m, job_t *j, cart_wr_t *w, cart_async_reso
     cart_err_t err = CART_OK;
     switch (j->op) {
     case CART_READER_OP_OPEN:
+        save_place(m); /* it may be this book's */
         err = rdr_doc_open(d);
         if (err != CART_OK) return err;
+        note_place(m, d, d->place, true);
         cart_reader_pair_encode(w, d->chapters, d->toc_entries);
         atomic_fetch_add_explicit(&d->refs, 1u, memory_order_relaxed);
         if (d->shelved) {
@@ -364,7 +431,7 @@ static uint32_t step(mod_ibreader_t *m)
         m->running = true;
     }
     unlock(m);
-    if (!d) return CART_WORK_IDLE;
+    if (!d) return place_wait(m);
     bool news = false;
     const bool more = !atomic_load(&d->budget.cancelled) && (d->over || rdr_doc_step(d, &news));
     if (!more) d->over = true;
@@ -377,7 +444,7 @@ static uint32_t step(mod_ibreader_t *m)
     unlock(m);
     const bool wait = d->over && m->untold;
     doc_drop(d);
-    return !rest ? CART_WORK_IDLE : wait ? RETRY_US : CART_WORK_NOW;
+    return !rest ? place_wait(m) : wait ? RETRY_US : CART_WORK_NOW;
 }
 
 uint32_t mod_ibreader_work(void *ctx)
@@ -386,6 +453,7 @@ uint32_t mod_ibreader_work(void *ctx)
     lock(m);
     if (m->queued == 0u) {
         unlock(m);
+        if (place_wait(m) == CART_WORK_NOW) save_place(m);
         return step(m);
     }
     job_t j = m->job[0];
@@ -412,13 +480,14 @@ uint32_t mod_ibreader_work(void *ctx)
     m->running = false;
     const bool more = m->queued != 0u || (m->shelving && !atomic_load(&m->held));
     unlock(m);
-    return more ? CART_WORK_NOW : CART_WORK_IDLE;
+    return more ? CART_WORK_NOW : place_wait(m);
 }
 
 bool mod_ibreader_busy(mod_ibreader_t *m)
 {
     lock(m);
-    const bool busy = m->queued != 0u || m->running || (m->shelving && !atomic_load(&m->held));
+    const bool busy = m->queued != 0u || m->running || (m->shelving && !atomic_load(&m->held)) ||
+                      m->place.writing || (m->place.unsaved && m->place.due == 0u);
     unlock(m);
     return busy;
 }
@@ -429,7 +498,8 @@ void mod_ibreader_hold(mod_ibreader_t *m, bool on)
     atomic_store(&m->held, on);
     atomic_store(&m->urgent, on || m->queued != 0u);
     unlock(m);
-    if (!on) cart_notify(&m->cfg.notify);
+    if (on) save_place(m);
+    else cart_notify(&m->cfg.notify);
 }
 
 /* ---- Service ---- */
@@ -614,6 +684,13 @@ static cart_err_t call_sync(void *ctx, cart_host_t *host, cart_mem_account_t acc
         unlock(m);
         cart_reader_loc_encode(&w, at.start);
         cart_wr_u32(&w, rdr_doc_parts(d, &at));
+    } else if (op == CART_READER_OP_GET_PLACE) {
+        cart_rd_t r = cart_rd_init(req, len);
+        h = cart_rd_u32(&r);
+        if (!cart_rd_done(&r)) return CART_ERR_INVALID;
+        d = find(host, h);
+        if (!d) return CART_ERR_NOT_FOUND;
+        cart_reader_loc_encode(&w, d->place);
     } else if (op == CART_READER_OP_RESOLVE) {
         uint32_t parts = 0u;
         if (!cart_reader_pair_decode(req, len, &h, &parts) || parts > CART_READER_PARTS) return CART_ERR_INVALID;
@@ -689,7 +766,9 @@ cart_err_t mod_ibreader_create(const mod_ibreader_cfg_t *cfg, mod_ibreader_t **o
 cart_err_t mod_ibreader_destroy(mod_ibreader_t *m)
 {
     if (!m) return CART_OK;
-    if (atomic_load(&m->alive) != 0u || mod_ibreader_busy(m)) return CART_ERR_BUSY;
+    if (atomic_load(&m->alive) != 0u) return CART_ERR_BUSY;
+    save_place(m);
+    if (mod_ibreader_busy(m)) return CART_ERR_BUSY;
     m->sys.free_fn(m->sys.ctx, m);
     return CART_OK;
 }

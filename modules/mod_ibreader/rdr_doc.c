@@ -146,6 +146,7 @@ static ikb_err_t open_epub(rdr_doc_t *d)
         rdr_zip_close(&zip);
         bool done = false;
         if (err == IKB_OK) err = open_finished(d, &cfg, key, &done);
+        if (err == IKB_OK) memcpy(d->key, key, sizeof(d->key));
         if (err != IKB_OK || done) return err;
     }
     d->is_epub = true;
@@ -160,6 +161,24 @@ static ikb_err_t open_epub(rdr_doc_t *d)
     return err;
 }
 
+/* A book that came as it is goes by the sums its header has of everything. */
+static void key_of_ikb(rdr_doc_t *d)
+{
+    const ikb_header_t *h = &d->ikb.book.hdr;
+    const uint32_t all[6] = {(uint32_t)h->file_size, (uint32_t)(h->file_size >> 32), h->meta_crc32,
+                             h->toc_crc32, h->index_crc32, h->header_crc32};
+    rdr_key_text(rdr_hash(0u, all, sizeof(all)), d->key);
+}
+
+static void find_last_place(rdr_doc_t *d)
+{
+    if (!d->is_epub && d->key[0] == '\0') key_of_ikb(d);
+    if (!rdr_place_load(&d->files, d->key, &d->place) || d->place.chapter >= d->chapters) {
+        d->place = (cart_reader_loc_t){0u, 0u};
+    }
+    if (d->shelved) d->shelf.last = d->place.chapter; /* wanted first */
+}
+
 cart_err_t rdr_doc_open(rdr_doc_t *d)
 {
     if (!d->copy) {
@@ -170,7 +189,9 @@ cart_err_t rdr_doc_open(rdr_doc_t *d)
         }
     }
     d->io = (ikb_io_t){.read_at = read_at, .get_size = get_size, .ctx = d};
-    return explain(d, rdr_epub_is(&d->io) ? open_epub(d) : open_ikb(d));
+    const cart_err_t err = explain(d, rdr_epub_is(&d->io) ? open_epub(d) : open_ikb(d));
+    if (err == CART_OK && !d->copy && d->store.create) find_last_place(d);
+    return err;
 }
 
 static void end_session(rdr_doc_t *d)

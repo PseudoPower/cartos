@@ -59,6 +59,7 @@ static void boot_device(bool with_threads, const char *carts)
     const desk_cfg_t cfg = {
         .carts_dir = carts,
         .apps = &cart_ref_apps, .home = "launcher", .library = library, .font = font(), .width = WIDTH,
+        .untouched = strcmp(library, LIBRARY_DIR) == 0, /* other tests use it too */
         .height = HEIGHT, .dpi = 300u, .fmt = CART_PIX_I4, .pcm = cart_sim_pcm_interface(&pcm),
         .threads = threads, .small = small, .now_us = threads ? NULL : virtual_now
     };
@@ -472,6 +473,27 @@ static void test_converted_books(void)
     assert(!sees("正在准备"));
     mod_ibreader_hold(d->reader, false);
     settle();
+
+    /* It opens where it was left, also after a start of the device. */
+    const size_t size = (size_t)d->panel.stride * d->panel.height;
+    uint8_t *const was = (uint8_t *)malloc(size);
+    assert(was);
+    memcpy(was, d->panel.pixels, size);
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        key(CART_KEY_BACK);
+        assert(memcmp(was, d->panel.pixels, size) != 0);
+        if (i == 1u) {
+            key(CART_KEY_BACK);
+            assert(desk_destroy(d));
+            boot(false);
+            settle();
+            tap("阅读");
+        }
+        tap("two");
+        settle();
+        assert(memcmp(was, d->panel.pixels, size) == 0);
+    }
+    free(was);
     key(CART_KEY_BACK);
 
     /* Left half way, it goes on from there. */
