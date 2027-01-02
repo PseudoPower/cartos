@@ -1275,6 +1275,9 @@ static void settle(cart_ui_lvgl_t *ui)
         paint(ui, n);
         if (n->in_bar) { /* nothing on it, nothing there */
             lv_obj_set_style_bg_opa(n->obj, n->text_len[0] != 0u ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+            if (!ui->compact || ui->cfg.two_tone) {
+                lv_obj_set_style_border_opa(n->obj, n->text_len[0] != 0u ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+            }
             if (n->extra) set_hidden(n->extra, n->text_len[0] == 0u);
         }
         /* A panel with something that fills it needs a height of its own. */

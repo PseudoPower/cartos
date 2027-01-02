@@ -4,11 +4,11 @@
 /* disk v1: lends the memory card to a computer, which sees a USB drive. Only one
  * side can have the card: while it is lent the device has no files at all.
  *
- *   GET        (empty)  -> state:u32
- *   LEND       (empty)  CART_ERR_NOT_FOUND without a card
- *   TAKE_BACK  (empty)  also when the computer has not let go of it. The device
- *              may start anew to read the card again. So it does when the
- *              application that lent it ends.
+ *   GET        sync, (empty)   -> state:u32
+ *   LEND       async, (empty)  CART_ERR_NOT_FOUND at once without a card
+ *   TAKE_BACK  sync, (empty)   carried out soon after, also when the computer has
+ *              not let go of the card. The device may start anew to read it again.
+ *              So it does when the application that lent it ends.
  *
  * CART_EV_SERVICE to the application in front when the state changes: arg0 = state. */
 #include "cart_abi_wire.h"

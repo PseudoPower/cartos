@@ -6,7 +6,8 @@
 typedef struct {
     uint16_t          disk;
     cart_disk_state_t now;
-    cart_err_t        refused; /* what LEND answered */
+    uint32_t          req;     /* LEND under way, 0 = none */
+    cart_err_t        refused; /* what it answered */
     bool              asked;   /* to take it back from the computer */
     uint32_t          line[3], leave, go; /* nodes */
     cart_ui_t         ui;
@@ -33,7 +34,7 @@ static void explain(const state_t *s, const char *text[3])
         break;
     case CART_DISK_LENT:
         text[0] = s->asked ? "电脑还没有推出磁盘" : "电脑正在使用存储卡";
-        text[1] = s->asked ? "现在断开可能损坏文件" : "歌放进 mp3，应用放进 apps";
+        text[1] = s->asked ? "现在断开可能损坏文件" : "应用放进 apps，其他随意放";
         text[2] = s->asked ? "请先在电脑上推出" : "用完先在电脑上推出磁盘";
         break;
     case CART_DISK_EJECTED:
@@ -112,7 +113,10 @@ static bool leave(state_t *s)
 static void go(state_t *s)
 {
     if (s->asked) s->asked = false;
-    else if (s->now == CART_DISK_OURS) s->refused = cart_svc_call(s->disk, CART_DISK_OP_LEND, NULL, 0u, NULL, NULL);
+    else if (s->now == CART_DISK_OURS && s->req == 0u) {
+        s->refused = cart_svc_start(s->disk, CART_DISK_OP_LEND, NULL, 0u, &s->req);
+        if (s->refused != CART_OK) s->req = 0u;
+    }
 }
 
 static cart_app_result_t on_event(void *state, const cart_event_t *ev)
@@ -126,6 +130,9 @@ static cart_app_result_t on_event(void *state, const cart_event_t *ev)
         s->now = told;
         s->asked = false;
         if (told != CART_DISK_OURS) s->refused = CART_OK;
+    } else if (ev->type == CART_EV_ASYNC_DONE && s->req != 0u && ev->arg0 == s->req) {
+        s->req = 0u;
+        s->refused = (cart_err_t)ev->arg1;
     } else if (ev->type == CART_EV_KEY && ev->arg0 == CART_KEY_BACK) {
         if (leave(s)) return CART_APP_EXIT;
     } else if ((ev->type == CART_EV_KEY && ev->arg0 == CART_KEY_SELECT) ||

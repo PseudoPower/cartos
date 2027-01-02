@@ -1377,6 +1377,17 @@ static void test_fingers(void)
         cart_ui_lvgl_pointer(ui, x, y + 60, false);
         none();
     }
+    assert(cart_ui_lvgl_find(ui, "K.", &x, &y)); /* without a word there is no frame either */
+    x += 60;
+    while (y > 0 && grey_at(x, y) != 0u) --y;
+    assert(y > 0);
+    for (uint32_t word = 0u; word < 2u; ++word) {
+        begin();
+        text(9u, CART_UI_PROP_TEXT, word == 0u ? "" : "K.");
+        assert(send() == CART_OK);
+        (void)cart_ui_lvgl_tick(ui);
+        assert((grey_at(x, y) == 0u) == (word != 0u));
+    }
     assert(cart_ui_lvgl_find(ui, "50%", &x, &y));
     for (int32_t way = -1; way <= 1; way += 2) {
         int32_t at = x; /* to the frame of the button, and into it */

@@ -95,7 +95,6 @@ static cart_err_t files_start(void *ctx, cart_host_t *host, cart_mem_account_t a
 {
     mod_files_t *l = (mod_files_t *)ctx;
     if (op != CART_FILES_OP_OPEN) return CART_ERR_INVALID;
-    if (l->pending) return CART_ERR_BUSY;
     const char *types = NULL, *dir = NULL;
     size_t types_len = 0u, dir_len = 0u;
     if (!cart_files_open_decode(req, req_len, &types, &types_len, &dir, &dir_len)) {
@@ -103,6 +102,7 @@ static cart_err_t files_start(void *ctx, cart_host_t *host, cart_mem_account_t a
     }
     const cart_err_t err = need_block(l, host, account);
     if (err != CART_OK) return err;
+    if (l->pending) (void)cart_complete_async(host, account.app_gen, l->req_id, CART_ERR_STALE, NULL, 0u, NULL);
     l->opened = false;
     memcpy(l->req, req, req_len);
     l->req_len = (uint16_t)req_len;

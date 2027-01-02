@@ -16,7 +16,7 @@ if(exfat_conf STREQUAL conf)
 endif()
 file(CONFIGURE OUTPUT ${fatfs}/src/ffconf.h CONTENT "${exfat_conf}" @ONLY)
 
-set(EXTRA_COMPONENT_DIRS ../../ports/esp32 ${fatfs})
+set(EXTRA_COMPONENT_DIRS ../../ports/esp32 ../../ports/esp32_usb_disk ${fatfs})
 set(COMPONENTS main)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(cartos_player)

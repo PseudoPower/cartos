@@ -187,14 +187,18 @@ static void test_async(void)
     assert(!w.bad);
     assert(!mod_files_tick(NULL) && !mod_files_tick(mod));
 
-    /* Pending until ticked; a second concurrent OPEN is rejected cleanly. */
+    /* Pending until ticked; a second OPEN takes the place of the first. */
     asked[0] = '\0';
     assert(drv_start(0u, CART_FILES_OP_OPEN, req, w.len) == CART_OK);
     assert(asked[0] == '\0' && !drv_result(0u)->done);
-    assert(drv_start(1u, CART_FILES_OP_OPEN, req, w.len) == CART_ERR_BUSY);
+    w = cart_wr_init(req, sizeof(req));
+    cart_files_open_encode(&w, types, "up", 2u);
+    assert(drv_start(1u, CART_FILES_OP_OPEN, req, w.len) == CART_OK);
+    assert(asked[0] == '\0' && !drv_result(1u)->done);
     assert(mod_files_tick(mod) && !mod_files_tick(mod));
-    assert(strcmp(asked, "sub") == 0);
-    const drv_result_t *r = drv_result(0u);
+    assert(strcmp(asked, "up") == 0);
+    assert(drv_result(0u)->done && drv_result(0u)->err == CART_ERR_STALE);
+    const drv_result_t *r = drv_result(1u);
     cart_files_info_t info = {0u, 0u};
     assert(r->done && r->err == CART_OK && cart_files_info_decode(r->payload, r->len, &info) && info.count == 2u);
     charged(BYTES);

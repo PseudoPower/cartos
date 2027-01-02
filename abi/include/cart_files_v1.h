@@ -10,7 +10,8 @@
  *         or the end of the application. Directories first, then files, each by
  *         name with numbers in order, without what is hidden or what computers
  *         leave on a card. types are the endings the caller can use, in lower
- *         case with one space between: "mp3 wav". "" for every file.
+ *         case with one space between: "mp3 wav". "" for every file. One that has
+ *         not been read yet when the next comes ends with CART_ERR_STALE.
  *   LIST  sync, offset:u32 limit:u16 reserved:u16                                8 B
  *         -> next_offset:u32 count:u16 flags:u16, then count items               8 B
  *         item: kind:u8 len:u8 name[len]
